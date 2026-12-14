@@ -8,7 +8,8 @@
  * photos and transcript chunks, duplicate `search-media`, and with a person filter rank the whole
  * archive only for the filter to throw nearly all of it away.
  *
- * Every hit is in the `content` channel: text inside a file, by meaning.
+ * Every hit is in the `document` channel: what a document's text is about, by meaning, scored on the
+ * text space's levels (0 at its floor, 1 at its strict level), as the channel takes them.
  *
  * So the candidates come first — the documents in the archive, or in the set `search` hands over
  * with `--within` (a person's files, an album's), without those under a `--not-within` tree (what
@@ -163,7 +164,7 @@ const searchDocument = async (cmd: Command): CmdReturn => {
   const answer = async (results: SearchProviderHit[], truncated = false): Promise<CmdReturn> => {
     if (cmd.json) await cmd.writeLn(JSON.stringify({ results, ...(truncated ? { truncated } : {}) } satisfies SearchProviderResponse));
     else if (results.length === 0) await cmd.writeLn('No document matches found.');
-    else for (const result of results) await cmd.writeLn(`${(result.score * 100).toFixed(1)}% ${result.path}`);
+    else for (const result of results) await cmd.writeLn(`${result.score.toFixed(2)} ${result.path}`);
     return 0;
   };
 
@@ -183,7 +184,7 @@ const searchDocument = async (cmd: Command): CmdReturn => {
 
   // Documents and media must embed with the same model or the vectors are not comparable: both
   // go through the media service.
-  let embedded: { bytes: Uint8Array; type: string; floor: number };
+  let embedded: Awaited<ReturnType<typeof embedQuery>>;
   try {
     embedded = await embedQuery(cmd, query);
   } catch (error) {
@@ -199,8 +200,9 @@ const searchDocument = async (cmd: Command): CmdReturn => {
   const best = new Map<string, SearchProviderHit>();
   for (const match of matches) {
     const document = embeddings.get(match.id);
-    if (!document || (best.get(document.id)?.score ?? -1) >= match.similarity) continue;
-    best.set(document.id, { path: document.path, type: 'file', name: document.path.split('/').pop() || '', channel: 'content', score: match.similarity, id: document.id });
+    const score = (match.similarity - embedded.floor) / (embedded.strict - embedded.floor);
+    if (!document || (best.get(document.id)?.score ?? -Infinity) >= score) continue;
+    best.set(document.id, { path: document.path, type: 'file', name: document.path.split('/').pop() || '', channel: 'document', score, id: document.id });
   }
   const ranked = [...best.values()].sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
   return await answer(ranked.slice(0, limit), ranked.length > limit || matches.length >= limit * PART_OVERFETCH);
@@ -222,7 +224,7 @@ searchDocument.spec = {
   examples: [
     "search-document 'ett protokoll från styrelsemötet' -l 10",
   ],
-  returns: 'matching documents, best first, each with its path and score.',
+  returns: "matching documents, best first, each with its path and score: 0 at the text space's floor, 1 at its strict level.",
 };
 
 export default searchDocument;

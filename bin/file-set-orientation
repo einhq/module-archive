@@ -100,10 +100,12 @@ const fileSetOrientation = async (cmd: Command): CmdReturn => {
 
   // The stored angle rotates the raw raster counter-clockwise, so a clockwise gesture
   // *decreases* it. Getting this backwards is invisible on a 180 and obvious on a quarter turn.
+  // The flop is applied after the rotation, so on a mirrored file the senses swap.
+  const clockwise = from.mirror ? 90 : 270;
   let angle: Angle = from.angle;
   if (flags.angle !== undefined) angle = normalizeAngle(flags.angle);
-  if (flags.rotate === 'cw') angle = normalizeAngle(angle + 270);
-  else if (flags.rotate === 'ccw') angle = normalizeAngle(angle + 90);
+  if (flags.rotate === 'cw') angle = normalizeAngle(angle + clockwise);
+  else if (flags.rotate === 'ccw') angle = normalizeAngle(angle - clockwise);
   else if (flags.rotate === '180') angle = normalizeAngle(angle + 180);
 
   // parseArgs gives `mirror: false` whether the flag was absent or spelled --no-mirror, so

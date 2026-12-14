@@ -12,7 +12,7 @@ import { startStubEms } from '@ems/testing';
 
 const testCtx = createTestContext({ modules: ['archive'] });
 
-type Hit = { path: string; score: number };
+type Hit = { path: string; channel: string; score: number };
 
 Deno.test({ name: 'search-document', sanitizeResources: false, sanitizeOps: false }, async (t) => {
   const { vfs } = await testCtx.setup();
@@ -92,7 +92,8 @@ Deno.test({ name: 'search-document', sanitizeResources: false, sanitizeOps: fals
         }
       }
       const out = await search(`'the board meeting' --within ${await within('report.json', [report, letter])}`);
-      assertEquals(out.results.map((hit) => [hit.path, Math.round(hit.score * 100)]), [[report, 100], [letter, 86]]);
+      // On bge-m3's levels, floor 0.50 and strict 0.66: a similarity of 1 is (1 − 0.50) / 0.16.
+      assertEquals(out.results.map((hit) => [hit.path, hit.channel, Math.round(hit.score * 100)]), [[report, 'document', 312], [letter, 'document', 223]]);
     });
 
     await t.step('--kinds says it ranks within a set, and leaves trees out', async () => {

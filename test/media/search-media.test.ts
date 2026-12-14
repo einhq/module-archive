@@ -142,6 +142,24 @@ Deno.test({
       }
     });
 
+    await t.step("a document's text that holds the words as written is the document meant", async () => {
+      // A PDF's extracted text, as index-document keeps it: its vector carries the words it was made from.
+      const pdf = `${ALBUMS_ROOT}/vasan/files/anmalan.pdf`;
+      await cmd.shouldSucceed(`mknode -t file ${pdf} --as name=anmalan.pdf --as mimetype=application/pdf`);
+      await cmd.shouldSucceed(`mkdir -p ${pdf}/metadata`);
+      await cmd.shouldSucceed(`mknode -t text ${pdf}/metadata/content`);
+      await cmd.shouldSucceed(
+        `mknode -t embedding ${pdf}/metadata/content/text_bgem3 --as embeddingType=text_bgem3 --an capacity=3 --as 'text=Anmälan nummer 1966-0042 till Vasaloppet'`,
+      );
+      const stub = startStubEms({ ops: { 'text.embed': BGE } });
+      try {
+        const out = await client.execJson<{ results: (ProviderHit & { confident?: boolean })[] }>(`CFG_EMS_URL=${stub.url} search-media 1966-0042`);
+        assertEquals(out.results[0], { ...out.results[0], path: pdf, channel: 'content', confident: true });
+      } finally {
+        await stub.close();
+      }
+    });
+
     await t.step('--within ranks only the files it names, the far one included, and names too', async () => {
       // DSC_4471 is the exact content match; DSC_4472's text points the other way.
       const near = `${ALBUMS_ROOT}/vasan/files/DSC_4471.JPG`;

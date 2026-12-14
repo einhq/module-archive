@@ -9,6 +9,7 @@ import { MoveToAlbumAction } from '../components/MoveToAlbumAction.tsx';
 import { SetCoverAction } from '../components/SetCoverAction.tsx';
 import { SetTimeAction } from '../components/SetTimeAction.tsx';
 import { StackAction } from '../components/StackAction.tsx';
+import { TurnAction } from '../components/TurnAction.tsx';
 import {
   EntityDetailHeader,
   FillWindow,
@@ -443,6 +444,7 @@ export default function AlbumDetailPage() {
                   {/* A suggested album is the organizer's: its pictures are filed in the Sort stream. */}
                   {editable && !suggested && <MoveToAlbumAction selection={selection} items={items} album={albumPath} />}
                   <SetTimeAction selection={selection} items={items} onApplied={reload} />
+                  <TurnAction selection={selection} items={items} />
                   {/* Stacks and the cover are album-local, so only this page — the one that can name the album — offers them. */}
                   {info.type === 'album' && editable && <StackAction selection={selection} items={items} album={albumPath} />}
                   {info.type === 'album' && editable && <SetCoverAction selection={selection} items={items} owner={albumPath} />}

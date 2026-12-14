@@ -251,10 +251,11 @@ waits for rather than by a shared DAG:
    reusing `src/registries/position/geo.ts`) — no geo primitive was added to the registry.
 
    **Text is fused by rank.** A provider answers one row per hit and channel (`SearchChannel`:
-   `name`, `description`, `authored`, `content`, `transcript`, `picture`, `members`), each
+   `name`, `description`, `authored`, `content`, `document`, `transcript`, `picture`, `members`), each
    with a score on that channel's own scale and its own floor, applied by the provider. `textSource`
-   keeps a file's best score per channel across the providers — `search-media` and
-   `search-document` both answer `content` — ranks each channel by score, then path, and sums
+   keeps a file's best score per channel across the providers — `search-document` and the documents
+   module's `search-paperwork` both answer `document`, what a document's text is about — ranks each
+   channel by score, then path, and sums
    `weight / (60 + rank)` over the channels that found a file (`CHANNEL_WEIGHTS` in
    core's `src/lib/search/sources.ts`). A name — exact, or a prefix that ends a word of
    it — weighs enough that alone it leads a file found first by both its picture and its text; a

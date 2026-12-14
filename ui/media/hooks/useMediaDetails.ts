@@ -23,8 +23,12 @@ export type {
   UnknownFace,
 } from '@archive/media/api';
 
-/** What the lightbox's orientation buttons ask for. */
+/** What the orientation buttons, the lightbox's and the selection bar's, ask for. */
 export type OrientationChange = { rotate: 'cw' | 'ccw' | '180' } | { mirror: 'toggle' };
+
+/** The command that turns a file as asked. */
+export const turnCommand = (path: string, change: OrientationChange): string =>
+  `file-set-orientation ${shq(path)} ${'rotate' in change ? `--rotate ${change.rotate}` : '--toggle-mirror'}`;
 
 export type UseMediaDetailsResult = {
   /** Kept while the next file's details load, so panels do not blank between files. */
@@ -183,8 +187,7 @@ export function useMediaDetails(path: string | undefined, albumPath?: string): U
     if (!path) return;
     setOrienting(true);
     try {
-      const flag = 'rotate' in change ? `--rotate ${change.rotate}` : '--toggle-mirror';
-      await execCommand(`file-set-orientation ${shq(path)} ${flag}`);
+      await execCommand(turnCommand(path, change));
       await fetchDetails();
     } finally {
       setOrienting(false);
