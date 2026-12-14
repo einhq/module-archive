@@ -2,7 +2,7 @@
 import type { GeocodePositionResult } from '@archive/location/api';
 import type { CmdReturn, Command } from '@ein/client';
 import { collectUnknownFlags, parseArgs, reportUnknownFlags, shq } from '@ein/client';
-import { NOMINATIM_REVERSE_URL, nominatimFetch } from '@archive/location/geocode';
+import { NOMINATIM_REVERSE_URL, reverseNominatim } from '@archive/location/geocode';
 
 const geocodePosition = async (cmd: Command): CmdReturn => {
   const unknown: string[] = [];
@@ -83,24 +83,16 @@ const geocodePosition = async (cmd: Command): CmdReturn => {
   // local sleep: the 1 req/s policy belongs to the public instance, and the forward geocoder
   // calls the same host. A counter of our own here would let the two of us issue two requests per
   // second between us. `media-geocode` runs this once per GPS-bearing file, so an album of phone
-  // photos arrives as a burst, and a refused request is lost silently: the node never gets a
-  // `geocodedAt`, and nothing retries.
-  const url = new URL(cmd.env.NOMINATIM_REVERSE_URL || NOMINATIM_REVERSE_URL);
-  url.searchParams.set('lat', String(lat));
-  url.searchParams.set('lon', String(lng));
-  url.searchParams.set('format', 'json');
-  url.searchParams.set('zoom', '18');
-
-  let response: Response;
+  // photos arrives as a burst; `reverseNominatim` answers photos of one place from one request.
+  let result: Record<string, any>;
   try {
-    response = await nominatimFetch(url);
+    result = await reverseNominatim(cmd.env.NOMINATIM_REVERSE_URL || NOMINATIM_REVERSE_URL, lat, lng);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     await cmd.writeError(`geocode-position: ${message}\n`);
     return 1;
   }
 
-  const result = await response.json();
   const address = result.address || {};
 
   // Extract address fields

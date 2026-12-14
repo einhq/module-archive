@@ -8,6 +8,7 @@
 
 import { assertEquals } from '@std/assert';
 import {
+  clearReverseCache,
   decideGeocode,
   expandAbbreviations,
   houseNumberOf,
@@ -18,7 +19,9 @@ import {
   normalizeQuery,
   postcodeOf,
   precisionOf,
+  resetNominatimBlock,
   retryAfterMs,
+  reverseNominatim,
   streetLineOf,
   throttleNominatim,
 } from '@archive/location/geocode';
@@ -265,5 +268,84 @@ Deno.test('nominatimFetch retries a 429 and gives up with the status in the mess
     assertEquals(calls, -8);
   } finally {
     await server.shutdown();
+  }
+});
+
+Deno.test('a 403 from the public instance blocks every later call without a request', async () => {
+  const realFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = () => {
+    calls++;
+    return Promise.resolve(new Response('Access blocked', { status: 403 }));
+  };
+  const message = async (): Promise<string> => {
+    try {
+      await nominatimFetch(new URL(NOMINATIM_REVERSE_URL));
+    } catch (error) {
+      return (error as Error).message;
+    }
+    return '';
+  };
+  try {
+    assertEquals((await message()).startsWith('nominatim has blocked this installation (403)'), true);
+    assertEquals(calls, 1);
+    // Held: neither a retry nor another caller reaches the service, and the search endpoint is the same host.
+    assertEquals((await message()).startsWith('nominatim has blocked'), true);
+    await nominatimFetch(new URL(NOMINATIM_SEARCH_URL)).catch(() => {});
+    assertEquals(calls, 1);
+  } finally {
+    globalThis.fetch = realFetch;
+    resetNominatimBlock();
+  }
+});
+
+Deno.test('a 403 from a stub instance is an ordinary failure, not a block', async () => {
+  let calls = 0;
+  const server = Deno.serve({ port: 0, hostname: '127.0.0.1', onListen() {} }, () => {
+    calls++;
+    return new Response('no', { status: 403 });
+  });
+  try {
+    const url = new URL(`http://127.0.0.1:${server.addr.port}/reverse`);
+    for (let i = 0; i < 2; i++) await nominatimFetch(url).catch(() => {});
+    assertEquals(calls, 2);
+  } finally {
+    await server.shutdown();
+  }
+});
+
+Deno.test('reverseNominatim answers points within a building from one request', async () => {
+  clearReverseCache();
+  let calls = 0;
+  const server = Deno.serve({ port: 0, hostname: '127.0.0.1', onListen() {} }, (req) => {
+    calls++;
+    return Response.json({ lat: new URL(req.url).searchParams.get('lat') });
+  });
+  try {
+    const base = `http://127.0.0.1:${server.addr.port}/reverse`;
+    // Two photos at once and one later, 2 m apart; a point 200 m away is its own place.
+    const [a, b] = await Promise.all([reverseNominatim(base, 57.70001, 11.97001), reverseNominatim(base, 57.70002, 11.97002)]);
+    const c = await reverseNominatim(base, 57.70003, 11.97001);
+    assertEquals([a, b, c], [a, a, a]);
+    assertEquals(calls, 1);
+    await reverseNominatim(base, 57.702, 11.97);
+    assertEquals(calls, 2);
+  } finally {
+    await server.shutdown();
+    clearReverseCache();
+  }
+});
+
+Deno.test('reverseNominatim does not keep a failed answer', async () => {
+  clearReverseCache();
+  let calls = 0;
+  const server = Deno.serve({ port: 0, hostname: '127.0.0.1', onListen() {} }, () => ++calls === 1 ? new Response('no', { status: 500 }) : Response.json({ ok: true }));
+  try {
+    const base = `http://127.0.0.1:${server.addr.port}/reverse`;
+    await reverseNominatim(base, 1, 2).catch(() => {});
+    assertEquals(await reverseNominatim(base, 1, 2), { ok: true });
+  } finally {
+    await server.shutdown();
+    clearReverseCache();
   }
 });

@@ -28,7 +28,8 @@ export type NominatimResult = {
 
 export const NOMINATIM_SEARCH_URL = 'https://nominatim.openstreetmap.org/search';
 export const NOMINATIM_REVERSE_URL = 'https://nominatim.openstreetmap.org/reverse';
-const NOMINATIM_USER_AGENT = 'EiN/1.0';
+/** The usage policy asks for an agent that identifies the application, with where to reach it. */
+const NOMINATIM_USER_AGENT = 'EiN/1.0 (+https://einhq.eu)';
 
 type NominatimSearchOptions = {
   limit?: number;
@@ -51,6 +52,16 @@ const NOMINATIM_MAX_BACKOFF_MS = 60_000;
 
 /** Attempts at one request before a 429 is the caller's problem. Three waits of up to a minute. */
 const NOMINATIM_MAX_ATTEMPTS = 4;
+
+/**
+ * How long the public instance is left alone after it answers 403. That is its "Access blocked"
+ * page: the installation has been banned for overuse, and the ban lifts after some hours without
+ * requests. Every further request, a retry included, is more overuse.
+ */
+const NOMINATIM_BLOCK_MS = 6 * 60 * 60 * 1000;
+
+/** Until when the public instance has blocked this process, or 0. */
+let blockedUntil = 0;
 
 /**
  * When the next public-instance request may go out, shared by every caller in the process.
@@ -110,8 +121,23 @@ export const retryAfterMs = (header: string | null, fallback = NOMINATIM_BACKOFF
   return Math.min(ms, NOMINATIM_MAX_BACKOFF_MS);
 };
 
+const refuseWhileBlocked = (url: URL): void => {
+  if (isPublicNominatim(url) && Date.now() < blockedUntil) {
+    throw new Error(`nominatim has blocked this installation (403); not asking again until ${new Date(blockedUntil).toISOString()}`);
+  }
+};
+
+/** Forget a block, so the next public request goes out. */
+export const resetNominatimBlock = (): void => {
+  blockedUntil = 0;
+};
+
 /**
  * One paced request to Nominatim, retried on 429 (and 503) with the service's own backoff.
+ *
+ * A 403 is not retried: the public instance has blocked this installation, and the process asks it
+ * for nothing more for `NOMINATIM_BLOCK_MS`. Every later call, including those already waiting for
+ * their slot, throws at once without a request.
  *
  * Retrying *here* rather than leaving it to the pipeline's `maxAttempts` matters because the
  * engine re-dispatches a failed step immediately: three attempts at a 429 arrive inside 40 s and
@@ -124,9 +150,16 @@ export const nominatimFetch = async (url: URL, init: RequestInit = {}, attempts 
   const headers = { 'User-Agent': NOMINATIM_USER_AGENT, ...(init.headers as Record<string, string> | undefined) };
   let backoff = NOMINATIM_BACKOFF_MS;
   for (let attempt = 1;; attempt++) {
+    refuseWhileBlocked(url);
     await throttleNominatim(url);
+    refuseWhileBlocked(url);
     const response = await fetch(url, { ...init, headers });
     if (response.ok) return response;
+    if (response.status === 403 && isPublicNominatim(url)) {
+      await response.body?.cancel();
+      blockedUntil = Date.now() + NOMINATIM_BLOCK_MS;
+      refuseWhileBlocked(url);
+    }
     if ((response.status !== 429 && response.status !== 503) || attempt >= attempts) {
       throw new Error(`nominatim returned ${response.status}`);
     }
@@ -136,6 +169,42 @@ export const nominatimFetch = async (url: URL, init: RequestInit = {}, attempts 
     backoff = Math.min(backoff * 2, NOMINATIM_MAX_BACKOFF_MS);
   }
 };
+
+/** What `reverseNominatim` keeps: this many places, the oldest dropped first. */
+const REVERSE_CACHE_SIZE = 10_000;
+
+/** A reverse answer by place, as a promise, so callers asking for one place at once share one request. */
+const reverseCache = new Map<string, Promise<Record<string, unknown>>>();
+
+/** Decimal places of a coordinate in the cache key: four is about 11 m, a building. */
+const REVERSE_KEY_DECIMALS = 4;
+
+/**
+ * The reverse-geocoding answer for a point, from `baseUrl`.
+ *
+ * Photos taken seconds apart share their place to within metres, so an album costs a request per
+ * place, not per photo: points within about 11 m of each other get the first one's answer. A failed
+ * request is not kept. Throws with the status in the message, as `nominatimFetch` does.
+ */
+export const reverseNominatim = (baseUrl: string, lat: number, lng: number): Promise<Record<string, unknown>> => {
+  const key = `${baseUrl}|${lat.toFixed(REVERSE_KEY_DECIMALS)}|${lng.toFixed(REVERSE_KEY_DECIMALS)}`;
+  const cached = reverseCache.get(key);
+  if (cached) return cached;
+
+  const url = new URL(baseUrl);
+  url.searchParams.set('lat', String(lat));
+  url.searchParams.set('lon', String(lng));
+  url.searchParams.set('format', 'json');
+  url.searchParams.set('zoom', '18');
+  const answer = nominatimFetch(url).then((response) => response.json() as Promise<Record<string, unknown>>);
+  reverseCache.set(key, answer);
+  answer.catch(() => reverseCache.delete(key));
+  if (reverseCache.size > REVERSE_CACHE_SIZE) reverseCache.delete(reverseCache.keys().next().value!);
+  return answer;
+};
+
+/** Forget every cached reverse answer. */
+export const clearReverseCache = (): void => reverseCache.clear();
 
 /**
  * One forward-geocoding request. Throws with a caller-formattable message on any failure.
