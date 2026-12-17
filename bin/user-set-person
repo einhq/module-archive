@@ -1,0 +1,93 @@
+#!ts
+/**
+ * user-set-person — link an account to the person in the archive it is.
+ *
+ * The link is the softlink `<USERS_PATH>/<user>/person`, which core reads as the account's
+ * identity (its picture, **Me**, comments, news) and the staging area as its owner's home. One
+ * account per person: linking a person another account already has is refused. `--none` takes the
+ * link away; the person itself is never touched. Accounts are the administrator's, so only an
+ * administrator runs it. Reached as `user set-person` through the `user` group.
+ */
+import type { CmdReturn, Command } from '@ein/client';
+import { collectUnknownFlags, isAdmin, parseArgs, reportUnknownFlags } from '@ein/client';
+import { USERS_PATH } from '@ein/paths';
+import { resolve } from '@std/path';
+import { NODE_TYPE_PERSON } from '@archive/people/person';
+
+const LINK = 'person';
+
+const userSetPerson = async (cmd: Command): CmdReturn => {
+  const unknown: string[] = [];
+  const flags = parseArgs(cmd.args, { boolean: ['none'], unknown: collectUnknownFlags(unknown) });
+  if (await reportUnknownFlags(cmd, unknown)) return 1;
+
+  const fail = async (message: string): CmdReturn => {
+    await cmd.writeError(`user-set-person: ${message}\n`);
+    return 1;
+  };
+
+  const username = flags._[0] as string | undefined;
+  const personArg = flags._[1] as string | undefined;
+  if (!username || (flags.none ? personArg !== undefined : personArg === undefined)) {
+    return fail('usage: user-set-person <user> <person> | user-set-person <user> --none');
+  }
+  if (!isAdmin(cmd.access)) return fail("an account's person is the administrator's to set");
+
+  const vfs = cmd.sys.vfs;
+  const access = cmd.access;
+  const account = `${USERS_PATH}/${username}`;
+  const user = await vfs.get(access, account).catch(() => undefined);
+  if (user?.type !== 'user') return fail(`user '${username}' not found`);
+
+  const linkPath = `${account}/${LINK}`;
+  const previous = (await vfs.get(access, linkPath, { follow: false }).catch(() => undefined))?.props.softlink || undefined;
+
+  let person: string | undefined;
+  if (!flags.none) {
+    person = resolve(cmd.cwd, personArg!);
+    const node = await vfs.get(access, person).catch(() => undefined);
+    if (!node) return fail(`${person} not found`);
+    if (node.type !== NODE_TYPE_PERSON) return fail(`${person} is not a person (${node.type})`);
+
+    const accounts = (await vfs.children(access, USERS_PATH)).filter((entry) => entry.node.type === 'user' && entry.name !== username);
+    for (const other of accounts) {
+      const target = (await vfs.get(access, `${USERS_PATH}/${other.name}/${LINK}`, { follow: false }).catch(() => undefined))?.props.softlink;
+      if (target === person) return fail(`${person} is already the person of '${other.name}'`);
+    }
+  }
+
+  if (previous !== person) {
+    if (previous !== undefined) await vfs.unlink(access, linkPath, account, { readlink: true });
+    if (person !== undefined) {
+      await vfs.create(access, 'softlink', account, LINK, { props: { uid: access.uid, gid: access.gid, mode: 0o777, softlink: person } });
+    }
+  }
+
+  if (cmd.json) {
+    await cmd.writeJSON({ user: username, ...(person ? { person } : {}), ...(previous ? { previous } : {}) });
+    return 0;
+  }
+  if (person) await cmd.writeLn(previous === person ? `${username} is already ${person}` : `${username} is now ${person}`);
+  else await cmd.writeLn(previous ? `${username} is no longer ${previous}` : `${username} had no person`);
+  return 0;
+};
+
+userSetPerson.spec = {
+  name: 'user-set-person',
+  effect: 'write' as const,
+  description: 'Link an account to the person in the archive it is, or take the link away',
+  args: [
+    { name: 'user', type: 'string' as const, description: 'username of the account' },
+    { name: 'person', type: 'path' as const, description: 'VFS path to the person node; left out with --none', optional: true },
+  ],
+  flags: [
+    { name: 'none', type: 'bool' as const, description: "take the account's link away; the person is kept" },
+  ],
+  examples: [
+    'user set-person helen /archive/people/helen-okafor',
+    'user set-person helen --none',
+  ],
+  returns: "nothing; the account's `person` softlink is written, replaced or removed. --json: {user, person?, previous?}.",
+};
+
+export default userSetPerson;
