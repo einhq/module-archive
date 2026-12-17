@@ -1,11 +1,12 @@
 import { useCallback, useMemo } from 'react';
 import type { MediaSpeaker } from '@archive/media/api';
+import type { Span } from '@archive/media/speakers';
 import { usePersistedState } from '@ein/ui/hooks';
-import { attachSpeakers, cueAt } from '../lib/vtt.ts';
+import { attachSpeakers, cueAt, namesVoices } from '../lib/vtt.ts';
 import { useTranscriptCues } from './useTranscriptCues.ts';
 
-/** A recording's transcript as the players are told of it: its language and voices. */
-export type PlayerTranscript = { language?: string; speakers: MediaSpeaker[] };
+/** A recording's transcript as the players are told of it: its language, its voices, and the time said to be nobody's. */
+export type PlayerTranscript = { language?: string; speakers: MediaSpeaker[]; clearedTurns: Span[] };
 
 /**
  * What the subtitle button and the native track call the transcript's language.
@@ -33,9 +34,9 @@ export function useSubtitles(transcript: PlayerTranscript | undefined, transcrip
   const toggle = useCallback(() => setPreference(preference === 'on' ? 'off' : 'on'), [setPreference, preference]);
   const { cues } = useTranscriptCues(on ? transcriptUrl : null);
   const speakers = transcript?.speakers;
-  const spoken = useMemo(() => (cues ? attachSpeakers(cues, speakers ?? []) : null), [cues, speakers]);
+  const cleared = transcript?.clearedTurns;
+  const spoken = useMemo(() => (cues ? attachSpeakers(cues, speakers ?? [], cleared) : null), [cues, speakers, cleared]);
   const cue = spoken ? cueAt(spoken, position) : undefined;
-  // One voice needs no name on every line.
-  const namedVoices = (speakers?.length ?? 0) >= 2;
+  const namedVoices = namesVoices(speakers ?? []);
   return { on, toggle, setPreference, cue, namedVoices };
 }

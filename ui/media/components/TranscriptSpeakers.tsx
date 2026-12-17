@@ -1,5 +1,5 @@
-import { ActionIcon, Badge, Group, Loader, Tooltip } from '@mantine/core';
-import { useState } from 'react';
+import { ActionIcon, Badge, Box, Button, Group, Loader, Popover, Stack, Text, Tooltip } from '@mantine/core';
+import { Fragment, useState } from 'react';
 import { useSignals } from '@preact/signals-react/runtime';
 import { TablerIcon } from '@ein/ui/components';
 import { formatClock, shq } from '@ein/ui/lib';
@@ -7,6 +7,10 @@ import { execCommand } from '@ein/ui/signals';
 import type { MediaSpeaker } from '@archive/media/api';
 import { speakerColor, speakerLabel } from '../lib/vtt.ts';
 import { playbackSeek } from '../signals/playback.ts';
+import { useEscapeCloses } from '../hooks/useEscapeCloses.ts';
+import { WrongVoiceForm } from './WrongVoice.tsx';
+
+const CARD_WIDTH = 300;
 
 type TranscriptSpeakersProps = {
   speakers: MediaSpeaker[];
@@ -18,11 +22,40 @@ type TranscriptSpeakersProps = {
   onOpenPerson: (personId: string) => void;
   /** The voices changed (one was given a person): read the details again. */
   onChanged: () => Promise<void> | void;
+  /** The named voice whose card is open, by its node's path. */
+  asking: string | null;
+  onAsk: (speakerPath: string | null) => void;
 };
 
 /** A voice's longest turn: where a listener hears the most of it at once. */
 const longestTurn = (turns: [number, number][]): [number, number] | undefined =>
   turns.reduce<[number, number] | undefined>((best, turn) => (!best || turn[1] - turn[0] > best[1] - best[0] ? turn : best), undefined);
+
+/**
+ * What a named voice's chip opens for whoever may edit: the person's page, or who else the voice
+ * is (`WrongVoiceForm`).
+ */
+function NamedVoiceCard({ speaker, onOpenPerson, onDone, onChanged }: {
+  speaker: MediaSpeaker;
+  onOpenPerson: () => void;
+  onDone: () => void;
+  onChanged: () => Promise<void> | void;
+}) {
+  const [wrong, setWrong] = useState(false);
+  const name = speakerLabel(speaker);
+  if (wrong) return <WrongVoiceForm voices={[speaker]} name={name} onDone={onDone} onChanged={onChanged} />;
+  return (
+    <Stack gap={2} tabIndex={-1} data-autofocus style={{ outline: 'none' }}>
+      <Text size='sm' fw={600} px='xs'>{name}</Text>
+      <Button size='xs' variant='subtle' color='gray' justify='flex-start' leftSection={<TablerIcon name='user' size={16} />} onClick={onOpenPerson}>
+        Open this person
+      </Button>
+      <Button size='xs' variant='subtle' color='gray' justify='flex-start' leftSection={<TablerIcon name='help-circle' size={16} />} onClick={() => setWrong(true)}>
+        This voice is wrong
+      </Button>
+    </Stack>
+  );
+}
 
 /**
  * The voices of a recording, one chip each: who it is (or "Speaker 2"), how long it speaks, a
@@ -31,15 +64,21 @@ const longestTurn = (turns: [number, number][]): [number, number] | undefined =>
  * Saying who a voice is goes through the same review a face does: an unnamed person opens the
  * dialog where they are named or merged into someone known, and a voice no one has been decided
  * for first becomes a person of its own (`person-detach --to-new-person`), then opens it. A named
- * voice opens its person.
+ * voice opens its person, or, for whoever may edit, a card that does that or corrects whose voice
+ * it is.
  */
-export function TranscriptSpeakers({ speakers, canEdit, onReviewPerson, onOpenPerson, onChanged }: TranscriptSpeakersProps) {
+export function TranscriptSpeakers({ speakers, canEdit, onReviewPerson, onOpenPerson, onChanged, asking, onAsk }: TranscriptSpeakersProps) {
   useSignals();
   const [busy, setBusy] = useState<string | null>(null);
   const seek = playbackSeek.value;
+  const close = () => onAsk(null);
+  useEscapeCloses(speakers.some((speaker) => speaker.speakerPath === asking), close);
 
   const open = async (speaker: MediaSpeaker) => {
-    if (speaker.personId && !speaker.unnamed) return onOpenPerson(speaker.personId);
+    if (speaker.personId && !speaker.unnamed) {
+      if (!canEdit) return onOpenPerson(speaker.personId);
+      return onAsk(asking === speaker.speakerPath ? null : speaker.speakerPath);
+    }
     if (speaker.personId) return onReviewPerson(speaker.personId);
     if (!canEdit) return;
     setBusy(speaker.speakerPath);
@@ -58,8 +97,10 @@ export function TranscriptSpeakers({ speakers, canEdit, onReviewPerson, onOpenPe
         const sample = longestTurn(speaker.turns);
         const named = Boolean(speaker.personId && !speaker.unnamed);
         const actionable = named || Boolean(speaker.personId) || canEdit;
-        return (
-          <Tooltip key={speaker.speakerPath} label={named ? 'Open this person' : 'Who is this?'} disabled={!actionable} withinPortal>
+        const correctable = named && canEdit;
+        const opened = correctable && asking === speaker.speakerPath;
+        const chip = (
+          <Tooltip label={correctable ? 'Open or correct this person' : named ? 'Open this person' : 'Who is this?'} disabled={!actionable || opened} withinPortal>
             <Badge
               variant='light'
               color={speakerColor(speaker.speaker)}
@@ -88,6 +129,29 @@ export function TranscriptSpeakers({ speakers, canEdit, onReviewPerson, onOpenPe
               {speakerLabel(speaker)} · {formatClock(speaker.talkSeconds)}
             </Badge>
           </Tooltip>
+        );
+        if (!correctable) return <Fragment key={speaker.speakerPath}>{chip}</Fragment>;
+        return (
+          <Popover
+            key={speaker.speakerPath}
+            opened={opened}
+            onChange={(open) => !open && close()}
+            position='bottom-start'
+            withArrow
+            shadow='md'
+            width={CARD_WIDTH}
+            // Fixed, so the sidebar's scrolling does not clip it.
+            withinPortal={false}
+            floatingStrategy='fixed'
+            trapFocus
+          >
+            <Popover.Target>
+              <Box style={{ display: 'flex' }}>{chip}</Box>
+            </Popover.Target>
+            <Popover.Dropdown p='xs'>
+              <NamedVoiceCard speaker={speaker} onOpenPerson={() => onOpenPerson(speaker.personId!)} onDone={close} onChanged={onChanged} />
+            </Popover.Dropdown>
+          </Popover>
         );
       })}
     </Group>

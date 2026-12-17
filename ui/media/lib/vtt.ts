@@ -11,6 +11,8 @@
  */
 
 import type { MediaSpeaker } from '@archive/media/api';
+import type { Span } from '@archive/media/speakers';
+
 export type TranscriptCue = {
   /** Seconds from the start of the media. */
   start: number;
@@ -57,6 +59,10 @@ export const parseVtt = (vtt: string): TranscriptCue[] => {
   return cues;
 };
 
+/** Seconds of a cue that `turns` cover. */
+export const overlapSeconds = (cue: { start: number; end: number }, turns: Span[]): number =>
+  turns.reduce((sum, [start, end]) => sum + Math.max(0, Math.min(cue.end, end) - Math.max(cue.start, start)), 0);
+
 /** A cue with whoever was talking over it attached. */
 type SpokenCue<T extends TranscriptCue> = T & { speaker?: MediaSpeaker };
 
@@ -68,22 +74,30 @@ type SpokenCue<T extends TranscriptCue> = T & { speaker?: MediaSpeaker };
  * cover most of the cue wins, which is the honest answer available here: splitting the line
  * would need per-word timings, and the panel has only the text.
  *
+ * `cleared` is the time a person said is nobody's: a cue it covers more of than any voice does has
+ * no speaker. What a person said of a line is in the voices' turns already.
+ *
  * The server sends the voices rather than resolved cues on purpose — the words are fetched as
  * WebVTT already, so sending them a second time inside the details response would duplicate an
  * hour of speech to save this loop.
  */
-export const attachSpeakers = <T extends TranscriptCue>(cues: T[], speakers: MediaSpeaker[]): SpokenCue<T>[] => {
+export const attachSpeakers = <T extends TranscriptCue>(cues: T[], speakers: MediaSpeaker[], cleared: Span[] = []): SpokenCue<T>[] => {
   if (speakers.length === 0) return cues;
   return cues.map((cue) => {
-    let best: { speaker: MediaSpeaker; overlap: number } | undefined;
+    let best: { speaker?: MediaSpeaker; overlap: number } = { overlap: overlapSeconds(cue, cleared) };
     for (const speaker of speakers) {
-      let overlap = 0;
-      for (const [start, end] of speaker.turns) overlap += Math.max(0, Math.min(cue.end, end) - Math.max(cue.start, start));
-      if (overlap > 0 && (!best || overlap > best.overlap)) best = { speaker, overlap };
+      const overlap = overlapSeconds(cue, speaker.turns);
+      if (overlap > best.overlap) best = { speaker, overlap };
     }
-    return best ? { ...cue, speaker: best.speaker } : cue;
+    return best.speaker ? { ...cue, speaker: best.speaker } : cue;
   });
 };
+
+/** Whether lines are shown with who says them: one voice needs no name on every line, unless a person gave it lines. */
+export const namesVoices = (speakers: MediaSpeaker[]): boolean => speakers.length >= 2 || speakers.some((speaker) => speaker.setTurns);
+
+/** What marks the first line nobody is named for, after one somebody says. */
+export const NO_SPEAKER = 'No speaker';
 
 /**
  * What a speaker is called on screen: the person's name once somebody is named, else "Speaker"

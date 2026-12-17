@@ -8,6 +8,8 @@ export type AlbumEvent = {
   /** The date that puts this text beneath an album timeline divider. */
   date: string;
   text: string;
+  /** The event file's stored name: the text's first line, unless one was given apart from it. */
+  name?: string;
   /** The event file's owner and mode, for whether the reader may change it. */
   ownership: NodeAccessProps;
   /** The uid that made the event file: who wrote the text, when no writer is named. */
@@ -17,7 +19,7 @@ export type AlbumEvent = {
 };
 
 /** Where an event's `writer` link points and that person's name, or nothing when it has none or it leads nowhere. */
-async function readWriter(eventPath: string): Promise<AlbumEvent['writer']> {
+export async function readWriter(eventPath: string): Promise<AlbumEvent['writer']> {
   const link = shq(`${eventPath}/writer`);
   const [own, person] = await Promise.all([
     execCommand<StatNode>(`stat -L ${link}`).catch(() => undefined),
@@ -54,10 +56,17 @@ export function useAlbumEvents(album?: string): { events: AlbumEvent[]; reload: 
       try {
         const entries = await execCommand<NodeChildEntry[]>(`ls -l ${shq(eventsPath)}`);
         const datedFiles = entries.flatMap((entry) => {
-          const date = (entry.node.attrs as Record<string, unknown>).date;
+          const { date, name } = entry.node.attrs as Record<string, unknown>;
           const { uid, gid, mode, acl, birthtime } = entry.node.props;
           return entry.node.type === 'file' && typeof date === 'string' && date
-            ? [{ path: `${eventsPath}/${entry.name}`, date, ownership: { uid, gid, mode, acl }, creator: birthtime.uid, children: entry.childCount }]
+            ? [{
+              path: `${eventsPath}/${entry.name}`,
+              date,
+              name: typeof name === 'string' ? name : undefined,
+              ownership: { uid, gid, mode, acl },
+              creator: birthtime.uid,
+              children: entry.childCount,
+            }]
             : [];
         });
         const loaded = await Promise.all(datedFiles.map(async ({ children, ...event }): Promise<AlbumEvent | undefined> => {

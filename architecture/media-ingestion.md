@@ -1307,8 +1307,8 @@ and albums (the legacy importer writes the same shape).
 
 **Read aggregator.** `media-details <file>` returns everything the UI lightbox sidebar shows in one
 call — description, capture time, `location` + `location`, `photographer`, the camera with its owners,
-the albums holding the file, the people tagged via `people/<slug>` links and `regions/*` `personId`
-(each with their age at capture time, computed by `ageAt` in `@archive/people/genealogy`), the comments, and
+the albums holding the file, the people tagged via `people/<slug>` links, `regions/*` `personId` and
+the `personId` of a recording's voices, each once (with their age at capture time, computed by `ageAt` in `@archive/people/genealogy`), the comments, and
 `hashes` + fingerprint provenance for the sidebar's "More" section. `hashes` is a map rather than one
 field because the corpus has two lineages: `sha256` comes from the write path, `exif-extract` or
 `file-sync` (it is also the ETag), while the legacy import brought `md5`/`sha1` over and wrote no
@@ -1354,6 +1354,19 @@ faces work on voices without knowing which they hold. Turns are not nodes: a tap
 thousand of them, and nothing names a turn. The few turns no voice could be told for stay on the
 `speakers` directory as `unattributed`.
 
+A person says who speaks a line of the transcript with `file-set-speaker <file>
+<start>-<end>=<who>…`, which the subtitle editor sends: a voice of the recording (`s1`), a person,
+someone new (`new:<name>`), nobody (`none`), or whoever was heard (`auto`). It is kept as time, not
+on the cue, so it outlives an edited, split or rewritten transcript: the stretch goes to the voice's
+`setTurns`, or to the directory's `clearedTurns` for nobody. `turns`, with `talkSeconds` and
+`turnCount`, is then what comes of both (`spokenTurns`): the heard turns outside every such stretch,
+and the voice's own. Everything reads `turns`; what was heard stays beside it as `heardTurns` while
+the two differ. A person who is none of the recording's voices becomes one, `personSource: 'manual'`,
+with no heard turns and no voiceprint, and goes with their last stretch. A heard voice left without
+turns is `silenced`: nobody's and locked, left out of `media-details`, until a stretch is given back,
+when `assign-speakers` decides it again. `changeSpeakers` keeps the command and `voiceprint-file`
+from writing one recording's voices at once.
+
 `voiceprint-file` writes them from one `speech.voiceprint` call per recording: EMS runs
 streaming [Sortformer](https://huggingface.co/nvidia/diar_streaming_sortformer_4spk-v2) to find who speaks when and
 TitaNet to embed each turn into a 192-dim voiceprint, stitches its windows into file-wide voices
@@ -1367,7 +1380,9 @@ or locked to the new voice it shares the most speech with (`carryOver`, longest 
 one whose voice is taken goes to the next it shares speech with, and two of one person heard as
 one voice are carried by it). One no new voice is free to take — the new run heard nobody there,
 or fused it with a voice somebody else holds — is kept as a speaker of its own after the new
-ones, with its old turns and models and no voiceprint, so no re-run loses a name. `speakersAt` on the file is written
+ones, with its old turns and models and no voiceprint, so no re-run loses a name. The stretches a
+person set go with their voice the same way and stand over what the new run heard; a voice that has
+some keeps the person it has, through a re-run and when recognition decides again. `speakersAt` on the file is written
 last, and announces the voices (`media.speakers.detected`); `media.speakers.missing` is the
 reconciler's gap for a recording with speech and no voices. Beside it `voicesBy` names the models
 and the stitching that found them, `voices/<n>+<diarizer>+<embedder>` as EMS names them: `media-scan` announces
@@ -1439,8 +1454,8 @@ outcome stands even when it is undecided, so the order faces and voices arrive i
 who a voice is. The person it leaves, unnamed and holding nothing else, is deleted
 (`releasePerson`).
 
-`media-details` returns the recording's `speakers` (each with its turns and person) and the
-`unattributedTurns`; people only heard join the file's `people` with `source: 'voice'`, and
+`media-details` returns the recording's `speakers` (each with its turns, those of them set by hand,
+and its person), the `unattributedTurns` and the `clearedTurns`; people only heard join the file's `people` with `source: 'voice'`, and
 `subjectMediaIds` counts a recording a person is heard in, so search by person finds it.
 `person-voices` lists the recordings a person is heard in, each with its talk time and its
 longest turn for the player to open at; there is no audio-clip route, and a voice heard in

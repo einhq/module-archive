@@ -37,7 +37,8 @@
  * after its voices were decided (ein/core#728). An automatic voice whose face now names someone
  * else, or names nobody where the decision leaned on it, is decided again as if it were new: the
  * outcome stands, undecided included, so the order the evidence arrived in does not change who the
- * voice is. A person the voice leaves, unnamed and left holding nothing, is deleted.
+ * voice is. A person the voice leaves, unnamed and left holding nothing, is deleted. A voice a
+ * person gave lines to (`file-set-speaker`) keeps who it is: they were given to who it was shown as.
  */
 
 import { type Command, NodeNotFoundError } from '@ein/client';
@@ -45,7 +46,7 @@ import { toText } from '@std/streams/to-text';
 import { type FaceEdge, propagateLabels } from '@archive/media/face-cluster';
 import { createUnnamedPerson, NODE_TYPE_PERSON, releasePerson, voicesOf } from '@archive/people/person';
 import type { RegionAttrs } from '@archive/media/regions';
-import { isHeld, type SpeakerAttrs, speakersPathOf, VOICE_EMBEDDING_TYPE } from '@archive/media/speakers';
+import { hasSetTurns, isHeld, type SpeakerAttrs, speakersPathOf, VOICE_EMBEDDING_TYPE, voiceTurnsOf } from '@archive/media/speakers';
 
 type Vfs = Command['sys']['vfs'];
 type Access = Command['access'];
@@ -232,7 +233,8 @@ export const assignSpeakersForFile = async (
   const speakers = children.filter((c) => c.node.attrs.embeddingType === VOICE_EMBEDDING_TYPE);
   const ownIds = new Set(speakers.map((c) => c.node.id));
   // People this recording's voices already are: the second voice to win one is left undecided.
-  const taken = new Set(speakers.map((c) => c.node.attrs.personId).filter(occ));
+  // One made by hand, for lines a person gave someone, is no voice the diarizer told apart.
+  const taken = new Set(speakers.filter((c) => voiceTurnsOf(c.node.attrs).heard.length > 0).map((c) => c.node.attrs.personId).filter(occ));
 
   const seenRegionIds = [...new Set(speakers.map((c) => c.node.attrs.asdRegionId).filter(occ))];
   const seenRegions = seenRegionIds.length > 0 ? await vfs.getNodesByIds<RegionAttrs>(access, seenRegionIds) : new Map();
@@ -251,7 +253,7 @@ export const assignSpeakersForFile = async (
     .filter((c) => {
       const a = c.node.attrs;
       if (!occ(a.personId)) return true;
-      return a.personSource === 'auto' && (opts.reassign || faceDisagrees(a, regionOf(a), opts.asdMinScore));
+      return a.personSource === 'auto' && !hasSetTurns(a) && (opts.reassign || faceDisagrees(a, regionOf(a), opts.asdMinScore));
     })
     .sort((x, y) => (y.node.attrs.talkSeconds ?? 0) - (x.node.attrs.talkSeconds ?? 0));
 

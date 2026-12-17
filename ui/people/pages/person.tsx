@@ -148,6 +148,7 @@ export default function PersonDetailPage() {
               topSentinelRef={noSentinel}
               emptyMessage={`Nothing recorded for ${person.name} yet. Add an event to record something.`}
               subject={{ subject: subjectArg('person', person.id), name: person.name }}
+              onChanged={refetchFeed}
             />
           </Tabs.Panel>
 

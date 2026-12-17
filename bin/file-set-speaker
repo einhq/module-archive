@@ -1,0 +1,242 @@
+#!ts
+/**
+ * file-set-speaker — say who speaks from one second to another of a video or a recording.
+ *
+ * `media-details` joins what is said to who says it by time, from the turns the diarizer heard.
+ * This puts a person's word over them for the stretches given, one `<start>-<end>=<who>` each: a
+ * voice of the recording (its node's name, `s1`), a person (their path), a person made for it
+ * (`new:<name>`), nobody (`none`), or whoever was heard there after all (`auto`). Given together
+ * they are written together, in their order: a later one stands over an earlier it overlaps.
+ *
+ * The stretch moves to the voice's `setTurns` (@archive/media/speakers), which no new voiceprint of
+ * the recording and no new recognition takes from it. A person who is none of its voices becomes
+ * one, named by hand, with no voiceprint: a line is too little to know a voice by, and nothing
+ * heard elsewhere is matched with it. That voice goes with its last stretch. A heard voice left
+ * with nothing to say is nobody's until it speaks again, and recognition then decides who it is.
+ */
+import { resolve } from '@std/path';
+import type { CmdReturn, Command } from '@ein/client';
+import { collectUnknownFlags, parseArgs, reportUnknownFlags, shq } from '@ein/client';
+import type { FileSetSpeakerResult } from '@archive/media/api';
+import {
+  changeSpeakers,
+  joinedSpans,
+  SILENCED,
+  type Span,
+  type SpeakerAttrs,
+  speakerNodeName,
+  SPEAKERS_DIR,
+  type SpeakersDirAttrs,
+  speakersPathOf,
+  spokenTurns,
+  turnAttrs,
+  VOICE_EMBEDDING_TYPE,
+  type VoiceTurns,
+  voiceTurnsOf,
+  withoutSpans,
+} from '@archive/media/speakers';
+import { PEOPLE_ROOT } from '@archive/paths';
+import { releasePerson, slugifyName, uniqueSlug } from '@archive/people/person';
+import { reportUnwritable } from '@media/writable';
+
+const USAGE = 'file-set-speaker: usage: file-set-speaker <file> <start>-<end>=<s<n>|person|new:<name>|none|auto>...';
+
+type Who = { kind: 'voice'; name: string } | { kind: 'person'; path: string } | { kind: 'new'; name: string } | { kind: 'none' } | { kind: 'auto' };
+type Line = { span: Span; who: Who };
+
+/** A voice being changed: its node when it has one, and its turns as they will be. */
+type Voice = { name: string; id?: string; attrs: Partial<SpeakerAttrs>; said: VoiceTurns };
+
+const nowIso = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+
+/** One `<start>-<end>=<who>`, or undefined when it is none. */
+const parseLine = (arg: string, cwd: string): Line | undefined => {
+  const match = /^(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)=(.+)$/.exec(arg);
+  if (!match) return undefined;
+  const span: Span = [Math.round(Number(match[1]) * 1000) / 1000, Math.round(Number(match[2]) * 1000) / 1000];
+  if (!(span[1] > span[0])) return undefined;
+  const who = match[3].trim();
+  if (who === 'none' || who === 'auto') return { span, who: { kind: who } };
+  if (who.startsWith('new:')) {
+    const name = who.slice('new:'.length).trim();
+    return slugifyName(name) ? { span, who: { kind: 'new', name } } : undefined;
+  }
+  if (who.includes('/')) return { span, who: { kind: 'person', path: resolve(cwd, who) } };
+  return /^s\d+$/.test(who) ? { span, who: { kind: 'voice', name: who } } : undefined;
+};
+
+const fileSetSpeaker = async (cmd: Command): CmdReturn => {
+  const unknown: string[] = [];
+  const flags = parseArgs(cmd.args, { string: ['_'], unknown: collectUnknownFlags(unknown) });
+  if (await reportUnknownFlags(cmd, unknown)) return 1;
+  const [target, ...given] = flags._ as string[];
+  if (!target || given.length === 0) {
+    await cmd.writeError(`${USAGE}\n`);
+    return 1;
+  }
+
+  const { vfs } = cmd.sys;
+  const { access } = cmd;
+  const fail = async (message: string): CmdReturn => {
+    await cmd.writeError(`file-set-speaker: ${message}\n`);
+    return 1;
+  };
+
+  const lines: Line[] = [];
+  for (const arg of given) {
+    const line = parseLine(arg, cmd.cwd);
+    if (!line) return await fail(`${arg}: not <start>-<end>=<who>, in seconds, with s<n>, a person's path, new:<name>, none or auto`);
+    lines.push(line);
+  }
+
+  const path = resolve(cmd.cwd, target);
+  const file = await vfs.get(access, path).catch(() => undefined);
+  if (!file) return await fail(`${path}: file not found or unreadable`);
+  if (await reportUnwritable(cmd, path, file)) return 1;
+  const transcriptPath = `${path}/metadata/transcript`;
+  if (!(await vfs.exists(access, transcriptPath))) return await fail(`${path}: no transcript, so no lines to say who speaks`);
+
+  try {
+    return await changeSpeakers(path, async () => {
+      const speakersPath = speakersPathOf(path);
+      const dir = await vfs.get<SpeakersDirAttrs>(access, speakersPath).catch(() => undefined);
+      const children = dir ? await vfs.children<Partial<SpeakerAttrs>>(access, speakersPath) : [];
+      const voices: Voice[] = children
+        .filter((child) => child.node.attrs.embeddingType === VOICE_EMBEDDING_TYPE)
+        .map((child) => ({ name: child.name, id: child.node.id, attrs: child.node.attrs, said: voiceTurnsOf(child.node.attrs) }));
+
+      // Who is named is looked up before anything is written.
+      const personIds = new Map<string, string>();
+      for (const { who } of lines) {
+        if (who.kind === 'voice' && !voices.some((voice) => voice.name === who.name)) return await fail(`${path}: no voice ${who.name}`);
+        if (who.kind !== 'person' || personIds.has(who.path)) continue;
+        const person = await vfs.get(access, who.path).catch(() => undefined);
+        if (person?.type !== 'person') return await fail(`${who.path}: not a person`);
+        personIds.set(who.path, person.id);
+      }
+
+      const created: FileSetSpeakerResult['created'] = [];
+      const newPeople = new Map<string, string>();
+      for (const { who } of lines) {
+        if (who.kind !== 'new' || newPeople.has(who.name)) continue;
+        const personPath = `${PEOPLE_ROOT}/${await uniqueSlug(vfs, access, PEOPLE_ROOT, slugifyName(who.name))}`;
+        const made = await cmd.execute(`person-create ${shq(personPath)} --name ${shq(who.name)}`);
+        if (made.code !== 0) return await fail(made.stderr.trim() || `${personPath}: not created`);
+        newPeople.set(who.name, (await vfs.get(access, personPath)).id);
+        created.push({ path: personPath, name: who.name });
+      }
+
+      /** A number no voice of the recording has, for its node and for its label. */
+      const next = () => Math.max(-1, ...voices.flatMap((voice) => [voice.name, voice.attrs.speaker ?? '']).map((name) => Number(/(\d+)$/.exec(name)?.[1] ?? -1))) + 1;
+      /** The voice that is this person, the one heard most of several, else one made for them. */
+      const voiceOf = (personId: string): Voice => {
+        const theirs = voices.filter((voice) => voice.attrs.personId === personId).sort((a, b) => (b.attrs.talkSeconds ?? 0) - (a.attrs.talkSeconds ?? 0));
+        if (theirs.length > 0) return theirs[0];
+        const number = next();
+        const at = nowIso();
+        const voice: Voice = {
+          name: speakerNodeName(number),
+          attrs: {
+            embeddingType: VOICE_EMBEDDING_TYPE,
+            capacity: voices.find((other) => other.attrs.capacity)?.attrs.capacity ?? 0,
+            fileId: file.id,
+            detectedAt: at,
+            detectedBy: 'file-set-speaker',
+            speaker: `speaker_${number}`,
+            personId,
+            personSource: 'manual',
+            personAssignedAt: at,
+            assignLocked: false,
+          },
+          said: { heard: [], set: [] },
+        };
+        voices.push(voice);
+        return voice;
+      };
+
+      let cleared = dir?.attrs.clearedTurns ?? [];
+      for (const { span, who } of lines) {
+        const to = who.kind === 'voice'
+          ? voices.find((voice) => voice.name === who.name)
+          : who.kind === 'person'
+          ? voiceOf(personIds.get(who.path)!)
+          : who.kind === 'new'
+          ? voiceOf(newPeople.get(who.name)!)
+          : undefined;
+        for (const voice of voices) {
+          const kept = withoutSpans(voice.said.set, [span]);
+          voice.said = { ...voice.said, set: voice === to ? joinedSpans([...kept, span]) : kept };
+        }
+        cleared = withoutSpans(cleared, [span]);
+        if (who.kind === 'none') cleared = joinedSpans([...cleared, span]);
+      }
+
+      const turns = spokenTurns(voices.map((voice) => voice.said), cleared);
+      /** The voices each person lost, by the person's id. */
+      const left = new Map<string, Set<string>>();
+      let speaksAgain = false;
+      let speakers = 0;
+
+      if (!dir) await vfs.ensure(access, 'directory', transcriptPath, SPEAKERS_DIR);
+      await vfs.update(access, speakersPath, { attrs: { clearedTurns: cleared.length > 0 ? cleared : null } });
+      for (const [index, voice] of voices.entries()) {
+        const voicePath = `${speakersPath}/${voice.name}`;
+        const silent = turns[index].length === 0;
+        if (!silent) speakers++;
+        const loses = () => {
+          if (voice.id && voice.attrs.personId) left.set(voice.attrs.personId, (left.get(voice.attrs.personId) ?? new Set()).add(voice.id));
+        };
+        if (silent && voice.said.heard.length === 0) {
+          if (voice.id) await vfs.unlink(access, voicePath, speakersPath, { recursive: true });
+          loses();
+          continue;
+        }
+        const said = turnAttrs(voice.said, turns[index]);
+        if (!voice.id) {
+          await vfs.create(access, 'embedding', speakersPath, voice.name, { attrs: { ...voice.attrs, ...said } });
+          continue;
+        }
+        const wasSilent = voice.attrs.silenced === true;
+        if (silent && !wasSilent) loses();
+        if (!silent && wasSilent) speaksAgain = true;
+        await vfs.update(access, voicePath, {
+          attrs: { ...said, ...(silent ? SILENCED : wasSilent ? { assignLocked: null, silenced: null } : {}) },
+        });
+      }
+
+      for (const [personId, gone] of left) await releasePerson(vfs, access, personId, gone);
+      if (speaksAgain) {
+        const assigned = await cmd.execute(`assign-speakers ${shq(path)}`);
+        if (assigned.code !== 0) await cmd.writeError(`file-set-speaker: ${path}: saved, but recognition did not decide the voices again: ${assigned.stderr.trim()}\n`);
+      }
+
+      if (cmd.json) await cmd.writeJSON({ ok: true, path, speakers, created } satisfies FileSetSpeakerResult);
+      else await cmd.writeLn(`Set who speaks in ${lines.length} line${lines.length === 1 ? '' : 's'} of ${path}`);
+      return 0;
+    });
+  } catch (error) {
+    return await fail(`${path}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+};
+
+fileSetSpeaker.spec = {
+  name: 'file-set-speaker',
+  effect: 'write' as const,
+  description: 'Say who speaks from one second to another of a video or a recording, over what was heard',
+  args: [
+    { name: 'file', type: 'path' as const, description: 'VFS path to a video or a recording with a transcript' },
+    {
+      name: 'lines',
+      type: 'string' as const,
+      variadic: true,
+      description: "<start>-<end>=<who>, in seconds; who is a voice of the recording (s1), a person's path, new:<name>, none, or auto for whoever was heard",
+    },
+  ],
+  examples: [
+    'file-set-speaker /archive/albums/Exempelalbum_2019/files/MVI_0042.MOV 12.3-15.2=/archive/people/anna-exempel 15.2-17=s1',
+    "file-set-speaker /archive/albums/Exempelalbum_2019/files/MVI_0042.MOV '20-22.5=new:Disa Exempel' 30-31=none",
+  ],
+  returns: 'nothing; the voices speak as said from then on, through later voiceprints and recognition.',
+};
+
+export default fileSetSpeaker;

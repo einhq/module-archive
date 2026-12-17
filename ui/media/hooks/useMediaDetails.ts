@@ -3,6 +3,7 @@ import { execCommand, onOutsideEdit } from '@ein/ui/signals';
 import { fileUrl, shq } from '@ein/ui/lib';
 import { forgetTranscript } from './useTranscriptCues.ts';
 import type { MediaDetails } from '@archive/media/api';
+import type { TranscriptEdit } from '../lib/line-speakers.ts';
 export type {
   AlbumRef,
   CameraRef,
@@ -50,7 +51,7 @@ export type UseMediaDetailsResult = {
   /** Writes the text in a picture by hand (`file-set-text`); empty removes it. */
   setText: (text: string) => Promise<void>;
   /** Write a video's or a recording's transcript by hand, as WebVTT. */
-  setTranscript: (vtt: string) => Promise<void>;
+  setTranscript: (edit: TranscriptEdit) => Promise<void>;
   /** The full exiftool dump, fetched on demand — it is far larger than everything else. */
   rawExif: Record<string, unknown> | null;
   loadRawExif: () => Promise<void>;
@@ -220,10 +221,14 @@ export function useMediaDetails(path: string | undefined, albumPath?: string): U
     await fetchDetails();
   }, [path, fetchDetails]);
 
-  const setTranscript = useCallback(async (vtt: string) => {
+  const setTranscript = useCallback(async ({ vtt, speakers }: TranscriptEdit) => {
     if (!path) return;
-    await execCommand(`file-set-transcript ${shq(path)}`, { stdin: vtt });
-    forgetTranscript(`${fileUrl(path)}/metadata/transcript`);
+    // The lines first: without a transcript there is nothing anyone says.
+    if (vtt !== undefined) {
+      await execCommand(`file-set-transcript ${shq(path)}`, { stdin: vtt });
+      forgetTranscript(`${fileUrl(path)}/metadata/transcript`);
+    }
+    if (speakers.length > 0) await execCommand(`file-set-speaker ${shq(path)} ${speakers.map(shq).join(' ')}`);
     await fetchDetails();
   }, [path, fetchDetails]);
 

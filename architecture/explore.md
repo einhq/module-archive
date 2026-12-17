@@ -322,6 +322,13 @@ tab is the same tiles. Ages under one year use completed months rather than
 displaying zero years. Hovering a person's row lights their box on the
 image and vice versa (`faceKeyForPerson`, and `u-<faceId>` for an unnamed one).
 
+A row's card (`FaceRow`) also says a named person is wrong, over `person-detach` on the node that
+names them: their face's region (`FaceDoubtForm`), the speaker nodes of their voices
+(`WrongVoiceForm`), or the two together, which the card asks for somebody both seen and heard. A
+named voice's chip above the transcript (`TranscriptSpeakers`) opens the same form for that one
+voice. Every answer reads `media-details` again, so a person nothing names any more leaves the list
+and their voice is an unnamed speaker.
+
 The albums index walks compact, 1,000-entry `album list` pages, which come in the store's name
 order, and sorts the whole list by title once it has every page. Each entry contains only card
 metadata plus the `hasFilesDir` structural hint; full node props and child-edge arrays stay on the

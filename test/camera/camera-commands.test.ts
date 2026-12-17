@@ -119,7 +119,9 @@ Deno.test({
       const feed = await client.execJson<Feed>(`camera-timeline ${camera} --no-albums`);
       const event = feed.entries.find((entry) => entry.kind === 'event' && entry.ownerPath === camera);
       assertEquals(event?.date, '2014-06');
-      assertEquals(event?.description, 'Sent in for a new shutter');
+      // A one-line body is its title, said once.
+      assertEquals(event?.title, 'Sent in for a new shutter');
+      assertEquals(event?.description, undefined);
     });
 
     await t.step('camera-set-owner --update rewrites the dates on both halves', async () => {

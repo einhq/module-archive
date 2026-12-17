@@ -133,6 +133,7 @@ export default function LocationDetailPage() {
                 sentinelRef={noSentinel}
                 topSentinelRef={noSentinel}
                 emptyMessage={`Nothing recorded at ${location.name} yet. Residents with dates, and albums with photos taken here, appear on its timeline.`}
+                onChanged={refetchFeed}
               />
             </Grid.Col>
             <Grid.Col span={{ base: 12, md: 5 }} order={{ base: 1, md: 2 }}>

@@ -13,6 +13,7 @@ import type { TimelineCover, TimelineEntry } from '@archive/timeline/api';
 import { toText } from '@std/streams/to-text';
 import { basename } from '@std/path';
 import { EVENT_QUALIFIER_ATTR, isDateQualifier, qualifiedDate } from '@archive/people/date-qualifier';
+import { bodyBeyondTitle } from '@archive/people/event-title';
 
 export type { TimelineCover, TimelineEntry };
 
@@ -149,14 +150,15 @@ export async function ownEventEntries(cmd: Command, owner: string): Promise<Time
   return await mapLimited(dated, async (child): Promise<TimelineEntry> => {
     const attrs = child.node.attrs as Record<string, unknown>;
     const path = `${owner}/${EVENTS_DIR}/${child.name}`;
-    const description = typeof attrs.size === 'number' && attrs.size > 0 ? await readBody(cmd, path) : undefined;
+    const title = (attrs.name as string | undefined) || child.name;
+    const description = bodyBeyondTitle(title, typeof attrs.size === 'number' && attrs.size > 0 ? await readBody(cmd, path) : undefined);
     return {
       kind: 'event',
       key: `${path}#event`,
       date: attrs.date as string,
       ...(isDateQualifier(attrs[EVENT_QUALIFIER_ATTR]) ? { dateQualifier: attrs[EVENT_QUALIFIER_ATTR] } : {}),
       path,
-      title: (attrs.name as string | undefined) || child.name,
+      title,
       ownerPath: owner,
       eventType: (attrs.eventType as string | undefined) ?? 'generic',
       ...(description ? { description } : {}),

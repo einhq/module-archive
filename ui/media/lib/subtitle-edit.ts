@@ -6,10 +6,14 @@
  * start, and leaves the one it was given alone.
  */
 
+import type { LineSpeaker } from './line-speakers.ts';
 import type { TranscriptCue } from './vtt.ts';
 
-/** A line being edited. `id` is its identity while the dialog is open: React's key and the focus. */
-export type DraftCue = TranscriptCue & { id: number };
+/**
+ * A line being edited. `id` is its identity while the dialog is open: React's key and the focus.
+ * `said` is who a person said speaks it; without it, whoever was heard there does.
+ */
+export type DraftCue = TranscriptCue & { id: number; said?: LineSpeaker };
 
 /** How long a line added at the playhead lasts, in seconds, when nothing follows it sooner. */
 const NEW_CUE_SECONDS = 2;
@@ -46,7 +50,7 @@ export const parseCueTime = (text: string): number | null => {
 };
 
 /** `cues` with the line `id` changed by `patch`, in order again. */
-export const updateCue = (cues: DraftCue[], id: number, patch: Partial<TranscriptCue>): DraftCue[] =>
+export const updateCue = (cues: DraftCue[], id: number, patch: Partial<Omit<DraftCue, 'id'>>): DraftCue[] =>
   cues.map((cue) => cue.id === id ? { ...cue, ...patch } : cue).sort(byStart);
 
 /**
@@ -92,7 +96,7 @@ export const addCueAt = (cues: DraftCue[], at: number, duration: number): { cues
 /**
  * The line `id` cut in two at `caret`, a position in its text: the words before it stay, those after
  * it start a new line. The time is cut at `at` (the playhead) when that lies inside the line, and in
- * proportion to the caret otherwise. Null when the line is too short to cut.
+ * proportion to the caret otherwise. Both halves keep who says them. Null when the line is too short to cut.
  */
 export const splitCue = (cues: DraftCue[], id: number, caret: number, at: number): { cues: DraftCue[]; id: number } | null => {
   const cue = cues.find((candidate) => candidate.id === id);
@@ -107,13 +111,13 @@ export const splitCue = (cues: DraftCue[], id: number, caret: number, at: number
     cues: [
       ...cues.filter((candidate) => candidate.id !== id),
       { ...cue, end: cut, text: cue.text.slice(0, index).trim() },
-      { id: second, start: cut, end: cue.end, text: cue.text.slice(index).trim() },
+      { ...cue, id: second, start: cut, text: cue.text.slice(index).trim() },
     ].sort(byStart),
     id: second,
   };
 };
 
-/** The line `id` and the one after it as one line, from the first's start to the later end. Null for the last line. */
+/** The line `id` and the one after it as one line, from the first's start to the later end, said by whoever says the first. Null for the last line. */
 export const joinWithNext = (cues: DraftCue[], id: number): DraftCue[] | null => {
   const index = cues.findIndex((cue) => cue.id === id);
   if (index < 0 || index === cues.length - 1) return null;

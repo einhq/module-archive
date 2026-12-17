@@ -21,7 +21,8 @@
 import type { CmdReturn, Command } from '@ein/client';
 import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
 import { resolve } from '@std/path';
-import { createEvent, mirrorLifeDate, newEventName, titleFromBody } from '@archive/people/events';
+import { createEvent, mirrorLifeDate, newEventName } from '@archive/people/events';
+import { titleFromBody } from '@archive/people/event-title';
 import type { PersonAddEventAnswer } from '@archive/people/api';
 import { DATE_QUALIFIERS, isDateQualifier } from '@archive/people/date-qualifier';
 

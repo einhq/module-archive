@@ -415,7 +415,7 @@ export function MediaSidebar(
   const similar = useSimilarMedia(media.type === 'audio' ? undefined : media.path);
   const { details, addComment, removeComment, setTextLanguage, rawExif, loadRawExif, rawExifLoading } = result;
   const restoredCompare = useRestoredCompare({ media, result, canEdit });
-  /** The person row whose doubt question is open. */
+  /** What is asked about: the person whose row's question is open, or the voice whose chip is, by path. */
   const [asking, setAsking] = useState<string | null>(null);
   /** A comment's delete waits to be confirmed. */
   const [confirmingComment, setConfirmingComment] = useState(false);
@@ -455,6 +455,7 @@ export function MediaSidebar(
   const people = details?.people ?? [];
   const unknownFaces = details?.unknownFaces ?? [];
   const faces = details?.faces ?? [];
+  const speakers = details?.speakers ?? [];
   const comments = details?.comments ?? [];
   const versions = details?.versions ?? [];
   const shownCopy = versions.find((version) => version.shown);
@@ -573,10 +574,13 @@ export function MediaSidebar(
               key={details.path}
               path={details.path}
               speakers={details.speakers}
+              clearedTurns={details.clearedTurns}
               canEdit={canEdit}
               onReviewPerson={onReviewUnknown}
               onOpenPerson={(personId) => onNavigate(`/people/${personId}`)}
               onSpeakersChanged={result.refetch}
+              asking={asking}
+              onAsk={setAsking}
             />
           </SidebarSection>
         )}
@@ -611,6 +615,7 @@ export function MediaSidebar(
                 glance={<PersonGlance person={person} />}
                 videoFace={faces.find((face) => face.personPath === person.path && face.atSeconds !== undefined)}
                 personFace={faces.find((face) => face.personPath === person.path && face.doubt) ?? faces.find((face) => face.personPath === person.path)}
+                voices={speakers.filter((speaker) => speaker.personPath === person.path)}
                 canEdit={canEdit}
                 mobile={mobile}
                 // Hovering a name lights up that person's box on the image, and vice versa.

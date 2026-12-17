@@ -1,14 +1,11 @@
-import { Button, type ButtonProps, type ComboboxItem, Divider, Group, Stack, Text } from '@mantine/core';
-import { useMemo, useState } from 'react';
+import { Button, type ButtonProps, Divider, Stack, Text } from '@mantine/core';
+import { useState } from 'react';
 import { execCommand } from '@ein/ui/signals';
 import { shq } from '@ein/ui/lib';
 import { TablerIcon } from '@ein/ui/components';
-import { PEOPLE_ROOT } from '@archive/paths';
 import type { MediaFace, MediaFaceDoubt } from '@archive/media/api';
-import { usePeople } from '../../people/hooks/usePeople.ts';
 import { detachFromPerson } from '../../people/lib/person-detach.ts';
-import { noticeBeforeBirth } from '../../people/lib/before-birth.ts';
-import { EntityPicker, personOptions } from '../../components/EntityPicker.tsx';
+import { MoveToPerson } from './MoveToPerson.tsx';
 
 /** Why the face is in question, in a sentence. */
 export const doubtReason = (doubt: MediaFaceDoubt): string => 'markedBy' in doubt ? `${doubt.markedBy} is not sure.` : `It looks more like ${doubt.likeName}.`;
@@ -91,9 +88,6 @@ export function UnknownFaceActions({ face, canEdit, onName, onDone, onChanged }:
   );
 }
 
-/** The picker's value for a person still to be made, followed by their name. */
-const NEW_PERSON = 'new:';
-
 type Busy = 'mark' | 'confirm' | 'clear' | 'move' | 'unknown' | 'dismiss';
 
 /**
@@ -119,18 +113,6 @@ export function FaceDoubtForm({ face, name, canEdit, onDone, onChanged }: {
 }) {
   const [busy, setBusy] = useState<Busy | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [target, setTarget] = useState<string | null>(null);
-  const [search, setSearch] = useState('');
-  const { people } = usePeople(PEOPLE_ROOT, canEdit);
-
-  // The name typed becomes an option of its own unless somebody is called exactly that. Once
-  // picked, the search shows the option's label, so the name is read from the value instead.
-  const newName = target?.startsWith(NEW_PERSON) ? target.slice(NEW_PERSON.length) : search.trim();
-  const options = useMemo((): ComboboxItem[] => {
-    const known = personOptions(people, face.personPath);
-    if (!newName || known.some((option) => option.label.toLowerCase() === newName.toLowerCase())) return known;
-    return [{ value: `${NEW_PERSON}${newName}`, label: `New person: ${newName}` }, ...known];
-  }, [people, face.personPath, newName]);
 
   const doubt = face.doubt;
 
@@ -150,45 +132,20 @@ export function FaceDoubtForm({ face, name, canEdit, onDone, onChanged }: {
 
   const command = (line: string) => () => execCommand(`${line} ${shq(face.facePath)}`);
 
-  const move = () =>
-    run('move', async () => {
-      if (!target) return;
-      if (!target.startsWith(NEW_PERSON)) {
-        const landed = await detachFromPerson(execCommand, [face.facePath], { kind: 'person', path: target });
-        if (landed) noticeBeforeBirth(execCommand, landed, landed, () => void onChanged());
-        return;
-      }
-      const created = await detachFromPerson(execCommand, [face.facePath], { kind: 'new-person' });
-      if (!created?.path) throw new Error('person-detach did not report the person it created');
-      await execCommand(`person-name ${shq(created.path)} --name ${shq(target.slice(NEW_PERSON.length))}`);
-    });
-
   return (
     <Stack gap='xs'>
       <Text size='sm' fw={500}>{doubt ? `Is this ${name}?` : `Who is this, if not ${name}?`}</Text>
       {doubt && <Text size='xs' c='dimmed'>{doubtReason(doubt)}</Text>}
       {canEdit && (
-        <Group gap='xs' wrap='nowrap' align='flex-end'>
-          <EntityPicker
-            kind='person'
-            size='xs'
-            style={{ flex: 1 }}
-            placeholder={doubt ? 'No, it is…' : 'Who it is, or a new name'}
-            value={target}
-            onChange={setTarget}
-            searchValue={search}
-            onSearchChange={(value) => {
-              setSearch(value);
-              // Typing over a new person's label starts a new name.
-              if (target?.startsWith(NEW_PERSON) && value !== `New person: ${target.slice(NEW_PERSON.length)}`) setTarget(null);
-            }}
-            data={options}
-            nothingFoundMessage='Type a name to add someone new'
-            // Inside the popover, so a click in the list is not a click outside it.
-            comboboxProps={{ withinPortal: false }}
-          />
-          <Button size='xs' loading={busy === 'move'} disabled={!target || busy !== null} onClick={() => void move()}>Move</Button>
-        </Group>
+        <MoveToPerson
+          paths={[face.facePath]}
+          personPath={face.personPath}
+          placeholder={doubt ? 'No, it is…' : 'Who it is, or a new name'}
+          busy={busy === 'move'}
+          disabled={busy !== null}
+          onMove={(work) => void run('move', work)}
+          onChanged={onChanged}
+        />
       )}
       {canEdit && (
         <>

@@ -52,6 +52,7 @@ type Details = {
   albums: (NodeRef & { memberPath?: string })[];
   people: { id: string; name: string; born?: string; age?: number; ageMonths?: number; ageApprox?: boolean; source: string; faceBox?: Box }[];
   faces: { faceId: string; facePath: string; faceBox: Box; hasFace: boolean; personId?: string; personPath?: string; personName?: string; unnamed?: boolean }[];
+  speakers: { speakerPath: string; speaker: string; personId?: string; personName?: string; unnamed?: boolean }[];
   unknownFaces: { faceId: string; facePath: string; personId: string; personPath: string; personName: string; faceBox?: Box }[];
   comments: { body: string; author: string }[];
   hashes: { sha256?: string; sha1?: string; md5?: string };
@@ -531,6 +532,38 @@ Deno.test({
         attrs: { boundaries: [{ t: 6.2, score: 0.97, kind: 'cut' }, { t: 41.12, score: null, kind: 'leader' }] },
       });
       assertEquals((await client.execJson<Details>(`media-details ${video}`)).chapters, [0, 6.2, 41.12]);
+    });
+
+    await t.step('a person only heard is listed once, and no longer when their voices are taken off them', async () => {
+      const recording = `${ALBUMS_ROOT}/a/files/talk.mp3`;
+      const speakers = `${recording}/metadata/transcript/speakers`;
+      await cmd.shouldSucceed(`mkfile ${recording} && mkdir -p ${speakers}`);
+      const annaId = (await client.execJson<{ id: string }>(`info ${PEOPLE_ROOT}/anna`)).id;
+      const voice = (index: number, personId: string) =>
+        vfs.create(ADMIN_ACCESS, 'embedding', speakers, `s${index}`, {
+          attrs: { embeddingType: 'voice', speaker: `speaker_${index}`, turns: [[index * 5, index * 5 + 4]], talkSeconds: 4, personId, personSource: 'auto' },
+        });
+      await voice(0, annaId);
+      await voice(1, annaId);
+
+      const heard = await client.execJson<Details>(`media-details ${recording}`);
+      assertEquals(heard.people.map((p) => [p.name, p.source]), [['Anna', 'voice']]);
+      assertEquals(heard.speakers.map((s) => s.personName), ['Anna', 'Anna']);
+
+      await cmd.shouldSucceed(`person-detach ${speakers}/s0`);
+      const one = await client.execJson<Details>(`media-details ${recording}`);
+      assertEquals(one.people.map((p) => p.name), ['Anna'], 'the other voice is still theirs');
+      assertEquals(one.speakers.map((s) => s.personName), [undefined, 'Anna']);
+
+      await cmd.shouldSucceed(`person-detach ${speakers}/s1`);
+      const none = await client.execJson<Details>(`media-details ${recording}`);
+      assertEquals(none.people, []);
+      assertEquals(none.speakers.map((s) => s.personId), [undefined, undefined]);
+
+      await cmd.shouldSucceed(`person-detach --to-new-person ${speakers}/s0`);
+      const unnamed = await client.execJson<Details>(`media-details ${recording}`);
+      assertEquals(unnamed.people, []);
+      assertEquals(unnamed.speakers.map((s) => s.unnamed), [true, undefined], 'a locked voice can still be given a person');
     });
 
     await t.step('missing file fails', async () => {

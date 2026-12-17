@@ -180,6 +180,7 @@ export default function CameraDetailPage() {
                   sentinelRef={noSentinel}
                   topSentinelRef={noSentinel}
                   emptyMessage={`Nothing recorded for ${camera.name} yet. Owners with dates, and albums with photos it took, appear on its timeline.`}
+                  onChanged={refetchFeed}
                 />
               </Grid.Col>
               <Grid.Col span={{ base: 12, md: 5 }} order={{ base: 1, md: 2 }}>

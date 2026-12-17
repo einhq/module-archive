@@ -1,8 +1,9 @@
 import { Badge, Box, Loader, ScrollArea, Text, UnstyledButton } from '@mantine/core';
 import { useEffect, useMemo, useRef } from 'react';
 import { useSignals } from '@preact/signals-react/runtime';
-import { activeCueIndex, attachSpeakers, speakerColor, speakerLabel } from '../lib/vtt.ts';
+import { activeCueIndex, attachSpeakers, NO_SPEAKER, speakerColor, speakerLabel } from '../lib/vtt.ts';
 import type { MediaSpeaker } from '@archive/media/api';
+import type { Span } from '@archive/media/speakers';
 import { TranscriptSpeakers } from './TranscriptSpeakers.tsx';
 import { bust, fileUrl, formatClock, versionOf } from '@ein/ui/lib';
 import { useTranscriptCues } from '../hooks/useTranscriptCues.ts';
@@ -16,11 +17,16 @@ type TranscriptPanelProps = {
   path: string;
   /** The recording's voices, from media-details. Empty for one never voiceprinted. */
   speakers?: MediaSpeaker[];
+  /** The time a person said is nobody's, from media-details. */
+  clearedTurns?: Span[];
   /** Saying who a voice is — see TranscriptSpeakers. Without these the voices are only listed. */
   canEdit?: boolean;
   onReviewPerson?: (personId: string) => void;
   onOpenPerson?: (personId: string) => void;
   onSpeakersChanged?: () => Promise<void> | void;
+  /** The voice whose card is open, by its node's path, and opening or closing one. */
+  asking?: string | null;
+  onAsk?: (speakerPath: string | null) => void;
 };
 
 /**
@@ -33,7 +39,9 @@ type TranscriptPanelProps = {
  * Fetched rather than passed down, so an hour of speech never has to travel inside a details
  * response; the video player's subtitles share the request.
  */
-export function TranscriptPanel({ path, speakers, canEdit = false, onReviewPerson, onOpenPerson, onSpeakersChanged }: TranscriptPanelProps) {
+export function TranscriptPanel(
+  { path, speakers, clearedTurns, canEdit = false, onReviewPerson, onOpenPerson, onSpeakersChanged, asking = null, onAsk }: TranscriptPanelProps,
+) {
   useSignals();
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -45,7 +53,7 @@ export function TranscriptPanel({ path, speakers, canEdit = false, onReviewPerso
 
   // Joined here rather than on the server: the words are already on the client, and the
   // voices are a handful per file.
-  const spoken = useMemo(() => (cues ? attachSpeakers(cues, speakers ?? []) : null), [cues, speakers]);
+  const spoken = useMemo(() => (cues ? attachSpeakers(cues, speakers ?? [], clearedTurns) : null), [cues, speakers, clearedTurns]);
 
   const position = playbackPosition.value;
   const active = cues ? activeCueIndex(cues, position) : -1;
@@ -79,6 +87,8 @@ export function TranscriptPanel({ path, speakers, canEdit = false, onReviewPerso
           onReviewPerson={onReviewPerson ?? (() => {})}
           onOpenPerson={onOpenPerson ?? (() => {})}
           onChanged={onSpeakersChanged ?? (() => {})}
+          asking={asking}
+          onAsk={onAsk ?? (() => {})}
         />
       )}
       <ScrollArea.Autosize mah={PANEL_MAX_HEIGHT} viewportRef={viewportRef} type='auto'>
@@ -112,16 +122,16 @@ export function TranscriptPanel({ path, speakers, canEdit = false, onReviewPerso
                 >
                   {formatClock(cue.start)}
                 </Text>
-                {cue.speaker && changed && (
+                {changed && (cue.speaker || index > 0) && (
                   <Badge
                     component='span'
                     size='xs'
                     variant='light'
-                    color={speakerColor(cue.speaker.speaker)}
+                    color={speakerColor(cue.speaker?.speaker)}
                     mr={6}
                     style={{ verticalAlign: 'middle' }}
                   >
-                    {speakerLabel(cue.speaker)}
+                    {cue.speaker ? speakerLabel(cue.speaker) : NO_SPEAKER}
                   </Badge>
                 )}
                 <Text component='span' size='sm' c={isActive ? undefined : 'dimmed'} fw={isActive ? 600 : undefined}>

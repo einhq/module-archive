@@ -1,6 +1,6 @@
 {
   "name": "archive",
-  "version": "0.21.5",
+  "version": "0.21.6",
   "description": "The archive: people and their family tree, locations and the trips devices make, cameras, photos, videos and documents, and finding things among them",
   "license": "MIT",
   "coreApi": "^0.15.81",
@@ -94,6 +94,7 @@
     "@archive/people/gedcom-import": "./lib/people/gedcom-import.ts",
     "@archive/people/name-spellings": "./lib/people/name-spellings.ts",
     "@archive/people/date-qualifier": "./lib/people/date-qualifier.ts",
+    "@archive/people/event-title": "./lib/people/event-title.ts",
     "@archive/people/name-match": "./lib/people/name-match.ts",
     "@archive/people/before-birth": "./lib/people/before-birth.ts",
     "@archive/people/cover": "./lib/people/cover.ts",

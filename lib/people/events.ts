@@ -57,9 +57,6 @@ type EventSpec = {
 
 const enc = new TextEncoder();
 
-/** The longest title `titleFromBody` takes from a body's first line. */
-const TITLE_MAX = 80;
-
 /**
  * A name for a new event under `<owner>/events/`, made of its type and date:
  * `marriage-1972-05-20`, `event-1998-06` for a generic one, `birth` with no date.
@@ -76,23 +73,6 @@ export const newEventName = async (
   const kind = (eventType && eventType !== 'generic' && slugifyName(eventType)) || 'event';
   const day = date ? /^\d{4}(-\d{2}){0,2}/.exec(date)?.[0] : undefined;
   return await uniqueSlug(vfs, access, `${ownerPath}/${EVENTS_DIR}`, day ? `${kind}-${day}` : kind);
-};
-
-/** A line of Markdown as plain text: a heading's, quote's or list item's marker and the inline marks taken off, a link reduced to its text. */
-const plainLine = (line: string): string =>
-  line
-    .replace(/^(#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)+/, '')
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/(\*\*|__|~~|`)(.+?)\1/g, '$2')
-    .replace(/(^|[^\w*])([*_])(\S(?:.*?\S)?)\2(?![\w*])/g, '$1$3')
-    .trim();
-
-/** A title for an event that was given none: its body's first line as plain text, cut at a word near TITLE_MAX. */
-export const titleFromBody = (body: string | undefined): string | undefined => {
-  const first = body?.trim().split('\n', 1)[0];
-  const line = first ? plainLine(first) : undefined;
-  if (!line) return undefined;
-  return line.length <= TITLE_MAX ? line : `${line.slice(0, TITLE_MAX).replace(/\s+\S*$/, '')}…`;
 };
 
 const clean = <T extends Record<string, unknown>>(obj: T): Record<string, unknown> => {

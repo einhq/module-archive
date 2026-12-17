@@ -319,6 +319,8 @@ export type MediaDetails = {
   speakers: MediaSpeaker[];
   /** Turns spoken by somebody no voice could be told for: a brief voice unlike any heard at length. */
   unattributedTurns: [number, number][];
+  /** The stretches a person said are nobody's (`file-set-speaker`), in time order. */
+  clearedTurns: [number, number][];
   comments: CommentEntry[];
   fingerprints: FingerprintRef[];
   /** The file's versions, by name; empty for one with none. */
@@ -370,6 +372,8 @@ export type MediaSpeaker = {
   speaker: string;
   /** When it speaks, `[start, end]` in seconds, in time order. */
   turns: [number, number][];
+  /** Those of them a person gave this voice (`file-set-speaker`); absent without any. */
+  setTurns?: [number, number][];
   talkSeconds: number;
   personId?: string;
   personPath?: string;
@@ -377,6 +381,16 @@ export type MediaSpeaker = {
   unnamed?: boolean;
   /** `auto` from recognition, `manual` when a person said so, `cluster` from a batch pass. */
   personSource?: string;
+};
+
+/** `file-set-speaker`: the voices of a recording after who says its lines was set. */
+export type FileSetSpeakerResult = {
+  ok: true;
+  path: string;
+  /** How many voices speak in it now. */
+  speakers: number;
+  /** The people made for it (`new:<name>`). */
+  created: { path: string; name: string }[];
 };
 
 /** `face-add`: the face created on a picture by hand, and the person it went to. */

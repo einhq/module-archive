@@ -8,6 +8,7 @@ import type { TrashPutResult } from '@ein/api';
 import { EntityPicker, personOptions } from '../../components/EntityPicker.tsx';
 import { usePeople } from '../hooks/usePeople.ts';
 import type { DateQualifier } from '@archive/people/date-qualifier';
+import { titleFromBody } from '@archive/people/event-title';
 import { QualifiedDateInput } from './QualifiedDateInput.tsx';
 
 // Quote a value for the shell (double-quote, escaping the chars the shell expands)
@@ -23,8 +24,11 @@ const EVENT_TYPE_OPTIONS = [
   { value: 'engagement', label: 'Engagement' },
 ];
 
-/** An event file as the dialog changes it: its date, its text, and the person its `writer` link names. */
-type EditableEvent = { path: string; date: string; text: string; writer?: { path: string } };
+/**
+ * An event file as the dialog changes it: its date, its text, the person its `writer` link names,
+ * and its stored `name`, which follows the text's first line when it was taken from it.
+ */
+export type EditableEvent = { path: string; date: string; text: string; name?: string; writer?: { path: string } };
 
 type EventModalProps =
   & {
@@ -106,7 +110,14 @@ export function EventModal({ ownerPath, ownerName, event, genericOnly = false, d
     }
     const steps: string[] = [];
     if (date.trim() !== event.date) steps.push(date.trim() ? `attrs -s ${q(`date=${date.trim()}`)} ${q(event.path)}` : `attrs -d date ${q(event.path)}`);
-    if (body.trim() !== event.text) steps.push(`printf '%s' ${q(body.trim())} > ${q(event.path)}`);
+    if (body.trim() !== event.text) {
+      steps.push(`printf '%s' ${q(body.trim())} > ${q(event.path)}`);
+      // A name given apart from the text stays; one taken from its first line is taken again.
+      const title = titleFromBody(body);
+      if (title && event.name !== undefined && event.name === titleFromBody(event.text) && title !== event.name) {
+        steps.push(`attrs -s ${q(`name=${title}`)} ${q(event.path)}`);
+      }
+    }
     if ((writer ?? undefined) !== event.writer?.path) {
       const link = q(`${event.path}/writer`);
       steps.push(writer ? `ln -s -f ${q(writer)} ${link}` : `rm ${link}`);

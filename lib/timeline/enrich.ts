@@ -15,7 +15,7 @@ import { toText } from '@std/streams/to-text';
 import type { Command } from '@ein/client';
 import type { TimelineCover, TimelineEntry } from '@archive/timeline/api';
 import { partnershipYears } from './partnerships.ts';
-import { titleFromBody } from '@archive/people/events';
+import { bodyBeyondTitle } from '@archive/people/event-title';
 import { COVER_LINK_NAME } from '@ein/paths';
 
 const EVENTS_DIR = 'events';
@@ -238,10 +238,8 @@ export const enrichPage = async (cmd: Command, entries: TimelineEntry[], opts: {
           const couple = await coupleOf(cmd, owner, cache);
           entry.title = compose(couple.names);
           entry.people = couple.paths;
-        } else if (description && !entry.title.endsWith('…') && titleFromBody(description) === entry.title) {
-          // An event added without a name is titled with its body's first line (`titleFromBody`); the card says it once.
-          // A title cut short leaves the line in the text, where the rest of it is.
-          description = description.slice(description.indexOf('\n') + 1 || description.length).trim() || undefined;
+        } else {
+          description = bodyBeyondTitle(entry.title, description);
         }
         if (description) entry.description = description;
 

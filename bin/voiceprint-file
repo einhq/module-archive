@@ -11,7 +11,9 @@
  * It does NOT decide who anyone is. Speakers are written undecided; `assign-speakers` decides,
  * exactly as `detect-faces` leaves that to `assign-faces`. What a person decided before is kept:
  * a re-run carries each held assignment (named by hand, or locked) to the new voice it shares
- * the most speech with, and keeps one no new voice is free to take as a voice of its own. That is what `-f` does when EMS's voice models change: the file is marked
+ * the most speech with, and keeps one no new voice is free to take as a voice of its own. The
+ * stretches a person gave a voice, or took from every voice (`file-set-speaker`), stand over what
+ * the new run heard. That is what `-f` does when EMS's voice models change: the file is marked
  * with the models its voices were found with (`voicesBy`), and `media.speakers.stale` runs it
  * again for one marked otherwise.
  *
@@ -34,9 +36,34 @@
 import { resolve } from '@std/path';
 import { type CmdReturn, collectUnknownFlags, type Command, parseArgs, reportUnknownFlags, STEP_EXIT_TEMPORARY, stepPhase } from '@ein/client';
 import { stepExitCode, voiceprint } from '@ems/client';
-import { carryOver, type HeldAssignment, isHeld, type SpeakerAttrs, speakerNodeName, SPEAKERS_DIR, VOICE_EMBEDDING_TYPE, VOICES_BY_ATTR } from '@archive/media/speakers';
+import {
+  carryOver,
+  changeSpeakers,
+  hasSetTurns,
+  type HeldAssignment,
+  isHeld,
+  SILENCED,
+  type Span,
+  type SpeakerAttrs,
+  speakerNodeName,
+  SPEAKERS_DIR,
+  type SpeakersDirAttrs,
+  spokenTurns,
+  turnAttrs,
+  VOICE_EMBEDDING_TYPE,
+  VOICES_BY_ATTR,
+  type VoiceTurns,
+  voiceTurnsOf,
+} from '@archive/media/speakers';
 import { type SeenFace, seeSpeakers, tiedToRegions } from '@archive/media/speaker-faces';
 import { reportUnwritable } from '@media/writable';
+
+/** A voice to be written: how it came to its turns, and the rest of its attrs. */
+type WrittenVoice = {
+  said: VoiceTurns;
+  attrs: Omit<SpeakerAttrs, 'turns' | 'talkSeconds' | 'turnCount' | 'heardTurns' | 'setTurns' | 'silenced'>;
+  vector?: number[];
+};
 
 /** Write bytes through the VFS, so a long vector survives without going near a shell. */
 const writeNode = async (cmd: Command, path: string, body: string): Promise<void> => {
@@ -48,15 +75,18 @@ const writeNode = async (cmd: Command, path: string, body: string): Promise<void
   }
 };
 
-/** What a person decided about the voices already under the transcript, as turns and fields. */
+/** What a person decided about the voices already under the transcript, or gave them, as turns and fields. */
 const heldAssignments = async (cmd: Command, transcriptPath: string): Promise<HeldAssignment[]> => {
   const held: HeldAssignment[] = [];
-  const children = await cmd.sys.vfs.children<Record<string, unknown>>(cmd.access, `${transcriptPath}/${SPEAKERS_DIR}`).catch(() => []);
+  const children = await cmd.sys.vfs.children<Partial<SpeakerAttrs>>(cmd.access, `${transcriptPath}/${SPEAKERS_DIR}`).catch(() => []);
   for (const child of children) {
     const a = child.node.attrs;
-    if (!isHeld(a)) continue;
+    const given = hasSetTurns(a);
+    if (a.silenced === true || (!isHeld(a) && !given)) continue;
+    const { heard, set } = voiceTurnsOf(a);
     held.push({
-      turns: Array.isArray(a.turns) ? (a.turns as [number, number][]) : [],
+      turns: heard,
+      ...(given ? { setTurns: set } : {}),
       detectedBy: typeof a.detectedBy === 'string' ? a.detectedBy : null,
       detectedAt: typeof a.detectedAt === 'string' ? a.detectedAt : null,
       capacity: typeof a.capacity === 'number' ? a.capacity : null,
@@ -81,7 +111,7 @@ const writeSpeakers = async (
   cmd: Command,
   transcriptPath: string,
   speakers: { attrs: SpeakerAttrs; vector?: number[] }[],
-  unattributed: [number, number][],
+  dirAttrs: SpeakersDirAttrs,
 ): Promise<number> => {
   if (await cmd.sys.vfs.exists(cmd.access, `${transcriptPath}/${SPEAKERS_DIR}`)) {
     await cmd.sys.vfs.unlink(cmd.access, `${transcriptPath}/${SPEAKERS_DIR}`, transcriptPath, { recursive: true });
@@ -89,7 +119,7 @@ const writeSpeakers = async (
   await cmd.sys.vfs.createTree(cmd.access, transcriptPath, [{
     type: 'directory',
     name: SPEAKERS_DIR,
-    attrs: { unattributed },
+    attrs: dirAttrs,
     children: speakers.map((speaker, index) => ({ type: 'embedding', name: speakerNodeName(index), attrs: speaker.attrs })),
   }]);
 
@@ -196,69 +226,82 @@ const voiceprintFile = async (cmd: Command): CmdReturn => {
     }
   }
 
-  const { onto: held, kept } = carryOver(await heldAssignments(cmd, transcriptPath), result.speakers);
   const detectedAt = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
-  const unattributed = result.turns.filter((t) => t.speaker === null).map((t) => [t.start, t.end] as [number, number]);
-
+  const unattributed = result.turns.filter((t) => t.speaker === null).map((t) => [t.start, t.end] as Span);
   const fileId = String(nodeInfo.id ?? '');
-  const found = result.speakers.map((speaker) => {
-    const carried = held.get(speaker.id);
-    const attrs: SpeakerAttrs = {
-      embeddingType: VOICE_EMBEDDING_TYPE,
-      capacity: speaker.vector.length,
-      fileId,
-      detectedAt,
-      detectedBy: result.model,
-      speaker: speaker.id,
-      turns: speaker.turns,
-      talkSeconds: speaker.talkSeconds,
-      turnCount: speaker.turns.length,
-      asdRegionId: seen.get(speaker.id)?.regionId ?? null,
-      asdPersonId: seen.get(speaker.id)?.personId ?? null,
-      asdScore: seen.get(speaker.id)?.score ?? null,
-      personId: carried?.personId ?? null,
-      personSource: carried?.personSource ?? null,
-      personConfidence: carried?.personConfidence ?? null,
-      personAssignedAt: carried?.personAssignedAt ?? null,
-      assignLocked: carried?.assignLocked ?? false,
-    };
-    return { attrs, vector: speaker.vector };
-  });
-  // A held voice no new voice took keeps its turns and its models, numbered after the new voices
-  // so it is told apart from them on screen; it has no voiceprint of the new models to match by.
-  const keptApart = kept.map((assignment, index) => {
-    const turns = [...assignment.turns].sort((a, b) => a[0] - b[0]);
-    const attrs: SpeakerAttrs = {
-      embeddingType: VOICE_EMBEDDING_TYPE,
-      capacity: assignment.capacity ?? result.speakers[0]?.vector.length ?? 0,
-      fileId,
-      detectedAt: assignment.detectedAt ?? detectedAt,
-      detectedBy: assignment.detectedBy ?? result.model,
-      speaker: `speaker_${result.speakers.length + index}`,
-      turns,
-      talkSeconds: turns.reduce((sum, [start, end]) => sum + end - start, 0),
-      turnCount: turns.length,
-      asdRegionId: null,
-      asdPersonId: null,
-      asdScore: null,
-      personId: assignment.personId,
-      personSource: assignment.personSource,
-      personConfidence: assignment.personConfidence,
-      personAssignedAt: assignment.personAssignedAt,
-      assignLocked: assignment.assignLocked,
-    };
-    return { attrs };
-  });
 
-  await phase('writing speakers');
-  const written = await writeSpeakers(cmd, transcriptPath, [...found, ...keptApart], unattributed);
-  await phase(`wrote ${written} speakers`);
+  const { held, kept, count } = await changeSpeakers(inputPath, async () => {
+    const before = await cmd.sys.vfs.get<SpeakersDirAttrs>(cmd.access, `${transcriptPath}/${SPEAKERS_DIR}`).catch(() => undefined);
+    const clearedTurns = before?.attrs.clearedTurns ?? [];
+    const { onto: held, kept } = carryOver(await heldAssignments(cmd, transcriptPath), result.speakers);
+
+    const found = result.speakers.map((speaker): WrittenVoice => {
+      const carried = held.get(speaker.id);
+      return {
+        said: { heard: speaker.turns, set: carried?.setTurns ?? [] },
+        vector: speaker.vector,
+        attrs: {
+          embeddingType: VOICE_EMBEDDING_TYPE,
+          capacity: speaker.vector.length,
+          fileId,
+          detectedAt,
+          detectedBy: result.model,
+          speaker: speaker.id,
+          asdRegionId: seen.get(speaker.id)?.regionId ?? null,
+          asdPersonId: seen.get(speaker.id)?.personId ?? null,
+          asdScore: seen.get(speaker.id)?.score ?? null,
+          personId: carried?.personId ?? null,
+          personSource: carried?.personSource ?? null,
+          personConfidence: carried?.personConfidence ?? null,
+          personAssignedAt: carried?.personAssignedAt ?? null,
+          assignLocked: carried?.assignLocked ?? false,
+        },
+      };
+    });
+    // A held voice no new voice took keeps its turns and its models, numbered after the new voices
+    // so it is told apart from them on screen; it has no voiceprint of the new models to match by.
+    // One held only by the stretches a person gave it keeps those alone.
+    const keptApart = kept.map((assignment, index): WrittenVoice => ({
+      said: { heard: isHeld(assignment) ? [...assignment.turns].sort((a, b) => a[0] - b[0]) : [], set: assignment.setTurns ?? [] },
+      attrs: {
+        embeddingType: VOICE_EMBEDDING_TYPE,
+        capacity: assignment.capacity ?? result.speakers[0]?.vector.length ?? 0,
+        fileId,
+        detectedAt: assignment.detectedAt ?? detectedAt,
+        detectedBy: assignment.detectedBy ?? result.model,
+        speaker: `speaker_${result.speakers.length + index}`,
+        asdRegionId: null,
+        asdPersonId: null,
+        asdScore: null,
+        personId: assignment.personId,
+        personSource: assignment.personSource,
+        personConfidence: assignment.personConfidence,
+        personAssignedAt: assignment.personAssignedAt,
+        assignLocked: assignment.assignLocked,
+      },
+    }));
+
+    const voices = [...found, ...keptApart];
+    const turns = spokenTurns(voices.map((voice) => voice.said), clearedTurns);
+    await phase('writing speakers');
+    const written = await writeSpeakers(
+      cmd,
+      transcriptPath,
+      voices.map(({ said, attrs, vector }, index) => ({
+        attrs: { ...attrs, ...turnAttrs(said, turns[index]), ...(turns[index].length === 0 ? SILENCED : {}) },
+        vector,
+      })),
+      { unattributed, ...(clearedTurns.length > 0 ? { clearedTurns } : {}) },
+    );
+    await phase(`wrote ${written} speakers`);
+    return { held, kept, count: voices.length };
+  });
 
   // `speakersAt` last: it is what announces the voices (media.speakers.detected), so they are
   // all written by then. `voicesBy` beside it names the models, which `media-scan` compares with
   // what EMS runs now.
   await cmd.sys.vfs.update(cmd.access, inputPath, {
-    attrs: { speakersAt: detectedAt, speakerCount: found.length + keptApart.length, [VOICES_BY_ATTR]: result.model },
+    attrs: { speakersAt: detectedAt, speakerCount: count, [VOICES_BY_ATTR]: result.model },
   });
 
   if (verbose) {

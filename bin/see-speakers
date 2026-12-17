@@ -49,7 +49,7 @@ const seeSpeakersCmd = async (cmd: Command): CmdReturn => {
   // Not voiceprinted yet is nothing to do: `voiceprint-file` asks for the faces itself.
   const speakersPath = speakersPathOf(inputPath);
   const children = await cmd.sys.vfs.children<SpeakerAttrs>(cmd.access, speakersPath).catch(() => []);
-  const voices = children.filter((c) => c.node.attrs.embeddingType === VOICE_EMBEDDING_TYPE && Array.isArray(c.node.attrs.turns));
+  const voices = children.filter((c) => c.node.attrs.embeddingType === VOICE_EMBEDDING_TYPE && c.node.attrs.turns?.length > 0);
   if (voices.length === 0) {
     if (verbose) await cmd.writeLn('No voices yet, nothing to see');
     if (cmd.json) await cmd.writeJSON({ path: inputPath, speakers: 0, seen: 0, regions: 0 });

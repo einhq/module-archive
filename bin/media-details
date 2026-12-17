@@ -18,7 +18,7 @@
 import { type CmdReturn, collectUnknownFlags, type Command, parseArgs, readComments, reportUnknownFlags } from '@ein/client';
 import { type AlbumMediaStacks, MEDIA_STACKS_ATTR, parseAlbumMediaStacks } from '@archive/media/media-stacks';
 import { FACE_TRACK_NAME, faceEmbeddingsOfRegions, isMarkedDoubt, liveDoubt, type RegionAttrs, regionsPathOf } from '@archive/media/regions';
-import { type SpeakerAttrs, speakersPathOf, VOICE_EMBEDDING_TYPE } from '@archive/media/speakers';
+import { type SpeakerAttrs, type SpeakersDirAttrs, speakersPathOf, VOICE_EMBEDDING_TYPE, withoutSpans } from '@archive/media/speakers';
 import { basename, resolve } from '@std/path';
 import { isFingerprintName } from '@media/fingerprints';
 import { readStoryboard } from '@media/storyboard';
@@ -139,33 +139,35 @@ const readChapters = async (vfs: Vfs, access: Access, path: string): Promise<num
  *
  * A voice nobody is decided for is still returned: who speaks when is worth showing before
  * anyone is identified. The turns no voice could be told for come back on their own, so the
- * timeline of speech stays complete.
+ * timeline of speech stays complete. A voice everything was taken from by hand does not speak, and
+ * is left out.
  */
 const readSpeakers = async (
   vfs: Vfs,
   access: Access,
   path: string,
   takenAt?: string,
-): Promise<{ speakers: MediaSpeaker[]; unattributedTurns: [number, number][]; heard: PersonTag[] }> => {
+): Promise<{ speakers: MediaSpeaker[]; unattributedTurns: [number, number][]; clearedTurns: [number, number][]; heard: PersonTag[] }> => {
   const speakersPath = speakersPathOf(path);
   let dir;
   let children;
   try {
-    dir = await vfs.get<{ unattributed?: [number, number][] }>(access, speakersPath);
+    dir = await vfs.get<SpeakersDirAttrs>(access, speakersPath);
     children = await vfs.children<Partial<SpeakerAttrs>>(access, speakersPath);
   } catch {
-    return { speakers: [], unattributedTurns: [], heard: [] };
+    return { speakers: [], unattributedTurns: [], clearedTurns: [], heard: [] };
   }
 
   const speakers: MediaSpeaker[] = [];
   const heard: PersonTag[] = [];
   for (const child of children) {
     const attrs = child.node.attrs;
-    if (attrs.embeddingType !== VOICE_EMBEDDING_TYPE || !Array.isArray(attrs.turns)) continue;
+    if (attrs.embeddingType !== VOICE_EMBEDDING_TYPE || !attrs.turns?.length) continue;
     const speaker: MediaSpeaker = {
       speakerPath: `${speakersPath}/${child.name}`,
       speaker: attrs.speaker ?? child.name,
       turns: attrs.turns,
+      ...(attrs.setTurns?.length ? { setTurns: attrs.setTurns } : {}),
       talkSeconds: typeof attrs.talkSeconds === 'number' ? attrs.talkSeconds : 0,
     };
     const personId = attrs.personId;
@@ -175,7 +177,7 @@ const readSpeakers = async (
       const result = target ? await toPersonTag(vfs, access, target, 'voice', takenAt) : null;
       if (result && target) {
         Object.assign(speaker, { personId, personPath: target, personName: result.tag.name, ...(result.unnamed ? { unnamed: true } : {}) });
-        if (!result.unnamed) heard.push(result.tag);
+        if (!result.unnamed && !heard.some((tag) => tag.path === target)) heard.push(result.tag);
       }
       if (attrs.personSource) speaker.personSource = attrs.personSource;
     }
@@ -183,8 +185,9 @@ const readSpeakers = async (
   }
 
   speakers.sort((a, b) => (a.turns[0]?.[0] ?? 0) - (b.turns[0]?.[0] ?? 0));
-  const unattributed = Array.isArray(dir.attrs.unattributed) ? dir.attrs.unattributed : [];
-  return { speakers, unattributedTurns: unattributed, heard };
+  const clearedTurns = dir.attrs.clearedTurns ?? [];
+  const decided = [...clearedTurns, ...speakers.flatMap((speaker) => speaker.setTurns ?? [])];
+  return { speakers, unattributedTurns: withoutSpans(dir.attrs.unattributed ?? [], decided), clearedTurns, heard };
 };
 
 /** Resolve a softlink child to its target node, or null when absent/dangling. */
@@ -873,7 +876,7 @@ const mediaDetails = async (cmd: Command): CmdReturn => {
     childNames.has('metadata') ? readText(vfs, access, `${path}/metadata/content`) : Promise.resolve(null),
     childNames.has('metadata') ? readTextLanguage(vfs, access, `${path}/metadata/content`) : Promise.resolve(null),
     childNames.has('metadata') ? readTranscript(vfs, access, `${path}/metadata/transcript`) : Promise.resolve(null),
-    childNames.has('metadata') ? readSpeakers(vfs, access, path, takenAt) : Promise.resolve({ speakers: [], unattributedTurns: [], heard: [] }),
+    childNames.has('metadata') ? readSpeakers(vfs, access, path, takenAt) : Promise.resolve({ speakers: [], unattributedTurns: [], clearedTurns: [], heard: [] }),
     childNames.has('metadata') ? readFingerprints(vfs, access, path) : Promise.resolve([]),
     childNames.has('versions') ? readVersions(vfs, access, path, node.attrs.shown) : Promise.resolve([]),
     albumPath ? readAlbumStack(vfs, access, albumPath, node.id, path).catch(() => undefined) : Promise.resolve(undefined),
@@ -936,6 +939,7 @@ const mediaDetails = async (cmd: Command): CmdReturn => {
     unknownFaces: peopleResult.unknownFaces,
     speakers: voices.speakers,
     unattributedTurns: voices.unattributedTurns,
+    clearedTurns: voices.clearedTurns,
     comments,
     fingerprints,
     versions,

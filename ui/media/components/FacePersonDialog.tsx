@@ -1,8 +1,9 @@
 import { Dialog, DialogActions } from '@ein/ui/components';
 import { Button, Group, Radio, Stack, Text } from '@mantine/core';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { execCommand } from '@ein/ui/signals';
 import type { MediaFace } from '../hooks/useMediaDetails.ts';
+import { useEscapeCloses } from '../hooks/useEscapeCloses.ts';
 import type { PersonEntry } from '../../people/hooks/usePeople.ts';
 import { detachFromPerson, type RematchedFace, rematchFaces } from '../../people/lib/person-detach.ts';
 import { EntityPicker, personOptions } from '../../components/EntityPicker.tsx';
@@ -65,23 +66,9 @@ export function FacePersonDialog({ face, named, onClose, onChanged }: Props) {
 
   const people = useMemo(() => personOptions(named, face?.personPath), [named, face?.personPath]);
 
-  // Escape closes this dialog alone. The lightbox beneath answers Escape too, from a listener that
-  // the re-render closing this one reaches before the key does — so the key is taken here, at the
-  // window, first. An open dropdown keeps its own Escape.
   const opened = face !== null;
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-  useEffect(() => {
-    if (!opened) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || (event.target as Element | null)?.getAttribute?.('data-mantine-stop-propagation') === 'true') return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      onCloseRef.current();
-    };
-    globalThis.addEventListener('keydown', onKeyDown, true);
-    return () => globalThis.removeEventListener('keydown', onKeyDown, true);
-  }, [opened]);
+  // Escape closes this dialog alone.
+  useEscapeCloses(opened, onClose);
 
   const apply = async () => {
     if (!face || (choice === 'person' && !target)) return;

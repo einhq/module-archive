@@ -101,6 +101,7 @@ import { formatTakenParts, type TakenParts, timeSourceLabel, viewerLocalTime } f
 import { qualifiedDate } from '@archive/people/date-qualifier';
 import { requestAlbumMediaRefresh } from '../signals/album.ts';
 import { aheadImage } from '../lib/ahead-image.ts';
+import type { TranscriptEdit } from '../lib/line-speakers.ts';
 import { screenSlideshowRoute, slideshowFromSearch, slideshowKeys, type SlideshowMode, withoutSlideshowSearch } from '../lib/slideshow-search.ts';
 import {
   facesVisible,
@@ -759,8 +760,8 @@ export function MediaLightbox() {
   // whoever may write the file. One with no transcript yet gets its first lines there.
   const mayWriteSubtitles = withDetails && (media?.type === 'video' || media?.type === 'audio') && currentDetails !== null && !currentDetails.undecodable && canEdit;
   const [editingSubtitles, setEditingSubtitles] = useState(false);
-  const saveSubtitles = useCallback(async (vtt: string) => {
-    await setTranscript(vtt);
+  const saveSubtitles = useCallback(async (edit: TranscriptEdit) => {
+    await setTranscript(edit);
     setEditingSubtitles(false);
   }, [setTranscript]);
   /** A dialog over the picture has the keys: the text's or the subtitles'. */
@@ -1316,7 +1317,11 @@ export function MediaLightbox() {
     };
   }, []);
 
-  const isGestureControl = (target: EventTarget | null) => target instanceof Element && target.closest(GESTURE_CONTROL_SELECTOR) !== null;
+  // A dialog opened from the lightbox (a toolbar's, the sidebar's) is a portal elsewhere in the page,
+  // but React still bubbles its clicks and touches up to the surface: they are the dialog's, never a
+  // step, a zoom or a swipe of the picture behind it.
+  const inPortal = (target: EventTarget | null) => target instanceof Node && !gestureSurfaceRef.current?.contains(target);
+  const isGestureControl = (target: EventTarget | null) => inPortal(target) || (target instanceof Element && target.closest(GESTURE_CONTROL_SELECTOR) !== null);
 
   // A new picture starts at fit. So does leaving the zoomable state, which is what makes a
   // slideshow started while zoomed in begin from the whole frame.
@@ -2875,6 +2880,7 @@ export function MediaLightbox() {
             onDoubleClick={handleDoubleClick}
             onPointerDown={handlePointerDown}
             onPointerMove={(event) => {
+              if (inPortal(event.target)) return;
               if (!isMobile && event.pointerType !== 'touch') setHoverSide(sideAt(event.clientX));
               handlePointerMove(event);
             }}
@@ -2882,7 +2888,7 @@ export function MediaLightbox() {
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerUp}
             // A drag on a zoomed picture pans it; the browser's own image drag would take over.
-            onDragStart={(event) => event.preventDefault()}
+            onDragStart={(event) => !inPortal(event.target) && event.preventDefault()}
             onTouchStart={handleTouchStart}
             onTouchMove={handleTouchMove}
             onTouchEnd={handleTouchEnd}
@@ -3010,7 +3016,9 @@ export function MediaLightbox() {
                     onPlay={() => setStalledId(null)}
                     held={slideshow && slideshowPaused}
                     keysEnabled={playerKeys}
-                    transcript={currentDetails?.hasTranscript ? { language: currentDetails.transcriptLanguage, speakers: currentDetails.speakers } : undefined}
+                    transcript={currentDetails?.hasTranscript
+                      ? { language: currentDetails.transcriptLanguage, speakers: currentDetails.speakers, clearedTurns: currentDetails.clearedTurns }
+                      : undefined}
                     compact={isMobile}
                   />
                 )
@@ -3042,7 +3050,9 @@ export function MediaLightbox() {
                         onDraftChange={setFaceDraftReady}
                       />
                     )}
-                    transcript={currentDetails?.hasTranscript ? { language: currentDetails.transcriptLanguage, speakers: currentDetails.speakers } : undefined}
+                    transcript={currentDetails?.hasTranscript
+                      ? { language: currentDetails.transcriptLanguage, speakers: currentDetails.speakers, clearedTurns: currentDetails.clearedTurns }
+                      : undefined}
                     chapters={currentDetails?.chapters}
                     // The sheet's hash is in its URL: one made again under the same name would be served
                     // from the cache for an hour, and read with the new one's geometry.
@@ -3452,7 +3462,9 @@ export function MediaLightbox() {
           opened={editingSubtitles}
           media={media}
           reloadToken={reloadToken}
-          transcript={currentDetails?.hasTranscript ? { language: currentDetails.transcriptLanguage, speakers: currentDetails.speakers } : undefined}
+          transcript={currentDetails?.hasTranscript
+            ? { language: currentDetails.transcriptLanguage, speakers: currentDetails.speakers, clearedTurns: currentDetails.clearedTurns }
+            : undefined}
           onSave={saveSubtitles}
           onClose={() => setEditingSubtitles(false)}
         />

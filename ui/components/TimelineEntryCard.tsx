@@ -1,12 +1,15 @@
 import { TablerIcon } from '@ein/ui/components';
 import { ALBUMS_ROOT, LOCATIONS_ROOT, PEOPLE_ROOT } from '@archive/paths';
-import { Anchor, Avatar, Group, Stack, Text } from '@mantine/core';
-import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { ActionIcon, Anchor, Avatar, Box, Group, Stack, Text } from '@mantine/core';
+import { useEffect, useState } from 'react';
+import { Link, useLocation } from 'react-router-dom';
 import type { TimelineEntry, TimelineKind } from '../lib/timeline-entries.ts';
-import { fileUrl, paramsFromFilters, thumbnailUrl } from '@ein/ui/lib';
+import { canWrite, fileUrl, paramsFromFilters, shq, thumbnailUrl } from '@ein/ui/lib';
+import { type StatNode, useAccessIds } from '@ein/ui/hooks';
+import { execCommand } from '@ein/ui/signals';
 import { UserText } from './UserText.tsx';
 import { deviceRoute } from '../location/lib/device-route.ts';
+import './timeline-entry-card.css';
 
 /**
  * Icon and accent colour per kind, so a kind is recognisable before it is read.
@@ -136,7 +139,36 @@ export type TimelineSubject = {
 /** An album, showing only the media of `subject` (the album page's search box, filled in). */
 const narrowedAlbumRoute = (path: string, subject: string): string => `/albums/${encodeURIComponent(path)}?${paramsFromFilters({ subjects: [subject] })}`;
 
-type TimelineEntryCardProps = { entry: TimelineEntry; subject?: TimelineSubject };
+type TimelineEntryCardProps = {
+  entry: TimelineEntry;
+  subject?: TimelineSubject;
+  /** Given where events may be changed: an event's pen, for a reader who may write its file, calls it. */
+  onEditEvent?: (entry: TimelineEntry) => void;
+};
+
+/**
+ * An event entry made from a file in its owner's `events/`. A partnership's start and end, and a
+ * camera's owners, are events on a feed too, but their path is a person or a link, not an event file.
+ */
+const isEventFile = (entry: TimelineEntry): boolean => entry.kind === 'event' && entry.path.split('/').at(-2) === 'events';
+
+/** Whether the reader may change an event's file, read once its card shows; never for any other entry. */
+function useEventWritable(entry: TimelineEntry, wanted: boolean): boolean {
+  const access = useAccessIds();
+  const [writable, setWritable] = useState(false);
+  useEffect(() => {
+    setWritable(false);
+    if (!wanted || !isEventFile(entry)) return;
+    let cancelled = false;
+    execCommand<StatNode>(`stat ${shq(entry.path)}`)
+      .then((node) => !cancelled && setWritable(canWrite(node.props, access)))
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [entry.path, entry.kind, wanted, access]);
+  return writable;
+}
 
 /**
  * One happening, as it appears inside a Mantine `Timeline.Item`.
@@ -144,8 +176,12 @@ type TimelineEntryCardProps = { entry: TimelineEntry; subject?: TimelineSubject 
  * Deliberately small: the timeline's job is to say *when*, and a card that grows
  * into a preview of the album turns scanning a decade into scrolling one.
  */
-export function TimelineEntryCard({ entry, subject }: TimelineEntryCardProps) {
+export function TimelineEntryCard({ entry, subject, onEditEvent }: TimelineEntryCardProps) {
   const cover = coverUrls(entry);
+  const route = entryRoute(entry);
+  // An event on its owner's own timeline would link back to the page it is on.
+  const here = useLocation().pathname === route;
+  const editable = useEventWritable(entry, onEditEvent !== undefined);
   const { size, radius } = coverSize(entry.kind);
   const [src, setSrc] = useState(cover?.url);
   // What the missing picture *would* have been, not the kind — the bullet right
@@ -154,7 +190,7 @@ export function TimelineEntryCard({ entry, subject }: TimelineEntryCardProps) {
   const narrowed = subject && (entry.kind === 'album' || entry.kind === 'auto-album') ? narrowedAlbumRoute(entry.path, subject.subject) : undefined;
 
   return (
-    <Group wrap='nowrap' align='flex-start' gap='sm' className='mrx-timeline-item'>
+    <Group wrap='nowrap' align='flex-start' gap='sm' className='mrx-timeline-item' pos='relative' pr={editable ? 36 : undefined}>
       {
         /* The slot is always drawn, picture or not, so every row's title lines
           up with the others — the alignment a scannable list depends on.
@@ -180,9 +216,11 @@ export function TimelineEntryCard({ entry, subject }: TimelineEntryCardProps) {
       </Avatar>
 
       <Stack gap={2} style={{ minWidth: 0 }}>
-        <Anchor component={Link} to={entryRoute(entry)} c='var(--mantine-color-text)' fw={500} lineClamp={2}>
-          {entry.title}
-        </Anchor>
+        {here ? <Text fw={500} lineClamp={2}>{entry.title}</Text> : (
+          <Anchor component={Link} to={route} c='var(--mantine-color-text)' fw={500} lineClamp={2}>
+            {entry.title}
+          </Anchor>
+        )}
 
         {
           /* No eventType badge: the only types that reach here are marriage and
@@ -206,6 +244,14 @@ export function TimelineEntryCard({ entry, subject }: TimelineEntryCardProps) {
           </Text>
         )}
       </Stack>
+
+      {editable && (
+        <Box className='mrx-timeline-edit'>
+          <ActionIcon variant='subtle' color='gray' size='sm' onClick={() => onEditEvent?.(entry)} aria-label='Edit event' title='Edit event'>
+            <TablerIcon name='pencil' size={16} />
+          </ActionIcon>
+        </Box>
+      )}
     </Group>
   );
 }

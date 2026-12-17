@@ -1,9 +1,13 @@
 import { TablerIcon } from '@ein/ui/components';
 import { Box, Center, Stack, Text, ThemeIcon, Timeline } from '@mantine/core';
 import { MoreLoader, PageLoader } from '@ein/ui/components';
-import { type CSSProperties, useEffect, useRef } from 'react';
-import { useHeaderHeight } from '@ein/ui/hooks';
-import type { TimelineGroup, TimelineKind } from '../lib/timeline-entries.ts';
+import { type CSSProperties, useEffect, useRef, useState } from 'react';
+import { type StatNode, useHeaderHeight } from '@ein/ui/hooks';
+import { shq } from '@ein/ui/lib';
+import { execCommand, notify } from '@ein/ui/signals';
+import type { TimelineEntry, TimelineGroup, TimelineKind } from '../lib/timeline-entries.ts';
+import { type EditableEvent, EventModal } from '../people/components/EventModal.tsx';
+import { readWriter } from '../media/hooks/useAlbumEvents.ts';
 import { KIND_STYLE, spanLabel, TimelineEntryCard, type TimelineSubject } from './TimelineEntryCard.tsx';
 
 /**
@@ -43,7 +47,26 @@ type TimelineFeedProps = {
   emptyMessage?: string;
   /** Whose timeline this is, for links to the albums narrowed to them. */
   subject?: TimelineSubject;
+  /** Given where the feed's events may be changed: their pens open them, and this is called after a change. */
+  onChanged?: () => void;
 };
+
+/** What `EventModal` needs of an event on the feed: its stored date and name, its text and its writer, read from the file. */
+async function readEvent(entry: TimelineEntry): Promise<EditableEvent> {
+  const [node, text, writer] = await Promise.all([
+    execCommand<StatNode>(`stat ${shq(entry.path)}`),
+    execCommand<unknown>(`cat ${shq(entry.path)}`),
+    readWriter(entry.path),
+  ]);
+  const { date, name } = node.attrs as Record<string, unknown>;
+  return {
+    path: entry.path,
+    date: typeof date === 'string' ? date : entry.date,
+    text: typeof text === 'string' ? text.trim() : '',
+    name: typeof name === 'string' ? name : undefined,
+    writer,
+  };
+}
 
 /**
  * The feed itself: month headers, and one Mantine `Timeline` per month.
@@ -54,8 +77,14 @@ type TimelineFeedProps = {
  * that is not a `Timeline.Item` — so a header cannot live there. `active` stays
  * at its default of -1: nothing in a chronology is "the current step".
  */
-export function TimelineFeed({ groups, loading, hasMore, sentinelRef, hasNewer, topSentinelRef, onTopGroupChange, onGroupNode, emptyMessage, subject }: TimelineFeedProps) {
+export function TimelineFeed(
+  { groups, loading, hasMore, sentinelRef, hasNewer, topSentinelRef, onTopGroupChange, onGroupNode, emptyMessage, subject, onChanged }: TimelineFeedProps,
+) {
   const headersRef = useRef(new Map<string, HTMLElement>());
+  const [edited, setEdited] = useState<EditableEvent>();
+  const editEvent = onChanged
+    ? (entry: TimelineEntry) => void readEvent(entry).then(setEdited, (err) => notify({ message: err instanceof Error ? err.message : String(err), color: 'red' }))
+    : undefined;
   const headerHeight = useHeaderHeight();
 
   // Which month the reader is looking at, for the scrubber's marker. The bottom
@@ -122,7 +151,7 @@ export function TimelineFeed({ groups, loading, hasMore, sentinelRef, hasNewer, 
                 opposite={<Text size='xs' c='dimmed'>{spanLabel(entry)}</Text>}
                 bullet={<KindBullet kind={entry.kind} />}
               >
-                <TimelineEntryCard entry={entry} subject={subject} />
+                <TimelineEntryCard entry={entry} subject={subject} onEditEvent={editEvent} />
               </Timeline.Item>
             ))}
           </Timeline>
@@ -138,6 +167,8 @@ export function TimelineFeed({ groups, loading, hasMore, sentinelRef, hasNewer, 
           <Text c='dimmed' size='sm'>{emptyMessage ?? 'Nothing here yet. Albums appear once their media has been indexed.'}</Text>
         </Center>
       )}
+
+      {edited && onChanged && <EventModal event={edited} opened onClose={() => setEdited(undefined)} onApplied={onChanged} />}
     </Stack>
   );
 }

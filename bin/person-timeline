@@ -26,6 +26,7 @@ import type { PersonAttrs } from '@archive/people/types';
 import type { PersonTimeline } from '@archive/people/api';
 import { EVENT_QUALIFIER_ATTR, isDateQualifier, lifeQualifiers } from '@archive/people/date-qualifier';
 import { albumEntries, attrsOf, coverOf, mapLimited, nameOf, newestFirst, readBody, type TimelineCover, type TimelineEntry, writeFeed } from '@archive/people/feed';
+import { bodyBeyondTitle } from '@archive/people/event-title';
 
 const EVENTS_DIR = 'events';
 const HOMES_DIR = 'homes';
@@ -136,17 +137,19 @@ async function eventEntries(cmd: Command, person: string, personName: string, li
 
     if (!date) continue; // nothing to order it by
 
+    const title = (attrs.name as string | undefined) || child.name;
+    const rest = bodyBeyondTitle(title, description);
     entries.push({
       kind: 'event',
       key: `${path}#event`,
       date,
       ...dateQualifier,
       path,
-      title: (attrs.name as string | undefined) || child.name,
+      title,
       ownerPath: person,
       people: [person],
       eventType,
-      ...(description ? { description } : {}),
+      ...(rest ? { description: rest } : {}),
       ...(location ? { location } : {}),
       ...(cover ? { cover } : {}),
     });

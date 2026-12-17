@@ -1,6 +1,6 @@
 /**
  * Correcting what is said in a video or a recording: the player beside the list of its lines, each
- * with its times and its words. Side by side on a wide screen, the player above the list on a
+ * with its times, its words and who says them. Side by side on a wide screen, the player above the list on a
  * narrow one.
  *
  * The player has a transport of its own and leaves the lightbox's playhead alone (`publish: false`);
@@ -39,7 +39,11 @@ import {
   startCueAt,
   updateCue,
 } from '../lib/subtitle-edit.ts';
-import { attachSpeakers, cueAt, speakerColor, speakerLabel } from '../lib/vtt.ts';
+import { draftSpeakers, type LineSpeaker, speakerArguments, speakerOfAnswer, type TranscriptEdit, withSetSpeakers } from '../lib/line-speakers.ts';
+import { attachSpeakers, cueAt, namesVoices, speakerColor } from '../lib/vtt.ts';
+import { PEOPLE_ROOT } from '@archive/paths';
+import { type PersonEntry, usePeople } from '../../people/hooks/usePeople.ts';
+import { LineSpeakerPicker } from './LineSpeaker.tsx';
 import { Scrubber } from './Scrubber.tsx';
 
 /** What j, l and their Alt forms move the playhead by, in seconds: a few words. */
@@ -54,6 +58,7 @@ const SHORTCUTS = [
   { keys: 'Alt+O', label: 'The line ends at the playhead' },
   { keys: 'Alt+N', label: 'A new line at the playhead' },
   { keys: 'Alt+S', label: 'Split the line at the cursor' },
+  { keys: 'Alt+W', label: 'Who says the line' },
   { keys: 'Alt+↑', label: 'The line before' },
   { keys: 'Alt+↓', label: 'The line after' },
   { keys: 'Ctrl+Enter', label: 'Save' },
@@ -71,8 +76,8 @@ type SubtitleEditDialogProps = {
   reloadToken: number;
   /** The transcript's language and voices when it has lines; without it the editor starts empty. */
   transcript?: PlayerTranscript;
-  /** Write the lines, as WebVTT. */
-  onSave: (vtt: string) => Promise<void>;
+  /** Write what changed: the lines, who says them, or both. */
+  onSave: (edit: TranscriptEdit) => Promise<void>;
   onClose: () => void;
 };
 
@@ -148,21 +153,28 @@ function SubtitleEditor({ media, reloadToken, transcript, narrow, onSave, onClos
 
   const { cues, failed } = useTranscriptCues(transcript ? bust(`${fileUrl(media.path)}/metadata/transcript`, reloadToken) : null);
   const [draft, setDraft] = useState<DraftCue[] | null>(transcript ? null : []);
-  const [original, setOriginal] = useState(() => cuesToVtt([]));
+  // The lines as they were read: what there is to save is told from them.
+  const [read, setRead] = useState<DraftCue[]>([]);
+  const speakers = transcript?.speakers ?? NO_VOICES;
+  const cleared = transcript?.clearedTurns ?? NO_TURNS;
   useEffect(() => {
     if (draft !== null || !cues) return;
-    const lines = draftFrom(cues);
+    const lines = withSetSpeakers(draftFrom(cues), speakers, cleared);
     setDraft(lines);
-    setOriginal(cuesToVtt(lines));
+    setRead(lines);
     setSelectedId(cueAt(lines, startAt)?.id ?? null);
     setFollow(true);
-  }, [cues, draft, startAt]);
+  }, [cues, draft, startAt, speakers, cleared]);
   // The latest lines, for the callbacks the rows hold, so a row is not drawn again for an edit to another.
   const draftRef = useRef(draft);
   draftRef.current = draft;
 
-  const vtt = useMemo(() => draft ? cuesToVtt(draft) : original, [draft, original]);
-  const dirty = vtt !== original;
+  const changes = useMemo((): TranscriptEdit => {
+    if (!draft) return { speakers: [] };
+    const vtt = cuesToVtt(draft);
+    return { ...(vtt === cuesToVtt(read) ? {} : { vtt }), speakers: speakerArguments(read, draft) };
+  }, [draft, read]);
+  const dirty = changes.vtt !== undefined || changes.speakers.length > 0;
   const blocked = draft?.some((cue) => cueProblem(cue)?.blocking) ?? false;
   useEffect(() => onCount(draft ? draft.length : null), [draft, onCount]);
   useEffect(() => () => onCount(null), [onCount]);
@@ -183,12 +195,12 @@ function SubtitleEditor({ media, reloadToken, transcript, narrow, onSave, onClos
     setSaving(true);
     setError(null);
     try {
-      await onSave(vtt);
+      await onSave(changes);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
       setSaving(false);
     }
-  }, [draft, blocked, saving, onSave, vtt]);
+  }, [draft, blocked, saving, onSave, changes]);
 
   // The text boxes by line, to put the focus and read the caret.
   const fields = useRef(new Map<number, HTMLTextAreaElement>());
@@ -221,7 +233,7 @@ function SubtitleEditor({ media, reloadToken, transcript, narrow, onSave, onClos
   useEffect(() => {
     if (!active || !(playing || follow)) return;
     const focused = document.activeElement;
-    if (focused instanceof Element && viewportRef.current?.contains(focused)) return;
+    if (focused instanceof Element && (viewportRef.current?.contains(focused) || focused.closest('[data-line-speaker]'))) return;
     reveal(active.id);
     setFollow(false);
   }, [active?.id, playing, follow, reveal]);
@@ -308,6 +320,20 @@ function SubtitleEditor({ media, reloadToken, transcript, narrow, onSave, onClos
   const startHere = useCallback((id: number) => setStart(id, now()), [setStart, now]);
   const endHere = useCallback((id: number) => setEnd(id, now()), [setEnd, now]);
 
+  // The line whose list of speakers is open.
+  const [askingId, setAskingId] = useState<number | null>(null);
+  const ask = useCallback((id: number) => {
+    setAskingId((asking) => asking === id ? null : id);
+    setSelectedId(id);
+  }, []);
+  // Closed from the keyboard or by a choice, the list gives the focus back to the line's text; not
+  // where that would bring up the keyboard of a phone.
+  const answered = useCallback((id: number, refocus: boolean) => {
+    setAskingId((asking) => asking === id ? null : asking);
+    if (refocus && !narrow) setFocusId(id);
+  }, [narrow]);
+  const setSpeaker = useCallback((id: number, said: LineSpeaker | undefined) => edit((lines) => updateCue(lines, id, { said })), [edit]);
+
   const step = useCallback((by: number) => {
     const lines = draftRef.current;
     if (!lines?.length) return;
@@ -326,6 +352,10 @@ function SubtitleEditor({ media, reloadToken, transcript, narrow, onSave, onClos
       event.stopPropagation();
       run();
     };
+    // The list of speakers may be gone already when its Escape arrives here.
+    if (event.key === 'Escape' && event.target instanceof Element && event.target.closest('[data-line-speaker]')) {
+      return act(() => selectedId !== null && answered(selectedId, true));
+    }
     if (event.key === 'Escape') return act(confirming ? () => setConfirming(false) : requestClose);
     if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') return act(() => void save());
     if (event.ctrlKey && !event.altKey && event.code === 'Space') return act(toggle);
@@ -363,6 +393,8 @@ function SubtitleEditor({ media, reloadToken, transcript, narrow, onSave, onClos
         return act(() => endHere(selectedId));
       case 'KeyS':
         return act(() => split(selectedId));
+      case 'KeyW':
+        return act(() => ask(selectedId));
     }
   };
   const keyRef = useRef(onKeyDown);
@@ -373,9 +405,31 @@ function SubtitleEditor({ media, reloadToken, transcript, narrow, onSave, onClos
     return () => globalThis.removeEventListener('keydown', listener);
   }, []);
 
-  const speakers = transcript?.speakers ?? [];
-  const spoken = useMemo(() => draft ? attachSpeakers(draft, speakers) : null, [draft, speakers]);
-  const namedVoices = speakers.length >= 2;
+  const { people } = usePeople(PEOPLE_ROOT);
+  // The same list until who it names changes, as the lines below are the same objects until they do:
+  // an edit to one line draws that row alone.
+  const addedRef = useRef<MediaSpeaker[]>([]);
+  const added = useMemo(() => {
+    const next = draftSpeakers(draft ?? [], speakers);
+    if (JSON.stringify(next) !== JSON.stringify(addedRef.current)) addedRef.current = next;
+    return addedRef.current;
+  }, [draft, speakers]);
+  const linesRef = useRef(new WeakMap<DraftCue, SpokenLine>());
+  const spoken = useMemo(() => {
+    if (!draft) return null;
+    const voices = [...speakers, ...added];
+    const wasSaid = new Set(read.filter((line) => line.said).map((line) => line.id));
+    return attachSpeakers(draft, speakers, cleared).map((line, index): SpokenLine => {
+      const undecided = !line.said && wasSaid.has(line.id);
+      const speaker = line.said ? speakerOfAnswer(line.said, voices) : undecided ? undefined : line.speaker;
+      const drawn = linesRef.current.get(draft[index]);
+      if (drawn && drawn.speaker === speaker && drawn.undecided === undecided) return drawn;
+      const spokenLine = { ...draft[index], speaker, undecided };
+      linesRef.current.set(draft[index], spokenLine);
+      return spokenLine;
+    });
+  }, [draft, read, speakers, added, cleared]);
+  const namedVoices = namesVoices(speakers) || added.length > 0 || cleared.length > 0;
   const playerHeight = narrow ? (isVideo ? '32dvh' : '120px') : undefined;
 
   const player = (
@@ -536,8 +590,14 @@ function SubtitleEditor({ media, reloadToken, transcript, narrow, onSave, onClos
                 <CueRow
                   key={cue.id}
                   cue={cue}
-                  speaker={cue.speaker}
-                  showSpeaker={namedVoices && (index === 0 || spoken[index - 1].speaker?.speaker !== cue.speaker?.speaker)}
+                  showSpeaker={cue.id === selectedId || (namedVoices && (index === 0 ? cue.speaker !== undefined : speakerKey(spoken[index - 1]) !== speakerKey(cue)))}
+                  voices={speakers}
+                  added={added}
+                  people={people}
+                  asking={cue.id === askingId}
+                  onAsk={ask}
+                  onAnswered={answered}
+                  onSpeaker={setSpeaker}
                   selected={cue.id === selectedId}
                   active={cue.id === active?.id}
                   last={index === spoken.length - 1}
@@ -591,10 +651,27 @@ function SubtitleEditor({ media, reloadToken, transcript, narrow, onSave, onClos
   );
 }
 
+const NO_VOICES: MediaSpeaker[] = [];
+const NO_TURNS: [number, number][] = [];
+
+/** A line with who says it now. `undecided`: a person said who, and took it back, so what was heard decides once saved. */
+type SpokenLine = DraftCue & { speaker?: MediaSpeaker; undecided: boolean };
+
+/** What tells one line's speaker from the next one's. */
+const speakerKey = (line: SpokenLine): string | undefined => line.undecided ? 'as-heard' : line.speaker?.speaker;
+
 type CueRowProps = {
-  cue: DraftCue;
-  speaker?: MediaSpeaker;
+  cue: SpokenLine;
   showSpeaker: boolean;
+  /** Who the line can be given to. */
+  voices: MediaSpeaker[];
+  added: MediaSpeaker[];
+  people: PersonEntry[];
+  /** The list of speakers is open. */
+  asking: boolean;
+  onAsk: (id: number) => void;
+  onAnswered: (id: number, refocus: boolean) => void;
+  onSpeaker: (id: number, said: LineSpeaker | undefined) => void;
   selected: boolean;
   active: boolean;
   last: boolean;
@@ -618,7 +695,8 @@ type CueRowProps = {
  * edited outlined, with the buttons that act on it. A click beside the fields goes to its start.
  */
 const CueRow = memo(function CueRow(props: CueRowProps) {
-  const { cue, speaker, showSpeaker, selected, active, last, registerRow, registerField, onSelect, onSeek, onPlay, onText, onStart, onEnd } = props;
+  const { cue, showSpeaker, selected, active, last, registerRow, registerField, onSelect, onSeek, onPlay, onText, onStart, onEnd } = props;
+  const { speaker } = cue;
   const problem = cueProblem(cue);
   const action = (label: string, icon: string, run: (id: number) => void, disabled = false, color?: string) => (
     <Tooltip label={label} withinPortal zIndex={400}>
@@ -660,10 +738,20 @@ const CueRow = memo(function CueRow(props: CueRowProps) {
         <CueTime label='Start' value={cue.start} onCommit={(at) => onStart(cue.id, at)} />
         <Text size='xs' c='dimmed'>–</Text>
         <CueTime label='End' value={cue.end} onCommit={(at) => onEnd(cue.id, at)} invalid={problem?.blocking} />
-        {showSpeaker && speaker && (
-          <Badge size='xs' variant='light' color={speakerColor(speaker.speaker)} style={{ flexShrink: 1, minWidth: 0 }}>
-            {speakerLabel(speaker)}
-          </Badge>
+        {showSpeaker && (
+          <LineSpeakerPicker
+            lineId={cue.id}
+            speaker={speaker}
+            said={cue.said}
+            undecided={cue.undecided}
+            voices={props.voices}
+            added={props.added}
+            people={props.people}
+            opened={props.asking}
+            onToggle={props.onAsk}
+            onClose={props.onAnswered}
+            onPick={props.onSpeaker}
+          />
         )}
         {selected && (
           <Group gap={0} wrap='nowrap' ml='auto'>

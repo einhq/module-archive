@@ -92,8 +92,9 @@ Deno.test({ name: 'a Takeout zip is expanded, paired and dated by its sidecars',
           return (await vfs.get(ADMIN_ACCESS, `${BATCH}/${TAKEOUT_ALBUM}`)).attrs.title === TAKEOUT_ALBUM_TITLE;
         },
         'every photo to have its sidecar',
-        // Long enough for the module's own thirty seconds, should the engine not have reloaded yet.
-        45000,
+        // Long enough for the module's own thirty seconds, should the engine not have reloaded yet, and
+        // the work after them on a busy machine.
+        120000,
       );
       const again = await client.execJson<MediaSidecarsAnswer>(`media-sidecars ${BATCH} --dry-run`);
       assertEquals([again.found, again.unmatched, again.paired], [0, 0, 0]);
