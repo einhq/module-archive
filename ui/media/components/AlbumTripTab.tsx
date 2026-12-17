@@ -107,8 +107,7 @@ export function AlbumTripTab(
   const tripsRoute = trackPath && deviceRoute(trackPath, { trips: true });
   const { events, reload } = useAlbumEvents(album);
   const access = useAccessIds();
-  const { users } = useIdentities();
-  const authors = useMemo(() => new Map(users.map((user) => [user.uid, user.title || user.username])), [users]);
+  const { makers: authors } = useIdentities();
   const clock = useMemo(() => formatIn(trip.timezone, CLOCK), [trip.timezone]);
   const when = useMemo(() => formatIn(trip.timezone, DAY_AND_CLOCK), [trip.timezone]);
   const [addingOn, setAddingOn] = useState<string | undefined>(undefined);

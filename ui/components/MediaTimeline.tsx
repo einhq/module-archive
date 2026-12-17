@@ -232,8 +232,7 @@ export function MediaTimeline(
   }, [items, loading]);
   const { events: albumEvents, reload: reloadEvents } = useAlbumEvents(album);
   // An event without a named writer is signed by the account that added it: its own name, or the account name for one without.
-  const { users } = useIdentities();
-  const authors = useMemo(() => new Map(users.map((user) => [user.uid, user.title || user.username])), [users]);
+  const { makers: authors } = useIdentities();
   const [editedEvent, setEditedEvent] = useState<AlbumEvent | undefined>(undefined);
   const [editingEvent, setEditingEvent] = useState(false);
 

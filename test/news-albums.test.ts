@@ -87,6 +87,18 @@ Deno.test({
       assertEquals(query(capped[1]).get('count'), '2');
     });
 
+    await t.step('a deleted account is still named on the album it added', async () => {
+      await cmd.shouldSucceed("printf '4343:\\n  username: nils\\n  name: Nils Ek\\n' > /etc/former-users.yaml");
+      await vfs.create(ADMIN_ACCESS, 'album', ALBUMS_ROOT, 'kept', {
+        props: { mode: 0o775, uid: 0, birthtime: { uid: 4343, timestamp: Date.parse('2019-01-01T00:00:00Z') } },
+        attrs: { name: 'kept' },
+      });
+      const kept = (await client.execJson<Provided<NewsEntry>[]>('news-albums --limit 10')).find((entry) => entry.path === `${ALBUMS_ROOT}/kept`);
+      assertEquals(kept?.title, 'Nils Ek added kept');
+      assertEquals(kept?.by, { uid: 4343, username: 'nils', former: true, name: 'Nils Ek' });
+      await cmd.shouldSucceed(`rm -r ${ALBUMS_ROOT}/kept`);
+    });
+
     await t.step("core's news gathers them, marked as the albums provider's", async () => {
       const news = await client.execJson<NewsEntry[]>('news --limit 2');
       assertEquals(news.map((entry) => [entry.source, entry.title]), [['albums', 'Tora Berg added picked'], ['albums', 'Tora Berg added new-trip']]);

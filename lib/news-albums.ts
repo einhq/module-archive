@@ -21,7 +21,7 @@
 import type { FeedActor, NewsEntry, Provided } from '@ein/api';
 import { USERS_PATH } from '@ein/paths';
 import { ALBUMS_ROOT } from '@archive/paths';
-import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
+import { collectUnknownFlags, parseArgs, readFormerUsers, reportUnknownFlags } from '@ein/client';
 import type { CmdReturn, Command } from '@ein/client';
 import type { UserAttrs } from '@ein/client';
 import { albumMembers, visibleMembers } from '@archive/media/album-members';
@@ -40,7 +40,7 @@ type NewsOptions = {
 };
 
 /**
- * uid to account, from one listing of the users directory.
+ * uid to account, from one listing of the users directory, and to who a deleted account was.
  *
  * A users directory this caller cannot read leaves the feed unattributed
  * rather than empty.
@@ -48,7 +48,13 @@ type NewsOptions = {
 const actors = async (cmd: Command): Promise<Map<number, FeedActor>> => {
   try {
     const users = await cmd.sys.vfs.children<UserAttrs>(cmd.access, cmd.env.USERS_PATH ?? USERS_PATH);
-    return new Map(users.map((user) => [user.node.attrs.uid, { uid: user.node.attrs.uid, username: user.name, name: user.node.attrs.name }]));
+    const former = [...(await readFormerUsers(cmd.sys.vfs)).values()];
+    return new Map<number, FeedActor>([
+      ...former.map(({ uid, username, title, personPath }) =>
+        [uid, { uid, username, former: true, ...(title ? { name: title } : {}), ...(personPath ? { personPath } : {}) }] as const
+      ),
+      ...users.map((user) => [user.node.attrs.uid, { uid: user.node.attrs.uid, username: user.name, name: user.node.attrs.name }] as const),
+    ]);
   } catch {
     return new Map();
   }
