@@ -1,3 +1,4 @@
+import { PEOPLE_ROOT } from '@archive/paths';
 import { Alert, Badge, Box, Button, Center, Checkbox, Group, Loader, Paper, Slider, Stack, Switch, Text } from '@mantine/core';
 import { useHotkeys } from '@mantine/hooks';
 import { useSignals } from '@preact/signals-react/runtime';
@@ -378,7 +379,13 @@ export function UnknownPersonModal({ person, named, onClose, onName, onMerge, on
         {person && (
           <Group align='flex-end' gap='xs' wrap='nowrap'>
             <Box flex={1}>
-              <QuickName form path={person.path} named={named} onName={onName} onMerge={onMerge} onDone={close} />
+              <QuickName
+                form
+                named={named}
+                onNew={async (name) => void await onName(person.path, name)}
+                onPick={(to) => onMerge(person.path, `${PEOPLE_ROOT}/${to.id}`)}
+                onDone={close}
+              />
             </Box>
             <Button
               variant='light'

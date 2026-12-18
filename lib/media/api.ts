@@ -196,14 +196,17 @@ export type MediaExif = {
   raw?: Record<string, unknown>;
 };
 
-/** A face belonging to someone recognition found but nobody has named. */
+/**
+ * A face nobody has identified: one recognition grouped as a person nobody has named, or one with
+ * no person at all (too small to start one, or whose person is gone), which lacks the person's fields.
+ */
 export type UnknownFace = {
   faceId: string;
   /** The region; its crop is the child `image.avif`, and may be absent. */
   facePath: string;
-  personId: string;
-  personPath: string;
-  personName: string;
+  personId?: string;
+  personPath?: string;
+  personName?: string;
   faceBox?: FaceBox;
 };
 

@@ -12,7 +12,7 @@
 import { ALBUMS_ROOT } from '@archive/paths';
 import type { MatchConfidence, StagingAcceptResult, StagingDiscardResult, StagingMoveResult, StagingPromoteResult, StagingUndoPlan } from '@archive/staging/api';
 import type { Command } from '@ein/client';
-import { applySharePreference, readSettings, resolveDefaultOwnership, shq, verifyAccess } from '@ein/client';
+import { applyAccessPreference, readSettings, resolveDefaultOwnership, shq, verifyAccess } from '@ein/client';
 import { basename, dirname, resolve } from '@std/path';
 import { AUTO_ORIGIN, type AutoAlbumMeta, COVER_LINK_NAME } from '@archive/staging/auto-album';
 import { CATEGORY_ATTR, parseCategorySettings } from '@archive/staging/category';
@@ -140,7 +140,7 @@ type PromoteOptions = {
   /** The directory the new album is made in. */
   to?: string;
   /** `private`: the new album is its owner's alone; `default`, or none: shared as the owner's new albums are. */
-  share?: 'private' | 'default';
+  access?: 'private' | 'default';
   except?: string[];
   expect?: string[];
   dryRun?: boolean;
@@ -157,8 +157,8 @@ type PromoteOptions = {
  */
 export const promoteGroups = async (cmd: Command, paths: string[], options: PromoteOptions = {}): Promise<StagingPromoteResult> => {
   if (options.into !== undefined && options.name !== undefined) throw new Error('--into and --name cannot both be given');
-  if (options.into !== undefined && (options.share !== undefined || options.to !== undefined)) {
-    throw new Error('--share and --to are for a new album; --into files into one that is there');
+  if (options.into !== undefined && (options.access !== undefined || options.to !== undefined)) {
+    throw new Error('--access and --to are for a new album; --into files into one that is there');
   }
   const { vfs } = cmd.sys;
   const dryRun = options.dryRun === true;
@@ -237,7 +237,7 @@ export const promoteGroups = async (cmd: Command, paths: string[], options: Prom
       summary: `${filesWord(plan.moves.length)} → ${title}`,
       ...(albumId ? { albums: [albumId] } : {}),
       groups: groups.map((group) => ({ slug: group.slug, name: group.name })),
-      ...(options.share === 'private' ? { share: 'private' as const } : {}),
+      ...(options.access === 'private' ? { share: 'private' as const } : {}),
     },
     undo,
     matchDecision ? { matchDecision } : {},
@@ -281,12 +281,12 @@ export const promoteGroups = async (cmd: Command, paths: string[], options: Prom
     if (options.into === undefined) {
       const ownership = await resolveDefaultOwnership(cmd, cmd.access);
       const settings = await readSettings(cmd, cmd.access);
-      const preference = options.share === 'private' ? 'private' : settings.CFG_USER_DEFAULT_SHARE;
-      const mode = applySharePreference(ownership.mode, preference);
+      const preference = options.access === 'private' ? 'private' : settings.CFG_USER_DEFAULT_ACCESS;
+      const mode = applyAccessPreference(ownership.mode, preference);
       // A private album stays its creator's: the default owner would take it from them.
       const owner = preference === 'private' ? '' : ' --default-owner';
       const share = await cmd.execute(
-        `share-set ${shq(albumPath)} --mode=${mode.toString(8).padStart(4, '0')}${owner}${preference === 'everyone' ? ' -m g:users:rx' : ''}`,
+        `access-set ${shq(albumPath)} --mode=${mode.toString(8).padStart(4, '0')}${owner}${preference === 'everyone' ? ' -m g:users:rx' : ''}`,
       );
       if (share.code !== 0) throw new Error(share.stderr.trim() || 'failed to apply shared album access');
     }

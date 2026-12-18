@@ -113,9 +113,9 @@ export const MEDIA_EVENTS = {
    * The set of media an album holds, or what is known about a member's location in it, changed.
    * Subject is the **album** node — the one fact here whose subject is an aggregate rather than
    * a file. A member attached or detached, a member's capture time arriving or moving, a
-   * member's fingerprint landing: all of them make the album's stacks and denormalised span
-   * answers about a member set the album no longer has, and the pipeline behind this fact
-   * recomputes both. It is deliberately over-eager (a cover link counts as an attachment) —
+   * member's fingerprint landing, who reads a member changing (made private, or not any more):
+   * all of them make the album's stacks and denormalised span answers about a member set the
+   * album no longer has, and the pipeline behind this fact recomputes both. It is deliberately over-eager (a cover link counts as an attachment) —
    * both commands no-op on an unchanged input signature, so a spurious fact costs one listing.
    */
   albumMembersChanged: 'media.album.members-changed',
@@ -715,6 +715,10 @@ export async function deriveEvents(
         ? await deriveForMemberChange(event.path, file, 'member-fingerprinted', ctx, now)
         : [];
 
+      // Who reads a member (its mode, owner, group or access list) decides whether what an album
+      // works out for everyone, its stacks and span among them, may draw on it: private media may not.
+      const reshared = event.type === 'updated' && (event.changedProps ?? []).length > 0 ? await deriveForMemberChange(event.path, file, 'member-access', ctx, now) : [];
+
       return [
         ...arrival,
         ...deriveFacesCompleted(event, file, now),
@@ -722,6 +726,7 @@ export async function deriveEvents(
         ...deriveSpeakersDetected(event, file, now),
         ...retimed,
         ...fingerprinted,
+        ...reshared,
       ];
     }
     case 'embedding':

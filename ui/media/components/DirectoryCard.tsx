@@ -11,7 +11,7 @@ export const DIRECTORY_GRID_COLS = { base: 3, sm: 4, md: 6, lg: 8 };
 
 type DirectoryCardProps = {
   directory: DirectoryEntry;
-  /** Lock the card of a folder that keeps its own sharing: for a reader who may change the album's. */
+  /** Mark the card of a folder that has its own access: for a reader who may change the album's. */
   markPinned?: boolean;
   /** What can be done to the folder, in the card's corner: a menu, whose clicks do not open the folder. */
   menu?: ReactNode;
@@ -40,9 +40,9 @@ export function DirectoryCard({ directory, markPinned = false, menu, note, onCli
         </Box>
       )}
       {markPinned && directory.pinned && (
-        <Tooltip label='Keeps its own sharing'>
-          <Box data-folder-pinned aria-label='Keeps its own sharing' style={{ position: 'absolute', top: 8, right: 8, display: 'flex', color: 'var(--mantine-color-dimmed)' }}>
-            <TablerIcon name='lock' size={16} />
+        <Tooltip label='Has its own access'>
+          <Box data-folder-pinned aria-label='Has its own access' style={{ position: 'absolute', top: 8, right: 8, display: 'flex', color: 'var(--mantine-color-dimmed)' }}>
+            <TablerIcon name='pinned' size={16} />
           </Box>
         </Tooltip>
       )}

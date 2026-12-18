@@ -490,7 +490,7 @@ waits for rather than by a shared DAG:
    directory, mimetype and ownership and tuple-encoded without repeated field names. It carries the
    ordered dates, display dimensions and membership paths needed to compute the exact justified
    scroll extent while media bytes remain viewport-loaded, and each file's ownership and pin, so the
-   page offers only the changes the reader may make and marks what keeps its own sharing. A container above the 20,000-entry source
+   page offers only the changes the reader may make and marks what has its own access. A container above the 20,000-entry source
    ceiling, or whose encoded response exceeds the 2 MiB layout wire budget, reports `truncated`;
    the UI then keeps the paged path rather than presenting a partial index as complete. As a
    predicate the container is set membership, not a path prefix: a member can live anywhere.
@@ -520,7 +520,8 @@ waits for rather than by a shared DAG:
 
    The versioned `attrs.mediaStacks` manifest is authoritative. It stores detector settings, an
    input signature, excluded file ids, ordered groups of file ids, and each group's selected front
-   id; it stores no paths. For browsing, each group is also materialized as managed softlinks under
+   id; it stores no paths. It is read with the album by everyone, so private media
+   (`isPrivateMediaMode`) is no member to it: never stacked, never a front, its id nowhere in it. For browsing, each group is also materialized as managed softlinks under
    `<front>/stack/<album-id>/`. A marker on that directory is the ownership boundary: reconciliation
    replaces and removes only marked directories and refuses to overwrite unmanaged content. It
    writes only what differs: a group whose directory already links its members is left as it is,
@@ -639,8 +640,8 @@ waits for rather than by a shared DAG:
    `child-attached` / `child-detached` events (which carry the parent, so an album's level is two
    exact routing keys), from a file arriving in an imported album's `files/`, and — because an
    attachment fires long before the member can be placed — from the member's metadata, fingerprint
-   and retime, one fact per album holding it (`containersOf`: hard-link parents plus softlink
-   referrers). The pipeline runs `album-stack refresh`, then `album-span`, `album-cover` and
+   and retime, and from a change of who reads it (the event's `changedProps`: made private, or not),
+   one fact per album holding it (`containersOf`: hard-link parents plus softlink referrers). The pipeline runs `album-stack refresh`, then `album-span`, `album-cover` and
    `album-profile`; all no-op when nothing changed. `album-profile` keeps a library album's
    matching profile, its `.profile` child (`album-profile` node type): its members' times, days,
    cells, locations and people, and up to four member picture vectors (by embedding id) found by a

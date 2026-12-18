@@ -1,5 +1,5 @@
 /**
- * What a new album is owned by, and what the sharing dialog's "Default" means.
+ * What a new album is owned by, and what the access dialog's "Default" means.
  *
  * Three settings decide it. The creator's own uid/gid and a literal `0o755`
  * would make every album world-readable and put it in the creator's private
@@ -12,7 +12,7 @@ import { ADMIN_ACCESS, createTestContext, testCommands } from '@ein/testing';
 
 const testCtx = createTestContext({ modules: ['archive'], rootMount: true, boot: true });
 
-type ShareInfo = {
+type AccessInfo = {
   mode: number;
   owner: { uid: number };
   group: { gid: number; groupname?: string };
@@ -33,17 +33,18 @@ Deno.test({
 
     const usersGid = (await vfs.get<{ gid: number }>(ADMIN_ACCESS, '/etc/groups/users')).attrs.gid;
 
-    await t.step('with nothing configured, an album takes the declared defaults', async () => {
+    await t.step("with nothing configured, an album takes the declared mode and its creator's own group", async () => {
       await cmd.shouldSucceed(`album create ${ALBUMS_ROOT}/plain`);
 
       const node = await vfs.get(ADMIN_ACCESS, `${ALBUMS_ROOT}/plain`);
       assertEquals(node.props.mode & 0o777, 0o750);
-      assertEquals(node.props.gid, usersGid);
+      // The administrator's primary group: nobody else's.
+      assertEquals(node.props.gid, 0);
     });
 
     await t.step('an album follows the configured mode and group', async () => {
-      await cmd.shouldSucceed('config set CFG_DEFAULT_SHARE_MODE 0770');
-      await cmd.shouldSucceed('config set CFG_DEFAULT_SHARE_GROUP users');
+      await cmd.shouldSucceed('config set CFG_DEFAULT_ACCESS_MODE 0770');
+      await cmd.shouldSucceed('config set CFG_DEFAULT_ACCESS_GROUP users');
 
       // Deliberately the same shell that wrote the settings. A shell's
       // environment is a snapshot taken at open, so this only works because the
@@ -57,8 +58,8 @@ Deno.test({
       assertEquals(node.props.gid, usersGid);
     });
 
-    await t.step('share-info reports the default and marks the album as on it', async () => {
-      const info = await client.execJson<ShareInfo>(`share-info ${ALBUMS_ROOT}/trip`);
+    await t.step('access-info reports the default and marks the album as on it', async () => {
+      const info = await client.execJson<AccessInfo>(`access-info ${ALBUMS_ROOT}/trip`);
       assertEquals(info.default.mode, 0o770);
       assertEquals(info.default.gid, usersGid);
       assertEquals(info.default.groupName, 'users');
@@ -66,22 +67,22 @@ Deno.test({
     });
 
     await t.step('a widened album is no longer on the default, and can be put back', async () => {
-      await cmd.shouldSucceed(`share-set ${ALBUMS_ROOT}/trip --mode 0755`);
+      await cmd.shouldSucceed(`access-set ${ALBUMS_ROOT}/trip --mode 0755`);
 
-      const widened = await client.execJson<ShareInfo>(`share-info ${ALBUMS_ROOT}/trip`);
+      const widened = await client.execJson<AccessInfo>(`access-info ${ALBUMS_ROOT}/trip`);
       assertEquals(widened.default.active, false);
 
       // Mode and the configured owner and group in one pass, which is what the dialog's "Use
       // default" sends.
-      await cmd.shouldSucceed(`share-set ${ALBUMS_ROOT}/trip --mode 0770 -b --default-owner`);
+      await cmd.shouldSucceed(`access-set ${ALBUMS_ROOT}/trip --mode 0770 -b --default-owner`);
 
-      const restored = await client.execJson<ShareInfo>(`share-info ${ALBUMS_ROOT}/trip`);
+      const restored = await client.execJson<AccessInfo>(`access-info ${ALBUMS_ROOT}/trip`);
       assertEquals(restored.default.active, true);
       assertEquals(restored.mode & 0o777, 0o770);
     });
 
     await t.step('a personal preference narrows the system default', async () => {
-      await cmd.shouldSucceed('config set CFG_USER_DEFAULT_SHARE private');
+      await cmd.shouldSucceed('config set CFG_USER_DEFAULT_ACCESS private');
 
       await cmd.shouldSucceed(`album create ${ALBUMS_ROOT}/secret`);
 
@@ -91,8 +92,8 @@ Deno.test({
     });
 
     await t.step('an unresolvable group falls back to the creator rather than failing', async () => {
-      await cmd.shouldSucceed('config unset CFG_USER_DEFAULT_SHARE');
-      await cmd.shouldSucceed('config set CFG_DEFAULT_SHARE_GROUP nosuchgroup');
+      await cmd.shouldSucceed('config unset CFG_USER_DEFAULT_ACCESS');
+      await cmd.shouldSucceed('config set CFG_DEFAULT_ACCESS_GROUP nosuchgroup');
 
       await cmd.shouldSucceed(`album create ${ALBUMS_ROOT}/fallback`);
 
@@ -104,8 +105,8 @@ Deno.test({
       await cmd.shouldSucceed('user-create anna --uid 3100');
       await cmd.shouldSucceed('user-passwd anna --new-password secret');
       await cmd.shouldSucceed(`chmod 0777 ${ALBUMS_ROOT}`);
-      await cmd.shouldSucceed('config set CFG_DEFAULT_SHARE_OWNER admin');
-      await cmd.shouldSucceed('config set CFG_DEFAULT_SHARE_GROUP family');
+      await cmd.shouldSucceed('config set CFG_DEFAULT_ACCESS_OWNER admin');
+      await cmd.shouldSucceed('config set CFG_DEFAULT_ACCESS_GROUP family');
       await cmd.shouldSucceed('mkdir -p /srv/closed && chmod 0755 /srv/closed');
 
       const anna = await testCtx.server.createShellClient({ username: 'anna', password: 'secret' });
@@ -116,7 +117,7 @@ Deno.test({
         assertEquals([album.props.uid, album.props.gid], [0, 7300]);
 
         // A private one stays hers.
-        await asAnna.shouldSucceed(`album create ${ALBUMS_ROOT}/diary --share private`);
+        await asAnna.shouldSucceed(`album create ${ALBUMS_ROOT}/diary --access private`);
         const diary = await vfs.get(ADMIN_ACCESS, `${ALBUMS_ROOT}/diary`);
         assertEquals([diary.props.uid, diary.props.mode & 0o777], [3100, 0o700]);
 
@@ -124,12 +125,12 @@ Deno.test({
         await asAnna.shouldSucceed(`mkdir ${ALBUMS_ROOT}/own`);
         assertEquals((await anna.exec(`chown admin ${ALBUMS_ROOT}/own`)).success, false);
         assertEquals((await anna.exec(`chown :family ${ALBUMS_ROOT}/own`)).success, false);
-        assertEquals((await anna.exec(`share-set ${ALBUMS_ROOT}/own --owner admin`)).success, false);
+        assertEquals((await anna.exec(`access-set ${ALBUMS_ROOT}/own --owner admin`)).success, false);
         const own = await vfs.get(ADMIN_ACCESS, `${ALBUMS_ROOT}/own`);
         assertEquals(own.props.uid, 3100);
 
         // And the default only on what she may write.
-        assertEquals((await anna.exec('share-set /srv/closed --default-owner')).success, false);
+        assertEquals((await anna.exec('access-set /srv/closed --default-owner')).success, false);
       } finally {
         anna.close();
       }

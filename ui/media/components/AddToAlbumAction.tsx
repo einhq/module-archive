@@ -3,7 +3,7 @@ import type { AlbumAddResult } from '@archive/media/api';
 import type { StagingUndoResult } from '@archive/staging/api';
 import { SelectionActionButton, TablerIcon, useSelectionBar } from '@ein/ui/components';
 import { useAccessIds } from '@ein/ui/hooks';
-import { countOf, isGuest, shq } from '@ein/ui/lib';
+import { countOf, shq, writesNothing } from '@ein/ui/lib';
 import { closeLightboxWithoutReturn, currentMediaItem, execCommand, mediaRestored, notify } from '@ein/ui/signals';
 import { mediaMoved } from '../signals/album.ts';
 import { type AlbumChoice, AlbumPickerDialog } from './AlbumPickerDialog.tsx';
@@ -22,7 +22,7 @@ export function AddToAlbumAction({ paths, onDone, iconSize = 14 }: { paths: stri
   const access = useAccessIds();
   const { reportError } = useSelectionBar();
   const { open, dialog } = useAddToAlbum(paths, reportError, onDone);
-  if (isGuest(access)) return null;
+  if (writesNothing(access)) return null;
   return (
     <>
       <SelectionActionButton icon={<TablerIcon name='library-plus' size={iconSize} />} onClick={open} disabled={paths.length === 0}>

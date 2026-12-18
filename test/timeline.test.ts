@@ -584,7 +584,7 @@ Med hela familjen."`);
       await cmd.shouldSucceed('user-create elsa && user-passwd elsa --new-password hunter2 && group-add-member hidden elsa');
       await cmd.shouldSucceed('mkdir -p /pictures && chmod 0755 /pictures');
       await cmd.shouldSucceed('echo sailboat > /pictures/sailboat.jpg && echo harbour > /pictures/harbour.jpg && chmod 0644 /pictures/harbour.jpg');
-      await cmd.shouldSucceed('share-set /pictures/sailboat.jpg --group hidden --mode 0070 -b --drop-links --pin');
+      await cmd.shouldSucceed('access-set /pictures/sailboat.jpg --group hidden --mode 0070 -b --drop-links --pin');
       const hanna = `${PEOPLE_ROOT}/hanna`;
       await mklink(hanna, 'coverPhoto', '/pictures/sailboat.jpg');
       const cover = async (shell: typeof client) =>

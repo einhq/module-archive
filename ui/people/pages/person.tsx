@@ -119,7 +119,7 @@ export default function PersonDetailPage() {
         // The person node and what hangs off it. The photos they appear in are not below them — a
         // face links the other way — so Share shares the person, not their media.
         actions={{
-          share: editable ? person.path : undefined,
+          access: editable ? person.path : undefined,
           edit: editable ? () => setEditing(true) : undefined,
           items: [
             ...(editable ? [{ label: 'Add event', icon: 'calendar-event', onClick: () => setAddingEvent(true) }] : []),

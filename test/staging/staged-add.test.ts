@@ -32,7 +32,7 @@ Deno.test({
     await cmd.shouldSucceed(`mkdir -p ${ALBUMS_ROOT}`);
     await cmd.shouldSucceed(`mknode -t album ${album}`);
     await cmd.shouldSucceed(`mkdir ${album}/files && echo held > ${album}/files/held.jpg`);
-    await cmd.shouldSucceed(`share-set ${album} --group family --mode 0770`);
+    await cmd.shouldSucceed(`access-set ${album} --group family --mode 0770`);
 
     const anna = await testCtx.server.createShellClient({ username: 'anna', password: 'secret1' });
     const bob = await testCtx.server.createShellClient({ username: 'bob', password: 'secret1' });

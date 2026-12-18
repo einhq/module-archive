@@ -18,7 +18,7 @@ const filter: OptionsFilter = ({ options, search }) => (options as ComboboxItem[
 type EntityPickerProps = Omit<SelectProps, 'searchable' | 'filter'> & { kind: PickerKind };
 
 /** "Anna Berg (Anna Maria Berg)": the name a person goes by, and their full name when it says more. */
-const personLabel = (person: { name: string; fullname?: string }): string =>
+export const personLabel = (person: { name: string; fullname?: string }): string =>
   person.fullname && person.fullname !== person.name ? `${person.name} (${person.fullname})` : person.name;
 
 /** People as picker options: their path as the value, by name, leaving out `except` (a path). */

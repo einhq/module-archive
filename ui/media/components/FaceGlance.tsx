@@ -37,13 +37,13 @@ export function PersonGlance({ person }: { person: PersonTag }) {
   );
 }
 
-/** A face recognition grouped as one person nobody has named: its crop, larger than the row's. */
+/** A face nobody has identified, grouped as a person nobody has named or on no person: its crop, larger than the row's. */
 export function UnknownGlance({ face }: { face: UnknownFace }) {
   return (
     <Group gap='sm' wrap='nowrap' align='flex-start'>
-      <FaceCrop facePath={face.facePath} size={PICTURE} alt={face.personName} />
+      <FaceCrop facePath={face.facePath} size={PICTURE} alt={face.personName ?? 'Unidentified'} />
       <Stack gap={2} style={{ minWidth: 0 }}>
-        <Text size='sm' fw={600}>{face.personName}</Text>
+        <Text size='sm' fw={600}>{face.personName ?? 'Unidentified'}</Text>
         <Text size='xs' c='dimmed'>Not named yet.</Text>
       </Stack>
     </Group>

@@ -24,7 +24,20 @@ import {
   useState,
 } from 'react';
 import { flushSync } from 'react-dom';
-import { bumpDerivativeVersion, bust, canWrite, displayDims, fileUrl, forgetAspect, isGuest, lightboxRoute, mediaItemFrom, posterUrl, shq, versionOf } from '@ein/ui/lib';
+import {
+  bumpDerivativeVersion,
+  bust,
+  canWrite,
+  displayDims,
+  fileUrl,
+  forgetAspect,
+  lightboxRoute,
+  mediaItemFrom,
+  posterUrl,
+  shq,
+  versionOf,
+  writesNothing,
+} from '@ein/ui/lib';
 import { zoomFromTile, zoomToTile } from '../lib/lightbox-tile-zoom.ts';
 import { itemAtAngle, lightboxPhotoSources } from '../lib/lightbox-image.ts';
 import { lightboxSheetOpens, lightboxSwipeAction, lightboxSwipeFinish, type LightboxTouchPoint, releaseVelocityX, releaseVelocityY } from '../lib/lightbox-gesture.ts';
@@ -65,11 +78,11 @@ import {
   goToPrevMedia,
   hasNextMedia,
   hasPrevMedia,
-  isAuthenticated,
   isLightboxOpen,
   lightboxReturnPath,
   linkVisitor,
   loadStars,
+  mayWrite,
   type MediaItem,
   navigatePage,
   nearbyCast,
@@ -77,6 +90,7 @@ import {
   nearbyScreen,
   nearbyStream,
   nextMediaIndex,
+  noteOutsideEdit,
   pageLocation,
   prevMediaIndex,
   setStarred,
@@ -438,6 +452,7 @@ const LIGHTBOX_SHORTCUTS = [
   { keys: 'Space', label: 'Pause or go on with the slideshow' },
   { keys: 'i', label: 'Show or hide the details' },
   { keys: 'f', label: 'Show or hide the faces' },
+  { keys: 'e', label: 'Edit the faces shown, or stop' },
   { keys: 't', label: 'Show or hide the text in the picture' },
   { keys: 's', label: 'Favourite or unfavourite' },
   { keys: '+', label: 'Zoom in' },
@@ -706,8 +721,8 @@ export function MediaLightbox() {
     return () => clearTimeout(timer);
   }, [castable?.path, connected]);
   // The heart is the file's own, not a stack preview's: what is starred is what the grid shows.
-  // The guest has none: favourites are kept in the reader's home.
-  const mayStar = isAuthenticated.value;
+  // The guest has none, nor a sign-in shown as a group: favourites are kept in the reader's home.
+  const mayStar = mayWrite.value;
   const starred = albumMedia ? starredPaths.value.has(albumMedia.path) : false;
   const toggleStar = useCallback(() => {
     if (albumMedia && mayStar) void setStarred([albumMedia.path], !starred).catch(() => {});
@@ -796,7 +811,8 @@ export function MediaLightbox() {
 
   useEffect(() => {
     setStackPreview(null);
-    setAddingFace(false);
+    // Edit mode goes on from photo to photo; a video's is of the frame it stopped on.
+    if (albumMedia?.type !== 'photo') setAddingFace(false);
     setFaceDraftReady(false);
     setSavingFace(false);
     setFaceMessage(null);
@@ -979,7 +995,7 @@ export function MediaLightbox() {
     // The unknown-person review dialog is layered above this modal and owns
     // Escape while it is open. Let its capture handler close only that layer.
     if (reviewPersonId) return;
-    // So does a dialog the sidebar or the toolbar opened, the edit or the sharing dialog.
+    // So does a dialog the sidebar or the toolbar opened, the edit or the access dialog.
     if (dialogLayer) return;
     if (addingFace) {
       setAddingFace(false);
@@ -1153,12 +1169,14 @@ export function MediaLightbox() {
 
   const nameReviewedPerson = useCallback(async (personPath: string, name: string) => {
     const result = await execCommand<{ path: string }>(`person-name ${shq(personPath)} --name ${shq(name)}`);
+    noteOutsideEdit();
     await refetch();
     return result.path;
   }, [refetch]);
 
   const mergeReviewedPerson = useCallback(async (sourcePath: string, destinationPath: string) => {
     const result = await execCommand<{ merged: ({ dstName: string } & BeforeBirth)[] }>(`person-merge ${shq(sourcePath)} ${shq(destinationPath)}`);
+    noteOutsideEdit();
     const report = result.merged[0];
     if (report) noticeBeforeBirth(execCommand, report, { path: destinationPath, name: report.dstName }, () => void refetch());
     await refetch();
@@ -1166,6 +1184,7 @@ export function MediaLightbox() {
 
   const discardReviewedPerson = useCallback(async (personPath: string) => {
     await execCommand(`person-discard ${shq(personPath)}`);
+    noteOutsideEdit();
     await refetch();
   }, [refetch]);
 
@@ -1237,11 +1256,13 @@ export function MediaLightbox() {
     if (change.kind === 'new-person') {
       // Named in the review dialog, as a face drawn by hand is.
       setReviewPersonId(change.personId);
+    } else if (change.kind === 'not-a-person') {
+      setFaceMessage({ text: change.removed ? 'Tag removed.' : 'Marked as not a person: it is hidden, and recognition leaves it alone.' });
     } else if (change.kind === 'rematch') {
       const person = change.person;
       setFaceMessage({
         text: !person
-          ? 'Recognition left the face unassigned: too small or unclear to start a new person.'
+          ? 'Recognition left the face unidentified: too small or unclear to start a new person. It stays in the list to be identified.'
           : person.unnamed
           ? 'Recognition made the face a new unidentified person.'
           : `Recognition matched the face to ${person.name}.`,
@@ -2340,16 +2361,33 @@ export function MediaLightbox() {
   }, [bare, endSheet, finishPhotoSwipe, media?.type, requestClose, resetSwipe, setZoom, settleSwipe, toggleSheet, zoomFocal, zoomFrame, zoomable]);
 
   useShortcutHelp('Lightbox', withDetails ? LIGHTBOX_SHORTCUTS : LIGHTBOX_SHORTCUTS.filter((entry) => entry.keys !== 'i'));
+  // A video's box is drawn on a still frame, so the video stops for it; one that cannot be
+  // played has no frame to draw on.
+  const mayEditFaces = canEdit && !isMobile && (media?.type === 'photo' || (media?.type === 'video' && !currentDetails?.undecodable));
+  const toggleFaceEditing = useCallback(() => {
+    const video = mediaRef.current;
+    if (!addingFace && video instanceof HTMLVideoElement) video.pause();
+    setAddingFace((value) => !value);
+    setFaceDraftReady(false);
+    setFaceMessage(null);
+  }, [addingFace]);
+  // Stepped on to a photo this reader may not edit, edit mode ends there, once its details say so.
+  useEffect(() => {
+    if (addingFace && currentDetails && !mayEditFaces) setAddingFace(false);
+  }, [addingFace, currentDetails, mayEditFaces]);
   useHotkeys([
-    // The text and subtitle dialogs are over the picture: the keys are theirs while one is open.
-    ['ArrowLeft', () => !addingFace && !editing && slideToMedia('previous')],
-    ['ArrowRight', () => !addingFace && !editing && slideToMedia('next')],
+    // The text and subtitle dialogs are over the picture: the keys are theirs while one is open. In
+    // edit mode the arrows step on, but not away from a selected box, which Escape or Done ends.
+    ['ArrowLeft', () => !faceDraftReady && !editing && slideToMedia('previous')],
+    ['ArrowRight', () => !faceDraftReady && !editing && slideToMedia('next')],
     ['Escape', handleEscape],
     // In a slideshow Space holds it on its slide and lets it go on; a recording's player takes the
     // same key and plays or pauses it with the show.
     ['space', () => slideshow && !dialogLayer && !editing && setSlideshowPaused((paused) => !paused), { preventDefault: false }],
     ['i', () => !dialogLayer && !editing && toggleSheet(!infoSidebarOpen.value)],
     ['f', () => !dialogLayer && !editing && toggleFacesVisible()],
+    // Edit mode is offered on the faces shown: the boxes standing over a photo say what it edits.
+    ['e', () => !dialogLayer && !editing && !slideshow && !faceDraftReady && mayEditFaces && (addingFace || showFaces) && toggleFaceEditing()],
     ['t', () => !dialogLayer && !editing && pictureText && toggleTextVisible()],
     ['s', () => !dialogLayer && !editing && toggleStar()],
     // `+` is shifted on most layouts and `=` is its unshifted key on a US one. These keys
@@ -2363,6 +2401,8 @@ export function MediaLightbox() {
 
   // The players' keys rest while a layer over the lightbox has the keyboard, as the lightbox's own do.
   const playerKeys = !dialogLayer && !editing && !addingFace && reviewPersonId === null && personFacePath === null;
+  /** The selected face box's keys (`FaceOverlay`'s `draftKeys`), while nothing over the lightbox has the keyboard. */
+  const faceLayerKeys = !dialogLayer && !editing && reviewPersonId === null && personFacePath === null;
   const attachMediaElement = useCallback((el: HTMLVideoElement | null) => {
     mediaRef.current = el;
   }, []);
@@ -2461,8 +2501,8 @@ export function MediaLightbox() {
   const shortTaken = slideshow && mobilePortrait;
   // Only this file's details: straight after a step `details` may still be the last file's.
   const barInfo = barInfoOf(media, currentDetails, currentMediaIndex.value, shortTaken);
-  // The picture the sidebar's add-to-album row acts on; that is not the guest's to do.
-  const actionPath = albumMedia && !isGuest(access) ? albumMedia.path : undefined;
+  // The picture the sidebar's add-to-album row acts on; that is not for whoever writes nothing.
+  const actionPath = albumMedia && !writesNothing(access) ? albumMedia.path : undefined;
   // The details panel's file actions, floating over the picture when asked for: for whoever may
   // change the file, not for one who may only add it to an album.
   const mayUseToolbar = withDetails && canEdit;
@@ -2630,15 +2670,7 @@ export function MediaLightbox() {
     handoff: '0px',
   };
 
-  // A video's box is drawn on a still frame, so the video stops for it; one that cannot be
-  // played has no frame to draw on.
-  const addFace = media.type === 'video' && currentDetails?.undecodable ? undefined : () => {
-    const video = mediaRef.current;
-    if (!addingFace && video instanceof HTMLVideoElement) video.pause();
-    setAddingFace((value) => !value);
-    setFaceDraftReady(false);
-    setFaceMessage(null);
-  };
+  const addFace = mayEditFaces ? toggleFaceEditing : undefined;
   const detailsSidebar = (mobile: boolean) => (
     <MediaSidebar
       media={media}
@@ -2648,6 +2680,7 @@ export function MediaLightbox() {
       onHoverFace={setHoveredFace}
       onNavigate={goTo}
       onReviewUnknown={setReviewPersonId}
+      onChangePerson={canEdit ? setPersonFacePath : undefined}
       onShowFace={media.type === 'video' ? followFace : undefined}
       followedFace={followedFacePath}
       canEdit={canEdit}
@@ -3046,8 +3079,9 @@ export function MediaLightbox() {
                         saving={savingFace}
                         onCreateFace={createFace}
                         onRemoveFace={removeFace}
-                        onChangePerson={setPersonFacePath}
+                        onChangePerson={canEdit ? setPersonFacePath : undefined}
                         onDraftChange={setFaceDraftReady}
+                        draftKeys={faceLayerKeys}
                       />
                     )}
                     transcript={currentDetails?.hasTranscript
@@ -3154,8 +3188,9 @@ export function MediaLightbox() {
                   onCreateFace={createFace}
                   onUpdateFace={updateFace}
                   onRemoveFace={removeFace}
-                  onChangePerson={setPersonFacePath}
+                  onChangePerson={canEdit ? setPersonFacePath : undefined}
                   onDraftChange={setFaceDraftReady}
+                  draftKeys={faceLayerKeys}
                 />
               )}
               {showText && pictureText && !slideshow && (

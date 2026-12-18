@@ -180,6 +180,22 @@ Deno.test({ name: 'staged near findings', sanitizeResources: false, sanitizeOps:
       assertEquals((await finding(a))?.where, 'inbox');
     });
 
+    await t.step('a look-alike made private is listed by none: staged or in the library, until it is not', async () => {
+      await vfs.update(ADMIN_ACCESS, b, { props: { mode: 0o070 } });
+      await record(b);
+      assertEquals(await peersOf(a), [], 'checked again with the one made private');
+      await vfs.update(ADMIN_ACCESS, b, { props: { mode: 0o640 } });
+      await record(b);
+      assertEquals(await peersOf(a), [await idOf(b)]);
+
+      await vfs.update(ADMIN_ACCESS, library, { props: { mode: 0o070 } });
+      await record(library);
+      assertEquals((await finding(smaller))?.kind, undefined);
+      await vfs.update(ADMIN_ACCESS, library, { props: { mode: 0o644 } });
+      await record(library);
+      assertEquals(await peersOf(smaller), [await idOf(library)]);
+    });
+
     await t.step('a library file fingerprinted after its staged look-alike rechecks it', async () => {
       const harbour = scene();
       const staged = await photo(`${UPLOAD}/IMG_0300.jpg`, alike(harbour, 0.96), { width: 1024, height: 768, takenAtSource: 'name' });

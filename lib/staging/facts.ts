@@ -12,6 +12,8 @@
  * too when its fingerprints land (`fingerprintedAt`, `@media/fingerprints`) after the archive's
  * reading of its metadata (`interpretedAt`): a near check compares prints, and tells two shots from
  * one by their capture times. A staged file whose prints came first is announced on its reading.
+ * And a file in an inbox or the library is announced when who reads it changes (its mode, owner,
+ * group or access list): made private, it is no twin's original nor anyone's look-alike any more.
  *
  * Decided on the event's paths first; a file is read for a move that crossed an edge.
  *
@@ -276,6 +278,13 @@ export async function deriveStagingFacts(event: VfsEventInput, ctx: RuleContext,
   return [...await changedCategories(event, ctx, now), ...await otherFacts(event, ctx, now)];
 }
 
+/** The duplicate-finding fact of a file in an inbox or the library whose access changed. */
+async function resharedDuplicates(event: VfsEventInput, ctx: RuleContext, now: number): Promise<Omit<DomainEvent, 'id'>[]> {
+  if (!(event.changedProps ?? []).length || (inboxOf(event.path) === undefined && !isLibraryPath(event.path))) return [];
+  const file = await ctx.getNode(event.path);
+  return checkable(file) ? [stale(event, now, 'access', { sha256: String(file.attrs.sha256) })] : [];
+}
+
 /** The staging facts but the organizer's a VFS event reveals. */
 async function otherFacts(event: VfsEventInput, ctx: RuleContext, now: number): Promise<Omit<DomainEvent, 'id'>[]> {
   if (event.type === 'moved' && (event.nodeType === 'file' || event.nodeType === 'directory')) {
@@ -285,7 +294,7 @@ async function otherFacts(event: VfsEventInput, ctx: RuleContext, now: number): 
   }
 
   if (event.type === 'updated' && event.nodeType === 'file') {
-    const printed = await printedDuplicates(event, ctx, now);
+    const printed = [...await printedDuplicates(event, ctx, now), ...await resharedDuplicates(event, ctx, now)];
     if (!(event.changedAttrs ?? []).includes('sha256') || !stagedPlace(event.path)) return printed;
     let read: Promise<NodeSnapshot | undefined> | undefined;
     return [...printed, ...await arrivedSidecars(event, ctx, now, () => read ??= ctx.getNode(event.path))];

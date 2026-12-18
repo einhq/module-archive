@@ -6,7 +6,7 @@
  */
 
 import { type ReactNode, useRef, useState } from 'react';
-import { isOwnPrivateMedia, makeNotPrivate, mayMakePrivate, type MediaItem, notify, openMakePrivate, openShareModal, shareModalPath } from '@ein/ui/signals';
+import { accessModalPath, isOwnPrivateMedia, makeNotPrivate, mayMakePrivate, type MediaItem, notify, openAccessModal, openMakePrivate } from '@ein/ui/signals';
 import type { FileRestoreAnswer } from '@media/api';
 import type { MediaVersion, OrientationChange, UseMediaDetailsResult } from '../hooks/useMediaDetails.ts';
 import { MediaEditModal } from './MediaEditModal.tsx';
@@ -136,7 +136,7 @@ export function useFileActions(options: FileActionsOptions): FileActions {
   const actions: FileAction[] = [];
   if (canEdit) {
     actions.push({ key: 'edit', icon: 'pencil', label: 'Edit', disabled: !details, onClick: () => setEditing(true) });
-    actions.push({ key: 'share', icon: 'share', label: 'Share', onClick: () => openShareModal(media.path) });
+    actions.push({ key: 'access', icon: 'lock-access', label: 'Access', onClick: () => openAccessModal(media.path) });
     // Private media shows only while its private group is on; made private with it off, the viewer closes.
     if (isOwnPrivateMedia(details?.ownership ?? media.ownership)) {
       actions.push({ key: 'private', icon: 'eye', label: 'Make not private', onClick: () => void makeNotPrivate([media.path]).then(() => result.refetch()) });
@@ -210,6 +210,6 @@ export function useFileActions(options: FileActionsOptions): FileActions {
     </>
   );
 
-  const sharing = shareModalPath.value === media.path;
+  const sharing = accessModalPath.value === media.path;
   return { actions, dialogs, layer: editing || restoring || blemishing || comparing || sharing || album.opened };
 }

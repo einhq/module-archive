@@ -1,6 +1,6 @@
 import { Button, type ComboboxItem, Group } from '@mantine/core';
 import { useMemo, useState } from 'react';
-import { execCommand } from '@ein/ui/signals';
+import { execCommand, noteOutsideEdit } from '@ein/ui/signals';
 import { shq } from '@ein/ui/lib';
 import { PEOPLE_ROOT } from '@archive/paths';
 import { usePeople } from '../../people/hooks/usePeople.ts';
@@ -51,6 +51,7 @@ export function MoveToPerson({ paths, personPath, placeholder, busy, disabled, o
     const created = await detachFromPerson(execCommand, paths, { kind: 'new-person' });
     if (!created?.path) throw new Error('person-detach did not report the person it created');
     await execCommand(`person-name ${shq(created.path)} --name ${shq(target.slice(NEW_PERSON.length))}`);
+    noteOutsideEdit();
   };
 
   return (

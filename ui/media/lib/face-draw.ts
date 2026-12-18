@@ -81,3 +81,26 @@ export function editFaceBox(
 
 /** The same box, to the six decimals the lightbox writes a box with. */
 export const sameFaceBox = (a: FaceBox, b: FaceBox): boolean => (['x', 'y', 'width', 'height'] as const).every((key) => Math.abs(a[key] - b[key]) < 5e-7);
+
+/**
+ * Where something shown beside a face box goes, a name or the editor's buttons: under the box, or
+ * above it when the picture ends below, and across centred on the box but kept inside the picture.
+ * When neither side has room it goes as low as the picture lets it, over the box. In the frame's
+ * pixels, as is `size`.
+ */
+export function placeBesideBox(
+  box: FaceBox,
+  frame: { width: number; height: number },
+  size: { width: number; height: number },
+  gap = 0,
+): { left: number; top: number; above: boolean } {
+  const boxLeft = box.x * frame.width;
+  const boxTop = box.y * frame.height;
+  const boxBottom = (box.y + box.height) * frame.height;
+  const left = Math.max(0, Math.min(boxLeft + (box.width * frame.width - size.width) / 2, frame.width - size.width));
+  const below = boxBottom + gap;
+  if (below + size.height <= frame.height) return { left, top: below, above: false };
+  const above = boxTop - gap - size.height;
+  if (above >= 0) return { left, top: above, above: true };
+  return { left, top: Math.max(0, frame.height - size.height), above: false };
+}

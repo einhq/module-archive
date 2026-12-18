@@ -18,14 +18,30 @@
  * who an unnamed one is. Only a pinned box is a link as a whole: unpinned, a box is part of the
  * picture, so a double tap or double click that lands on a face zooms instead of opening a person
  * by accident. The lightbox's gestures leave alone what is marked `data-face-link`.
+ *
+ * A name, and the editor's buttons under a selected box, go under the box, or above it for a face
+ * along the bottom edge, and stay inside the picture across (`placeBesideBox`).
+ *
+ * In edit mode the selected box takes the keys: Enter is Done (or confirms a remove), Delete
+ * removes (and again confirms it), Escape cancels.
  */
 
 import { TablerIcon } from '@ein/ui/components';
-import { Box, Button, Group } from '@mantine/core';
-import { type PointerEvent as ReactPointerEvent, type RefObject, useEffect, useRef, useState } from 'react';
+import { Box, type BoxProps, Button, Group } from '@mantine/core';
+import {
+  type CSSProperties,
+  type HTMLAttributes,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { useContentRect } from '../hooks/useContentRect.ts';
 import type { FaceBox, MediaFace } from '../hooks/useMediaDetails.ts';
-import { type DrawPoint, editFaceBox, type FaceBoxEdit, faceBoxFromDrag, sameFaceBox } from '../lib/face-draw.ts';
+import { type DrawPoint, editFaceBox, type FaceBoxEdit, faceBoxFromDrag, placeBesideBox, sameFaceBox } from '../lib/face-draw.ts';
 
 /** What the overlay needs about one face, whoever it belongs to. */
 type FaceMark = {
@@ -41,6 +57,53 @@ type FaceMark = {
   /** A detected face that takes part in recognition; false for a tag (drawn dashed). */
   hasFace: boolean;
 };
+
+type BesideProps = Omit<BoxProps & HTMLAttributes<HTMLDivElement>, 'style'> & {
+  /** The box it belongs to, which it is a child of, in fractions of `frame`. */
+  box: FaceBox;
+  frame: { width: number; height: number };
+  /** The overlay's `scale`: it is drawn at 1/scale, so it keeps its size on a zoomed picture. */
+  scale: number;
+  /** The width of the box's border, which its children are placed inside of. */
+  border: number;
+  gap?: number;
+  style?: (above: boolean) => CSSProperties;
+  children: ReactNode;
+};
+
+/** Something shown beside a face box, measured and placed where it fits (`placeBesideBox`). */
+function Beside({ box, frame, scale, border, gap = 0, style, children, ...props }: BesideProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    // Its own layout size, which the scale it is drawn at does not change.
+    const measure = () =>
+      setSize((last) => last.width === element.offsetWidth && last.height === element.offsetHeight ? last : { width: element.offsetWidth, height: element.offsetHeight });
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  const place = placeBesideBox(box, frame, { width: size.width / scale, height: size.height / scale }, gap);
+  return (
+    <Box
+      ref={ref}
+      {...props}
+      style={{
+        position: 'absolute',
+        left: place.left - box.x * frame.width - border,
+        top: place.top - box.y * frame.height - border,
+        transform: `scale(${1 / scale})`,
+        transformOrigin: 'top left',
+        ...style?.(place.above),
+      }}
+    >
+      {children}
+    </Box>
+  );
+}
 
 /** What a dashed box is, for its tooltip. */
 const TAG_TITLE = 'Tag: a box with a name, not used to recognise faces';
@@ -79,18 +142,21 @@ type FaceOverlayProps = {
   onCreateFace?: (box: FaceBox) => Promise<void>;
   onUpdateFace?: (facePath: string, box: FaceBox) => Promise<void>;
   onRemoveFace?: (facePath: string) => Promise<void>;
-  /** Edit mode: ask who the selected face is. */
+  /** Ask who a face is, from its path: what edit mode's selected face does, and a face with no person at all is opened with. */
   onChangePerson?: (facePath: string) => void;
   onDraftChange?: (ready: boolean) => void;
+  /** The selected box takes Enter, Delete and Escape; false while something over the lightbox has the keyboard. */
+  draftKeys?: boolean;
 };
 
 /** The per-face response flattened into the one shape the overlay draws. */
 export function toFaceMarks(mediaFaces: MediaFace[]): FaceMark[] {
   return mediaFaces.map((face) => ({
-    key: face.unnamed ? `u-${face.faceId}` : `f-${face.faceId}`,
+    // `u-` is the key the sidebar's unidentified rows hover by: unnamed people and faces with no person.
+    key: face.personName && !face.unnamed ? `f-${face.faceId}` : `u-${face.faceId}`,
     facePath: face.facePath,
     box: face.faceBox,
-    label: face.personName ?? 'Unassigned',
+    label: face.personName ?? 'Unidentified',
     personPath: face.personPath,
     personId: face.personId,
     personHoverKey: face.personPath ? faceKeyForPerson(face.personPath) : undefined,
@@ -121,6 +187,7 @@ export function FaceOverlay(
     onRemoveFace,
     onChangePerson,
     onDraftChange,
+    draftKeys = true,
   }: FaceOverlayProps,
 ) {
   const rect = useContentRect(mediaRef);
@@ -140,6 +207,22 @@ export function FaceOverlay(
     onDraftChange?.(false);
   }, [drawing, onDraftChange]);
 
+  /** What a key does to the selected box, set each render; false when it is not the box's. */
+  const draftKeyRef = useRef<(key: string) => boolean>(() => false);
+  useEffect(() => {
+    if (!drawing || !draftKeys) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if ((event.target as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+      if (!draftKeyRef.current(event.key)) return;
+      // Before the lightbox's own keys, which would leave edit mode on Escape.
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    globalThis.addEventListener('keydown', onKey, true);
+    return () => globalThis.removeEventListener('keydown', onKey, true);
+  }, [drawing, draftKeys]);
+
   if (!rect || (faces.length === 0 && !drawing)) return null;
 
   // Pinned, drawing and the slideshow show every face; otherwise only the hovered one is drawn.
@@ -151,6 +234,7 @@ export function FaceOverlay(
     // answers to) nor `personId` (the node's ULID, which the person page cannot look up) will do.
     if (face.named && face.personPath) onOpenPerson(`/people/${encodeURIComponent(face.personPath.split('/').pop() ?? face.personPath)}`);
     else if (face.personId) onReviewUnknown(face.personId);
+    else onChangePerson?.(face.facePath);
   };
   const pointIn = (event: ReactPointerEvent<HTMLElement>): DrawPoint => {
     // The bounding rect is in transformed screen pixels; `rect` is not.
@@ -249,6 +333,8 @@ export function FaceOverlay(
   };
   const removeDraft = async () => {
     const facePath = pendingDraft?.face?.facePath;
+    // A box not saved yet has nothing to remove: it goes, as Cancel does.
+    if (pendingDraft && !pendingDraft.face) return cancelDraft();
     if (!facePath || !onRemoveFace) return;
     if (!removeArmed) {
       setRemoveArmed(true);
@@ -263,6 +349,19 @@ export function FaceOverlay(
       // The owner renders the command error; keep the face selected for a retry.
     }
   };
+
+  draftKeyRef.current = (key) => {
+    if (!pendingDraft || drag) return false;
+    if (key === 'Escape') {
+      if (!saving) cancelDraft();
+    } else if (key === 'Enter') {
+      if (!saving) void (removeArmed ? removeDraft() : saveDraft());
+    } else if (key === 'Delete' || key === 'Backspace') {
+      if (!saving) void removeDraft();
+    } else return false;
+    return true;
+  };
+  const border = px(2);
 
   return (
     <Box
@@ -305,25 +404,24 @@ export function FaceOverlay(
         // By path: the key changes with the person, when a face is named or loses its name.
         const selected = pendingDraft?.face?.facePath === face.facePath;
         const shown = allShown || active;
-        // A face nobody is on, `Unassigned`, has nowhere to go.
-        const opens = !drawing && !labelsOnly && (face.named ? Boolean(face.personPath) : Boolean(face.personId));
+        // A face with no person is asked about by its own path, when whoever looks may answer.
+        const opens = !drawing && !labelsOnly && (face.named ? Boolean(face.personPath) : Boolean(face.personId) || Boolean(onChangePerson));
         // Only a name on show is a link: a hidden one under a finger, which hovers nothing, is not.
         const nameLink = opens && shown && !linked;
         const label = (
-          <Box
+          <Beside
+            box={face.box}
+            frame={rect}
+            scale={scale}
+            border={border}
             data-face-link={nameLink || undefined}
             onClick={nameLink ? () => openFace(face) : undefined}
-            style={{
-              position: 'absolute',
-              top: '100%',
-              left: '50%',
-              transform: `translateX(-50%) scale(${px(1)})`,
-              transformOrigin: 'top center',
+            style={(above) => ({
               // Padding rather than a margin: the pointer crossing from the box to its name stays
               // on the face, and the name stays shown.
-              paddingTop: 4,
+              [above ? 'paddingBottom' : 'paddingTop']: 4,
               cursor: nameLink ? 'pointer' : undefined,
-            }}
+            })}
           >
             <Box
               style={{
@@ -340,7 +438,7 @@ export function FaceOverlay(
             >
               {face.label}
             </Box>
-          </Box>
+          </Beside>
         );
 
         const boxStyle: React.CSSProperties = {
@@ -440,45 +538,49 @@ export function FaceOverlay(
             );
           })}
           {pendingDraft && (
-            <Group
+            <Beside
+              box={pendingDraft.box}
+              frame={rect}
+              scale={scale}
+              border={border}
+              gap={px(8)}
               data-face-draft-action
-              gap={4}
-              wrap='nowrap'
-              style={{
-                position: 'absolute',
-                top: '100%',
-                left: '50%',
-                zIndex: 1,
-                marginTop: 8,
-                transform: `translateX(-50%) scale(${px(1)})`,
-                transformOrigin: 'top center',
-              }}
+              style={() => ({ zIndex: 1 })}
               onPointerDown={(event) => event.stopPropagation()}
             >
-              <Button size='compact-xs' leftSection={<TablerIcon name='check' size={13} />} loading={saving} onClick={() => void saveDraft()}>
-                Done
-              </Button>
-              <Button size='compact-xs' variant='default' leftSection={<TablerIcon name='x' size={13} />} disabled={saving} onClick={cancelDraft}>
-                Cancel
-              </Button>
-              {draftFace && onChangePerson && (
-                <Button
-                  size='compact-xs'
-                  variant='default'
-                  leftSection={<TablerIcon name='user-edit' size={13} />}
-                  title='Change who this is'
-                  disabled={saving}
-                  onClick={() => onChangePerson(draftFace.facePath)}
-                >
-                  {draftFace.label}
+              <Group gap={4} wrap='nowrap'>
+                <Button size='compact-xs' leftSection={<TablerIcon name='check' size={13} />} title='Enter' loading={saving} onClick={() => void saveDraft()}>
+                  Done
                 </Button>
-              )}
-              {pendingDraft.face && (
-                <Button size='compact-xs' variant={removeArmed ? 'filled' : 'light'} color='red' disabled={saving} onClick={() => void removeDraft()}>
-                  {removeArmed ? 'Confirm remove' : 'Remove'}
+                <Button size='compact-xs' variant='default' leftSection={<TablerIcon name='x' size={13} />} title='Esc' disabled={saving} onClick={cancelDraft}>
+                  Cancel
                 </Button>
-              )}
-            </Group>
+                {draftFace && onChangePerson && (
+                  <Button
+                    size='compact-xs'
+                    variant='default'
+                    leftSection={<TablerIcon name='user-edit' size={13} />}
+                    title='Change who this is'
+                    disabled={saving}
+                    onClick={() => onChangePerson(draftFace.facePath)}
+                  >
+                    {draftFace.label}
+                  </Button>
+                )}
+                {pendingDraft.face && (
+                  <Button
+                    size='compact-xs'
+                    variant={removeArmed ? 'filled' : 'light'}
+                    color='red'
+                    title={removeArmed ? 'Delete or Enter' : 'Delete'}
+                    disabled={saving}
+                    onClick={() => void removeDraft()}
+                  >
+                    {removeArmed ? 'Confirm remove' : 'Remove'}
+                  </Button>
+                )}
+              </Group>
+            </Beside>
           )}
         </Box>
       )}

@@ -1,6 +1,6 @@
 import { AlbumCard, albumCardText } from '../components/AlbumCard.tsx';
 import { CardGrid, EmptyState, EntityDetailHeader, HeaderChoice, HeaderFilterBar, HeaderStats, ListFilterInput, PageLoader, TablerIcon } from '@ein/ui/components';
-import { isAuthenticated, openDialog } from '@ein/ui/signals';
+import { mayWrite, openDialog } from '@ein/ui/signals';
 import { Box, Button, Center, Stack, Text } from '@mantine/core';
 import { usePersistedState, useUrlParam } from '@ein/ui/hooks';
 import { useAlbums } from '../hooks/useAlbums.ts';
@@ -140,7 +140,7 @@ export default function AlbumsPage() {
           {!loading && !error && albums.length === 0 && (
             <EmptyState
               title='No albums yet'
-              actions={isAuthenticated.value && (
+              actions={mayWrite.value && (
                 <Button
                   variant='light'
                   onClick={() => openDialog('/albums/new')}

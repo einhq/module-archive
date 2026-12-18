@@ -53,7 +53,7 @@ type Details = {
   people: { id: string; name: string; born?: string; age?: number; ageMonths?: number; ageApprox?: boolean; source: string; faceBox?: Box }[];
   faces: { faceId: string; facePath: string; faceBox: Box; hasFace: boolean; personId?: string; personPath?: string; personName?: string; unnamed?: boolean }[];
   speakers: { speakerPath: string; speaker: string; personId?: string; personName?: string; unnamed?: boolean }[];
-  unknownFaces: { faceId: string; facePath: string; personId: string; personPath: string; personName: string; faceBox?: Box }[];
+  unknownFaces: { faceId: string; facePath: string; personId?: string; personPath?: string; personName?: string; faceBox?: Box }[];
   comments: { body: string; author: string }[];
   hashes: { sha256?: string; sha1?: string; md5?: string };
   fingerprints: { name: string; computedAt?: string; computedBy?: string }[];
@@ -245,6 +245,25 @@ Deno.test({
       assertEquals(details.faces.map((face) => face.hasFace), [false, false, true]);
       // A tag without a face still has no box — the sidebar shows the name, the overlay does not.
       assertEquals(details.people.find((p) => p.name === 'Anna')?.faceBox, undefined);
+    });
+
+    await t.step('a face with no person is listed to be identified, one said not to be a person is not', async () => {
+      const before = (await client.execJson<Details>(`media-details ${FILE}`)).unknownFaces.length;
+      await cmd.shouldSucceed(`mknode -t media-region ${FILE}/regions/face-5`);
+      await cmd.shouldSucceed(`attrs ${FILE}/regions/face-5 -J 'faceBox={"x":0.2,"y":0.6,"width":0.05,"height":0.05}'`);
+      await cmd.shouldSucceed(`mknode -t media-region ${FILE}/regions/face-6 --as personId=01JZZZZZZZZZZZZZZZZZZZZZZZ`);
+      await cmd.shouldSucceed(`attrs ${FILE}/regions/face-6 -J 'faceBox={"x":0.3,"y":0.6,"width":0.05,"height":0.05}'`);
+      await cmd.shouldSucceed(`mknode -t media-region ${FILE}/regions/face-7`);
+      await cmd.shouldSucceed(`attrs ${FILE}/regions/face-7 -J 'faceBox={"x":0.4,"y":0.6,"width":0.05,"height":0.05}' -J assignLocked=true`);
+
+      const details = await client.execJson<Details>(`media-details ${FILE}`);
+      const added = details.unknownFaces.slice(before);
+      assertEquals(added.map((face) => face.facePath), [`${FILE}/regions/face-5`, `${FILE}/regions/face-6`], 'no person, and a person that is gone');
+      assertEquals(added.map((face) => face.personId), [undefined, undefined]);
+      assertEquals(added[0].faceBox, { x: 0.2, y: 0.6, width: 0.05, height: 0.05 });
+      const faces = details.faces.filter((face) => face.facePath.endsWith('face-5') || face.facePath.endsWith('face-6'));
+      assertEquals(faces.map((face) => face.personId), [undefined, undefined]);
+      assertEquals(details.faces.some((face) => face.facePath.endsWith('face-7')), false, 'not a person: kept, never shown');
     });
 
     await t.step('a location carries its own point, so a file without GPS still maps', async () => {

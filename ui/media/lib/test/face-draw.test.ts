@@ -1,5 +1,5 @@
 import { assertAlmostEquals, assertEquals } from '@std/assert';
-import { editFaceBox, faceBoxFromDrag, sameFaceBox } from '../face-draw.ts';
+import { editFaceBox, faceBoxFromDrag, placeBesideBox, sameFaceBox } from '../face-draw.ts';
 
 Deno.test('face drawing stores a drag as fractions of the rendered picture', () => {
   assertEquals(faceBoxFromDrag({ x: 80, y: 20 }, { x: 20, y: 70 }, { width: 200, height: 100 }), {
@@ -53,4 +53,21 @@ Deno.test('a box moved by nothing is the same box', () => {
   const box = { x: 0.2, y: 0.3, width: 0.25, height: 0.2 };
   assertEquals(sameFaceBox(box, editFaceBox(box, { x: 50, y: 50 }, { x: 50, y: 50 }, { width: 200, height: 100 }, 'move')), true);
   assertEquals(sameFaceBox(box, editFaceBox(box, { x: 50, y: 50 }, { x: 51, y: 50 }, { width: 200, height: 100 }, 'move')), false);
+});
+
+Deno.test("a face's name goes under its box, centred on it", () => {
+  assertEquals(placeBesideBox({ x: 0.4, y: 0.2, width: 0.2, height: 0.2 }, { width: 500, height: 400 }, { width: 60, height: 20 }, 4), { left: 220, top: 164, above: false });
+});
+
+Deno.test('a face along the bottom edge has its name above the box', () => {
+  assertEquals(placeBesideBox({ x: 0.4, y: 0.8, width: 0.2, height: 0.2 }, { width: 500, height: 400 }, { width: 60, height: 20 }, 4), { left: 220, top: 296, above: true });
+});
+
+Deno.test('a face along the left or right edge keeps its name inside the picture', () => {
+  assertEquals(placeBesideBox({ x: 0, y: 0.2, width: 0.05, height: 0.1 }, { width: 500, height: 400 }, { width: 100, height: 20 }).left, 0);
+  assertEquals(placeBesideBox({ x: 0.95, y: 0.2, width: 0.05, height: 0.1 }, { width: 500, height: 400 }, { width: 100, height: 20 }).left, 400);
+});
+
+Deno.test('a face filling the picture has its name at the bottom, over the box', () => {
+  assertEquals(placeBesideBox({ x: 0, y: 0, width: 1, height: 1 }, { width: 500, height: 400 }, { width: 100, height: 20 }, 4), { left: 200, top: 380, above: false });
 });

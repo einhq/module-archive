@@ -2,7 +2,7 @@ import { PEOPLE_ROOT } from '@archive/paths';
 import { Dialog, DialogActions, TablerIcon } from '@ein/ui/components';
 import { Alert, Button, Group, SegmentedControl, Select, Stack, TextInput } from '@mantine/core';
 import { useEffect, useState } from 'react';
-import { execCommand } from '@ein/ui/signals';
+import { execCommand, noteOutsideEdit } from '@ein/ui/signals';
 import { shq } from '@ein/ui/lib';
 import type { PersonEntry } from '../hooks/usePeople.ts';
 import { EntityPicker, personOptions } from '../../components/EntityPicker.tsx';
@@ -87,6 +87,7 @@ export function RelationModal({ subject, kind, people, onClose, onApplied }: Rel
         if (!segment) throw new Error('that name has no letters or digits to make a path from');
         other = `${PEOPLE_ROOT}/${segment}`;
         await execCommand(`person-create ${shq(other)} --name ${shq(name.trim())}`);
+        noteOutsideEdit();
       }
       if (!other) throw new Error('pick somebody, or create them');
 

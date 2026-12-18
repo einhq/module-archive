@@ -1,23 +1,26 @@
-import { Dialog, DialogActions } from '@ein/ui/components';
-import { Button, Group, Radio, Stack, Text } from '@mantine/core';
+import { Dialog, DialogActions, TablerIcon } from '@ein/ui/components';
+import { Box, Button, Group, Stack, Text } from '@mantine/core';
 import { useEffect, useMemo, useState } from 'react';
+import { PEOPLE_ROOT } from '@archive/paths';
 import { execCommand } from '@ein/ui/signals';
+import { shq } from '@ein/ui/lib';
 import type { MediaFace } from '../hooks/useMediaDetails.ts';
 import { useEscapeCloses } from '../hooks/useEscapeCloses.ts';
 import type { PersonEntry } from '../../people/hooks/usePeople.ts';
 import { detachFromPerson, type RematchedFace, rematchFaces } from '../../people/lib/person-detach.ts';
-import { EntityPicker, personOptions } from '../../components/EntityPicker.tsx';
 import { FaceCrop } from '../../people/components/FaceCrop.tsx';
-
-type Choice = 'person' | 'new-person' | 'rematch';
+import { QuickName } from '../../people/components/QuickName.tsx';
 
 /** Where the face went. */
 export type FacePersonChange =
+  /** To someone already named, or to a new person under the name given. */
   | { kind: 'person' }
   /** A new unidentified person, still to be named. */
   | { kind: 'new-person'; personId: string }
   /** Wherever recognition placed it; null when it stayed unassigned. */
-  | { kind: 'rematch'; person: RematchedFace['person'] };
+  | { kind: 'rematch'; person: RematchedFace['person'] }
+  /** Said not to be a person: a detected face is hidden and left alone, a tag is removed. */
+  | { kind: 'not-a-person'; removed: boolean };
 
 type Props = {
   /** The face being decided; null when the dialog is closed. */
@@ -29,69 +32,68 @@ type Props = {
   onChanged: (change: FacePersonChange) => Promise<void> | void;
 };
 
-/** The answers, as the dialog offers them; recognition only for a detected face, which has a vector. */
-const choices = (face: MediaFace): { value: Choice; label: string; description: string }[] => [
-  { value: 'person', label: 'Someone I know', description: 'Move the face to the person you pick.' },
-  { value: 'new-person', label: 'Someone new', description: 'Nobody named yet: the face becomes a new unidentified person, for you to name now or later.' },
-  ...(face.hasFace
-    ? [{
-      value: 'rematch' as const,
-      label: 'Let recognition decide',
-      description: face.personName
-        ? `Matched again against everyone except ${face.personName}: it joins whoever it looks like, or becomes a new unidentified person.`
-        : 'Matched again against everyone: it joins whoever it looks like, or becomes a new unidentified person.',
-    }]
-    : []),
-];
-
 /**
  * Who one face in a photo is, when recognition, or a person, got it wrong.
  *
- * The lightbox's face editor opens it for the selected box. The answers are `person-detach`'s, as
- * the person page's "Not …" offers them for many faces at once; leaving a face without anyone is
- * the editor's Remove.
+ * The lightbox's face editor opens it for the selected box, and a face with no person at all opens
+ * it too. It asks as the dialog of an unidentified person does, with the same box (`QuickName`): a
+ * name nobody has makes the face a new person by that name, someone already named takes the face.
+ * Beside it, the rest of `person-detach`'s answers, as the person page's "Not …" offers them for
+ * many faces at once: someone new to name later, recognition's choice for a detected face (which
+ * has a vector), or not a person.
  */
 export function FacePersonDialog({ face, named, onClose, onChanged }: Props) {
-  const [choice, setChoice] = useState<Choice>('person');
-  const [target, setTarget] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<'name' | 'new-person' | 'rematch' | 'not-a-person' | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const facePath = face?.facePath;
-  useEffect(() => {
-    setChoice('person');
-    setTarget(null);
-    setError(null);
-  }, [facePath]);
+  useEffect(() => setError(null), [facePath]);
 
-  const people = useMemo(() => personOptions(named, face?.personPath), [named, face?.personPath]);
+  // Whoever it is now is no answer.
+  const others = useMemo(() => named.filter((person) => `${PEOPLE_ROOT}/${person.id}` !== face?.personPath), [named, face?.personPath]);
 
   const opened = face !== null;
   // Escape closes this dialog alone.
   useEscapeCloses(opened, onClose);
 
-  const apply = async () => {
-    if (!face || (choice === 'person' && !target)) return;
-    setBusy(true);
+  /** One of the buttons' answers, its error shown here; the box's are its own. */
+  const answer = async (kind: 'new-person' | 'rematch' | 'not-a-person') => {
+    if (!face) return;
+    setBusy(kind);
     setError(null);
     try {
-      if (choice === 'rematch') {
+      if (kind === 'rematch') {
         const [placed] = await rematchFaces(execCommand, [face.facePath]);
         await onChanged({ kind: 'rematch', person: placed?.person ?? null });
-      } else if (choice === 'new-person') {
+      } else if (kind === 'not-a-person') {
+        // The same as the sidebar card's: a detection is unassigned and locked, a tag deleted.
+        if (face.hasFace) await detachFromPerson(execCommand, [face.facePath], { kind: 'unassign' });
+        else await execCommand(`face-remove ${shq(face.facePath)}`);
+        await onChanged({ kind: 'not-a-person', removed: !face.hasFace });
+      } else {
         const created = await detachFromPerson(execCommand, [face.facePath], { kind: 'new-person' });
         if (!created?.id) throw new Error('person-detach did not report the person it created');
         await onChanged({ kind: 'new-person', personId: created.id });
-      } else {
-        await detachFromPerson(execCommand, [face.facePath], { kind: 'person', path: target! });
-        await onChanged({ kind: 'person' });
       }
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
+  };
+
+  const toPerson = async (person: PersonEntry) => {
+    if (!face) return;
+    await detachFromPerson(execCommand, [face.facePath], { kind: 'person', path: `${PEOPLE_ROOT}/${person.id}` });
+    await onChanged({ kind: 'person' });
+  };
+  const toNewName = async (name: string) => {
+    if (!face) return;
+    const created = await detachFromPerson(execCommand, [face.facePath], { kind: 'new-person' });
+    if (!created?.path) throw new Error('person-detach did not report the person it created');
+    await execCommand(`person-name ${shq(created.path)} --name ${shq(name)}`);
+    await onChanged({ kind: 'person' });
   };
 
   return (
@@ -109,35 +111,62 @@ export function FacePersonDialog({ face, named, onClose, onChanged }: Props) {
     >
       {face && (
         <Stack gap='md'>
-          <Group wrap='nowrap' align='flex-start'>
+          <Group wrap='nowrap' align='flex-end'>
             <FaceCrop facePath={face.facePath} size={72} alt={face.personName ?? 'Face'} />
-            <Radio.Group value={choice} onChange={(value) => setChoice(value as Choice)} style={{ flex: 1 }}>
-              <Stack gap='xs'>
-                {choices(face).map((option) => (
-                  <Radio.Card key={option.value} value={option.value} p='sm' radius='md'>
-                    <Group wrap='nowrap' align='flex-start'>
-                      <Radio.Indicator />
-                      <Stack gap={2}>
-                        <Text size='sm' fw={500}>{option.label}</Text>
-                        <Text size='xs' c='dimmed'>{option.description}</Text>
-                      </Stack>
-                    </Group>
-                  </Radio.Card>
-                ))}
-              </Stack>
-            </Radio.Group>
+            <Box flex={1}>
+              <QuickName
+                form
+                label='Their name'
+                named={others}
+                onPick={toPerson}
+                onNew={toNewName}
+                onBusy={(saving) => setBusy(saving ? 'name' : null)}
+                onDone={onClose}
+              />
+            </Box>
           </Group>
-          {choice === 'person' && (
-            <EntityPicker kind='person' label='Who it is' data-autofocus value={target} onChange={setTarget} data={people} comboboxProps={{ zIndex: 400 }} />
-          )}
+          <Group gap='xs'>
+            <Button
+              variant='light'
+              leftSection={<TablerIcon name='user-plus' size={16} />}
+              title='Nobody named yet: the face becomes a new unidentified person, to name now or later'
+              loading={busy === 'new-person'}
+              disabled={busy !== null && busy !== 'new-person'}
+              onClick={() => void answer('new-person')}
+            >
+              Someone new
+            </Button>
+            {face.hasFace && (
+              <Button
+                variant='light'
+                leftSection={<TablerIcon name='sparkles' size={16} />}
+                title={face.personName
+                  ? `Matched again against everyone except ${face.personName}: it joins whoever it looks like, or becomes a new unidentified person`
+                  : 'Matched again against everyone: it joins whoever it looks like, or becomes a new unidentified person'}
+                loading={busy === 'rematch'}
+                disabled={busy !== null && busy !== 'rematch'}
+                onClick={() => void answer('rematch')}
+              >
+                Let recognition decide
+              </Button>
+            )}
+            <Button
+              variant='light'
+              color='orange'
+              leftSection={<TablerIcon name='user-x' size={16} />}
+              title={face.hasFace ? 'A hand, a statue, a pattern: the face is hidden here, and recognition leaves it alone' : 'The box is deleted from the photo'}
+              loading={busy === 'not-a-person'}
+              disabled={busy !== null && busy !== 'not-a-person'}
+              onClick={() => void answer('not-a-person')}
+            >
+              {face.hasFace ? 'Not a person' : 'Remove the tag'}
+            </Button>
+          </Group>
           {error && <Text size='sm' c='red'>{error}</Text>}
         </Stack>
       )}
       <DialogActions>
-        <Button variant='default' onClick={onClose} disabled={busy}>Cancel</Button>
-        <Button onClick={() => void apply()} loading={busy} disabled={choice === 'person' && !target}>
-          {choice === 'rematch' ? 'Match again' : 'Move'}
-        </Button>
+        <Button variant='default' onClick={onClose} disabled={busy !== null}>Cancel</Button>
       </DialogActions>
     </Dialog>
   );

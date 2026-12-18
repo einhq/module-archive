@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { execCommand } from '@ein/ui/signals';
+import { execCommand, noteOutsideEdit } from '@ein/ui/signals';
 import { shq } from '@ein/ui/lib';
 import type { PersonFace } from './usePersonFaces.ts';
 import { type BeforeBirth, noticeBeforeBirth } from '../lib/before-birth.ts';
@@ -164,6 +164,7 @@ export function useUnknownPeople({ faces = 4, pageSize = 200, sort = 'faces', mi
   const namePerson = useCallback(async (path: string, name: string, gender?: string) => {
     const genderArg = gender ? ` --gender ${shq(gender)}` : '';
     const result = await execCommand<{ path: string }>(`person-name ${shq(path)} --name ${shq(name)}${genderArg}`);
+    noteOutsideEdit();
     setPeople((current) => current.filter((person) => person.path !== path));
     dropped(1);
     return result.path;
@@ -171,6 +172,7 @@ export function useUnknownPeople({ faces = 4, pageSize = 200, sort = 'faces', mi
 
   const mergeInto = useCallback(async (srcPath: string, dstPath: string) => {
     const result = await execCommand<{ merged: ({ dstName: string } & BeforeBirth)[] }>(`person-merge ${shq(srcPath)} ${shq(dstPath)}`);
+    noteOutsideEdit();
     const report = result.merged[0];
     if (report?.beforeBirth?.length) {
       // The faces from before the destination was born stayed, and so did the person holding them.
@@ -199,10 +201,12 @@ export function useUnknownPeople({ faces = 4, pageSize = 200, sort = 'faces', mi
     try {
       await execCommand(`person-discard ${paths.map(shq).join(' ')}`);
     } catch (err) {
+      noteOutsideEdit();
       // One refused does not stop the rest, so which ones went is read back.
       void fetchPeople();
       throw err;
     }
+    noteOutsideEdit();
     const gone = new Set(paths);
     setPeople((current) => current.filter((person) => !gone.has(person.path)));
     dropped(paths.length);

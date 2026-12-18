@@ -27,7 +27,7 @@ const messageOf = (error: unknown): string => error instanceof Error ? error.mes
 type Vfs = Command['sys']['vfs'];
 type Access = Command['access'];
 
-/** Paths per `share-set` and per `trash put`, so a command line stays short however many files there are. */
+/** Paths per `access-set` and per `trash put`, so a command line stays short however many files there are. */
 const COMMAND_CHUNK = 200;
 
 /** Entries one trash batch holds at most. */
@@ -116,7 +116,7 @@ type Filed = { filed: FiledFile[]; failed: Failure[]; groupsRemoved: string[]; g
 /**
  * Carry out `plan`, whose `albumDir` exists by now:
  *
- * 1. each file is shared as `albumDir` is (`share-set --reference`), so a file that cannot be stays
+ * 1. each file is shared as `albumDir` is (`access-set --reference`), so a file that cannot be stays
  *    private where it was;
  * 2. the files leave their inbox's suggested albums, which group only what is still in the inbox;
  * 3. they move as planned in one `renameMany`, and the links to each — and to anything under it —
@@ -131,7 +131,7 @@ export const applyFiling = async (cmd: Command, plan: FilingPlan): Promise<Filed
   const files = plan.moves.map((move) => move.from);
   for (let i = 0; i < files.length; i += COMMAND_CHUNK) {
     const chunk = files.slice(i, i + COMMAND_CHUNK);
-    const share = await cmd.execute(`share-set --reference ${shq(plan.albumDir)} ${chunk.map(shq).join(' ')}`);
+    const share = await cmd.execute(`access-set --reference ${shq(plan.albumDir)} ${chunk.map(shq).join(' ')}`);
     if (share.code !== 0) throw new Error(share.stderr.trim() || `failed to share the files as ${plan.albumDir}`);
   }
 

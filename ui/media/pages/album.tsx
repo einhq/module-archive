@@ -11,6 +11,8 @@ import { SetTimeAction } from '../components/SetTimeAction.tsx';
 import { StackAction } from '../components/StackAction.tsx';
 import { TurnAction } from '../components/TurnAction.tsx';
 import {
+  AccessChip,
+  AccessSelectionAction,
   EntityDetailHeader,
   FillWindow,
   formatRange,
@@ -23,8 +25,6 @@ import {
   PrivateSelectionAction,
   SearchInput,
   SearchPills,
-  ShareSelectionAction,
-  SharingChip,
   TablerIcon,
 } from '@ein/ui/components';
 import { Alert, Badge, Box, Button, Group, Loader, SimpleGrid, Stack, Tabs, Text, Tooltip } from '@mantine/core';
@@ -219,7 +219,7 @@ export default function AlbumDetailPage() {
   };
 
   // The chip under the title says how the album is shared, and the locks on its tiles which of
-  // what it holds keeps its own sharing; both are read again when the sharing of the album, of a
+  // what it holds has its own access; both are read again when the sharing of the album, of a
   // folder above it, or of something in it changes.
   const changed = sharingChanged.value;
   useEffect(() => {
@@ -353,7 +353,7 @@ export default function AlbumDetailPage() {
             )}
             <Group gap='xs' mt={8} wrap='wrap'>
               {/* A visitor is not told who else may see it. */}
-              {info.ownership && access && !isGuest(access) && <SharingChip path={albumPath} ownership={info.ownership} />}
+              {info.ownership && access && !isGuest(access) && <AccessChip path={albumPath} ownership={info.ownership} />}
               <NodeLabels path={albumPath} />
             </Group>
             {/* Unfiltered, the only limit the album's facets can reach is the container's own ceiling. */}
@@ -365,7 +365,7 @@ export default function AlbumDetailPage() {
         actions={editable
           ? {
             upload: suggested ? undefined : { path: contentPath, name: info.title, disabled: directoriesLoading, onUploaded: handleUploaded },
-            share: albumPath,
+            access: albumPath,
             edit: () => setEditing(true),
             items: [
               { label: 'Add event', icon: 'calendar-event', onClick: () => setAddingEvent(true) },
@@ -472,7 +472,7 @@ export default function AlbumDetailPage() {
                   {/* Stacks and the cover are album-local, so only this page — the one that can name the album — offers them. */}
                   {info.type === 'album' && editable && <StackAction selection={selection} items={items} album={albumPath} />}
                   {info.type === 'album' && editable && <SetCoverAction selection={selection} items={items} owner={albumPath} />}
-                  {info.type === 'album' && editable && <ShareSelectionAction selection={selection} items={items} album={{ path: albumPath, title: info.title }} />}
+                  {info.type === 'album' && editable && <AccessSelectionAction selection={selection} items={items} album={{ path: albumPath, title: info.title }} />}
                   {editable && !suggested && <PrivateSelectionAction selection={selection} items={items} />}
                 </>
               )}

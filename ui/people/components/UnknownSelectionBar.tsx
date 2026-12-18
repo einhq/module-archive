@@ -3,7 +3,7 @@ import { Button, Group, Paper, Stack, Text } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
 import { useState } from 'react';
 import type { UnknownPeopleMergeChange, UnknownPerson } from '../hooks/useUnknownPeople.ts';
-import { execCommand } from '@ein/ui/signals';
+import { execCommand, noteOutsideEdit } from '@ein/ui/signals';
 import { mergeDestination } from '../lib/merge-destination.ts';
 import { shq } from '@ein/ui/lib';
 
@@ -53,6 +53,7 @@ export function UnknownSelectionBar({ people, onClear, onMerged, onDiscard }: Pr
       setError(err instanceof Error ? err.message : String(err));
       onMerged(null);
     } finally {
+      noteOutsideEdit();
       setBusy(false);
     }
   };

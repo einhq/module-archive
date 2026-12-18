@@ -6,7 +6,7 @@ import { Link } from 'react-router-dom';
 import type { LocationDetail, ResidentEntry } from '../hooks/useLocationDetail.ts';
 import { usePeople } from '../../people/hooks/usePeople.ts';
 import { shq } from '@ein/ui/lib';
-import { execCommand } from '@ein/ui/signals';
+import { execCommand, noteOutsideEdit } from '@ein/ui/signals';
 import { EntityPicker, personOptions } from '../../components/EntityPicker.tsx';
 import { InfoSection } from '../../components/InfoSection.tsx';
 import { spanLine } from '../../lib/residence-span.ts';
@@ -85,6 +85,7 @@ export function LocationResidents({ location, residents, editable, onApplied }: 
         if (!slug) throw new Error('that name has no letters or digits to make a path from');
         person = `${PEOPLE_ROOT}/${slug}`;
         await execCommand(`person-create ${shq(person)} --name ${shq(name)}`);
+        noteOutsideEdit();
       }
       if (!person) throw new Error('pick somebody, or create them');
 

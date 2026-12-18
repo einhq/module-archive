@@ -249,10 +249,10 @@ Deno.test({
       await mkmedia(`${album}/sailboat.jpg`, { ...captureTime('2000-07-01T10:00:00') });
       await mkmedia(`${album}/late.jpg`, { ...captureTime('2010-08-01T10:00:00') });
       await cmd.shouldSucceed('group-create hidden --private');
-      await cmd.shouldSucceed(`share-set ${album}/early.jpg ${album}/late.jpg --group hidden --mode 0070 -b --drop-links --pin`);
+      await cmd.shouldSucceed(`access-set ${album}/early.jpg ${album}/late.jpg --group hidden --mode 0070 -b --drop-links --pin`);
       // A link made after it was made private, to a picture as private.
       await mklink(album, 'linked', `${ALBUMS_ROOT}/flat/a1995.jpg`);
-      await cmd.shouldSucceed(`share-set ${ALBUMS_ROOT}/flat/a1995.jpg --group hidden --mode 0070 -b --pin`);
+      await cmd.shouldSucceed(`access-set ${ALBUMS_ROOT}/flat/a1995.jpg --group hidden --mode 0070 -b --pin`);
 
       await cmd.shouldSucceed(`album-span ${album}`);
       assertEquals(await spanOf(album), { timeStart: '2000-07-01T10:00:00', timeEnd: '2000-07-01T10:00:00', mediaCount: 1 });

@@ -106,15 +106,15 @@ Deno.test({
       assertEquals(typeof ownership.mode, 'number');
     });
 
-    await t.step('says which media keeps its own sharing, in a hit and in the layout', async () => {
-      await cmd.shouldSucceed(`share-set --pin ${ALBUMS_ROOT}/flat/a1995.jpg`);
+    await t.step('says which media has its own access, in a hit and in the layout', async () => {
+      await cmd.shouldSucceed(`access-set --pin ${ALBUMS_ROOT}/flat/a1995.jpg`);
 
       const res = await client.execJson<Results>(`search --under ${ALBUMS_ROOT}/flat`);
       assertEquals(res.results.map((r) => r.pinned), [undefined, true, undefined]);
       const layout = await client.execJson<LayoutResults>(`search --under ${ALBUMS_ROOT}/flat --layout`);
       assertEquals(layout.layout.items.map((row) => row[15]), [0, 1, 0]);
 
-      await cmd.shouldSucceed(`share-set --unpin ${ALBUMS_ROOT}/flat/a1995.jpg`);
+      await cmd.shouldSucceed(`access-set --unpin ${ALBUMS_ROOT}/flat/a1995.jpg`);
       assertEquals((await client.execJson<Results>(`search --under ${ALBUMS_ROOT}/flat`)).results.map((r) => r.pinned), [undefined, undefined, undefined]);
     });
 

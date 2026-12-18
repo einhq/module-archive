@@ -96,14 +96,14 @@ decision emptied again under its slug; then it sets `undoneAt`.
 Filing goes through [`lib/staging/file.ts`](../lib/staging/file.ts)
 (`planFiling`, `applyFiling`, `fileStagedMany`): an album directory the caller cannot
 write into is refused before anything changes, the files take its access
-(`share-set --reference`) and leave their category's groups (`leaveSuggestedAlbums`, which
+(`access-set --reference`) and leave their category's groups (`leaveSuggestedAlbums`, which
 deletes a group left empty and gives one that lost its cover another), then one
 `renameMany` moves them, each under its own name or the first free `name (2).ext`, and
 re-points every other softlink at or under each of them — a relation link's `peerLink`
 with it — in the same transactions. A promote with `--name` renames the first group's
 node into the library as the album, so it keeps its id; its member links are then
-removed, its auto-origin metadata cleared, and the default sharing (or, with
-`--share private`, the owner alone) applied recursively, respecting access-pinned
+removed, its auto-origin metadata cleared, and the default access (or, with
+`--access private`, the owner alone) applied recursively, respecting access-pinned
 descendants. A move keeps the node id and therefore all metadata and derivative
 descendants. `discardStagedMany` takes files out of the groups the same way, then puts
 them into trash batches of at most 2,000 whose ids it chose beforehand. `staging move`

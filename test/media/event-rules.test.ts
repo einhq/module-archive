@@ -422,6 +422,19 @@ Deno.test('album: a retime is a membership fact; any other attr write is not', a
   assertEquals(lookups, 1);
 });
 
+Deno.test('album: who reads a member changing is a membership fact of every album holding it', async () => {
+  const ctx = tree({
+    [ALBUM]: albumNode('al1'),
+    [`${ALBUMS_ROOT}/picked`]: albumNode('al3'),
+    [IMG]: file('f1', { takenAt: '2020-01-01T00:00:00' }),
+    [`${IMG}/metadata/exif`]: { id: 'e1', type: 'exif', attrs: { indexedAt: 't', sourceSha256: 'abc' } },
+  }, { containersOf: () => Promise.resolve([ALBUM, `${ALBUMS_ROOT}/picked`]) });
+
+  const made = await deriveEvents({ ...event('file', IMG, 'updated'), changedAttrs: [], changedProps: ['mode', 'gid'] }, ctx, 100);
+  assertEquals(albumFacts(made), [[ALBUM, 'al1', 'member-access'], [`${ALBUMS_ROOT}/picked`, 'al3', 'member-access']]);
+  assertEquals(await deriveEvents({ ...event('file', IMG, 'updated'), changedAttrs: [] }, ctx, 100), []);
+});
+
 Deno.test('album: the reconciler, which has no reverse lookup, derives no member facts', async () => {
   const ctx = tree({
     [IMG]: file('f1'),

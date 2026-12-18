@@ -1,3 +1,4 @@
+import { PEOPLE_ROOT } from '@archive/paths';
 import { UnknownPersonModal } from '../components/UnknownPersonModal.tsx';
 import { QuickName } from '../components/QuickName.tsx';
 import { UnknownSelectionBar } from '../components/UnknownSelectionBar.tsx';
@@ -235,10 +236,9 @@ export default function UnknownPeoplePage() {
                           </Group>
                           {!selection.active && (
                             <QuickName
-                              path={person.path}
                               named={named}
-                              onName={namePerson}
-                              onMerge={mergeInto}
+                              onNew={async (name) => void await namePerson(person.path, name)}
+                              onPick={(to) => mergeInto(person.path, `${PEOPLE_ROOT}/${to.id}`)}
                               onBusy={(busy) => markSaving(person.path, busy)}
                             />
                           )}

@@ -81,7 +81,7 @@ type MediaTimelineProps = {
   grouped?: boolean;
   /** Square tiles, this many across on a phone, rather than justified rows; see `MediaGrid`'s `square`. */
   square?: number;
-  /** Lock the media that keeps its own sharing; see `MediaGrid`'s `markPinned`. */
+  /** Mark the media that has its own access; see `MediaGrid`'s `markPinned`. */
   markPinned?: boolean;
   /** Drawn over each tile drawn; a search ranked by relevance draws its match score instead. */
   renderOverlay?: (item: MediaItem) => ReactNode;

@@ -13,7 +13,7 @@ import {
 } from '@ein/ui/components';
 import { LOCATIONS_ROOT } from '@archive/paths';
 import { Badge, Box, Button, Stack, Text } from '@mantine/core';
-import { isAuthenticated, openDialog } from '@ein/ui/signals';
+import { mayWrite, openDialog } from '@ein/ui/signals';
 import { StaticMap } from '../components/StaticMap.tsx';
 import { countOf, matchesText } from '@ein/ui/lib';
 import { type LocationEntry, useLocations } from '../hooks/useLocations.ts';
@@ -129,7 +129,7 @@ export default function LocationsPage() {
               {locations.length === 0 && (
                 <EmptyState
                   title='No locations yet'
-                  actions={isAuthenticated.value && (
+                  actions={mayWrite.value && (
                     <Button
                       variant='light'
                       onClick={() => openDialog('/locations/new')}

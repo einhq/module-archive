@@ -372,7 +372,7 @@ Deno.test({
       await cmd.shouldSucceed('chown anna:family /veiled/mine && chmod 0770 /veiled/mine');
       await cmd.shouldSucceed('album create /veiled/trip --name "Trip" && chown anna:family /veiled/trip && chmod 0775 /veiled/trip');
       await cmd.shouldSucceed('echo private > /veiled/trip/IMG.jpg && chown anna:family /veiled/trip/IMG.jpg');
-      await cmd.shouldSucceed('share-set /veiled/trip/IMG.jpg --group hidden --mode 0070 -b --drop-links --pin');
+      await cmd.shouldSucceed('access-set /veiled/trip/IMG.jpg --group hidden --mode 0070 -b --drop-links --pin');
       await cmd.shouldSucceed('echo picked > /veiled/picks/IMG.jpg && chmod 0644 /veiled/picks/IMG.jpg');
       await cmd.shouldSucceed('echo mine > /veiled/mine/IMG.jpg && chown anna:family /veiled/mine/IMG.jpg');
 

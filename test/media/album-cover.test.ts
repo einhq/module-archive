@@ -162,7 +162,7 @@ Deno.test({
       await mkmedia(`${album}/sailboat.jpg`);
       await mkmedia(`${album}/harbour.jpg`);
       await cmd.shouldSucceed('group-create hidden --private');
-      await cmd.shouldSucceed(`share-set ${album}/sailboat.jpg --group hidden --mode 0070 -b --drop-links --pin`);
+      await cmd.shouldSucceed(`access-set ${album}/sailboat.jpg --group hidden --mode 0070 -b --drop-links --pin`);
 
       await cmd.shouldSucceed(`album-cover ${album}`);
       // Two members and twenty draws: the odds of never drawing the private one, were it a candidate, are (1/2)^20.

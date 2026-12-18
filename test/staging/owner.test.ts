@@ -101,9 +101,9 @@ Deno.test({ name: 'the inbox owner decides and undoes', sanitizeResources: false
     });
 
     await t.step('a group promoted to the default owner comes back to her as it was', async () => {
-      await cmd.shouldSucceed('config set CFG_DEFAULT_SHARE_OWNER admin');
-      await cmd.shouldSucceed('config set CFG_DEFAULT_SHARE_GROUP users');
-      await cmd.shouldSucceed('config set CFG_DEFAULT_SHARE_MODE 0770');
+      await cmd.shouldSucceed('config set CFG_DEFAULT_ACCESS_OWNER admin');
+      await cmd.shouldSucceed('config set CFG_DEFAULT_ACCESS_GROUP users');
+      await cmd.shouldSucceed('config set CFG_DEFAULT_ACCESS_MODE 0770');
       const beach = await stagePhotos(vfs, BATCH, 'beach', 2, owner);
       await makeGroup(vfs, `${GROUPS}/2019-06-20`, 'Beach', beach, owner);
       const result = await anna.execJson<StagingPromoteResult>(`staging promote 2019-06-20 --name Beach`);

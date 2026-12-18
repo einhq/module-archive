@@ -19,7 +19,7 @@
  * state of their own for a picture are keyed by its path.
  */
 
-import { CoverAvatar, HatField, MapMarkers, MapShape, MapView, type PositionShape, ScrollBox, SharingChip, TablerIcon, useMapEnlarged } from '@ein/ui/components';
+import { AccessChip, CoverAvatar, HatField, MapMarkers, MapShape, MapView, type PositionShape, ScrollBox, TablerIcon, useMapEnlarged } from '@ein/ui/components';
 import { Anchor, Badge, Box, Button, Group, Loader, Select, Stack, Text } from '@mantine/core';
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAccessIds } from '@ein/ui/hooks';
@@ -374,6 +374,7 @@ export function MediaSidebar(
     onHoverFace,
     onNavigate,
     onReviewUnknown,
+    onChangePerson,
     onShowFace,
     followedFace,
     canEdit,
@@ -393,6 +394,8 @@ export function MediaSidebar(
     onNavigate: (path: string) => void;
     /** Keep unidentified-person review in the lightbox instead of changing route. */
     onReviewUnknown: (personId: string) => void;
+    /** Ask who a face with no person is, from its path. */
+    onChangePerson?: (facePath: string) => void;
     /** On a video: follow a face, from the frame it was seen most clearly in; the same face again stops. */
     onShowFace?: (facePath: string) => void;
     /** The face being followed, whose button shows it. */
@@ -542,7 +545,7 @@ export function MediaSidebar(
             )}
             <Group gap='xs' mt={8} wrap='wrap'>
               {/* A visitor is not told who else may see it. */}
-              {details && access && !isGuest(access) && <SharingChip path={media.path} ownership={details.ownership} />}
+              {details && access && !isGuest(access) && <AccessChip path={media.path} ownership={details.ownership} compact />}
               <NodeLabels path={media.path} />
             </Group>
           </Box>
@@ -651,31 +654,31 @@ export function MediaSidebar(
                   than a bare count so it is visible *where in the picture* they are —
                   hovering one lights up its box, exactly like a named person's row. */
             }
-            {unknownFaces.map((face) => (
-              <FaceRow
-                key={face.faceId}
-                name={face.personName}
-                glance={<UnknownGlance face={face} />}
-                videoFace={faces.find((candidate) => candidate.faceId === face.faceId)}
-                unknown={{ face: faces.find((candidate) => candidate.faceId === face.faceId), onName: () => onReviewUnknown(face.personId) }}
-                canEdit={canEdit}
-                mobile={mobile}
-                highlighted={hoveredFace === `u-${face.faceId}`}
-                onPointer={(inside) => face.faceBox && onHoverFace?.(inside ? `u-${face.faceId}` : null)}
-                onShowFace={onShowFace}
-                followed={followedFace}
-                onChanged={result.refetch}
-              >
-                <FaceCrop facePath={face.facePath} size={32} alt={face.personName} lazy />
-                <Anchor
-                  size='sm'
-                  style={{ flex: 1, wordBreak: 'break-word' }}
-                  onClick={() => onReviewUnknown(face.personId)}
+            {unknownFaces.map((face) => {
+              // A face with no person is asked about by its own path; one with a person, by theirs.
+              const ask = () => face.personId ? onReviewUnknown(face.personId) : onChangePerson?.(face.facePath);
+              return (
+                <FaceRow
+                  key={face.faceId}
+                  name={face.personName ?? 'Unidentified'}
+                  glance={<UnknownGlance face={face} />}
+                  videoFace={faces.find((candidate) => candidate.faceId === face.faceId)}
+                  unknown={{ face: faces.find((candidate) => candidate.faceId === face.faceId), onName: ask }}
+                  canEdit={canEdit}
+                  mobile={mobile}
+                  highlighted={hoveredFace === `u-${face.faceId}`}
+                  onPointer={(inside) => face.faceBox && onHoverFace?.(inside ? `u-${face.faceId}` : null)}
+                  onShowFace={onShowFace}
+                  followed={followedFace}
+                  onChanged={result.refetch}
                 >
-                  {face.personName}
-                </Anchor>
-              </FaceRow>
-            ))}
+                  <FaceCrop facePath={face.facePath} size={32} alt={face.personName ?? 'Unidentified'} lazy />
+                  <Anchor size='sm' style={{ flex: 1, wordBreak: 'break-word' }} onClick={ask}>
+                    {face.personName ?? 'Unidentified'}
+                  </Anchor>
+                </FaceRow>
+              );
+            })}
           </SidebarSection>
         )}
 

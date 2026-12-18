@@ -233,7 +233,7 @@ Deno.test({ name: 'staging organize', sanitizeResources: false, sanitizeOps: fal
       const sailing = await stage(vfs, `${BATCH}/Sailing day`, Array.from({ length: 4 }, (_, i) => ({ name: `sail-${i}.jpg`, at: `2018-08-10T1${i}:00:00Z` })), owner);
       await cmd.shouldSucceed('group-create hidden --private');
       // The earliest picture, which the group would otherwise show as its cover.
-      await cmd.shouldSucceed(`share-set "${sailing[0]}" --group hidden --mode 0070 -b --drop-links --pin`);
+      await cmd.shouldSucceed(`access-set "${sailing[0]}" --group hidden --mode 0070 -b --drop-links --pin`);
       await organize();
 
       const all = await groups(vfs);

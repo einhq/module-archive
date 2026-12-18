@@ -102,7 +102,7 @@ export default function LocationDetailPage() {
         }
         actions={editable
           ? {
-            share: location.path,
+            access: location.path,
             edit: () => setEditing(true),
             items: [{ label: 'Add event', icon: 'calendar-event', onClick: () => setAddingEvent(true) }],
             trash: { path: location.path, name: location.name, leaveTo: '/locations' },

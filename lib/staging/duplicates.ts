@@ -5,13 +5,16 @@
  * Every staged media original carries a finding computed for its inbox and its bytes. Among the
  * byte twins of a checksum, the original of an inbox is the smallest-id library twin its owner can
  * read, or else the smallest-id twin staged in that inbox; every other twin staged there is an
- * exact copy of it, and the original carries a marker. A copy found when it arrived is deferred,
+ * exact copy of it, and the original carries a marker. Private media (`isPrivateMediaMode`) is
+ * never the original of a twin that is not, nor anyone's look-alike: a finding is read by whoever
+ * reads its file, and would name it to them. A copy found when it arrived is deferred,
  * not indexed (`exif-extract`), and stays so while each recomputation still finds it a copy; one
  * that stops being a copy loses `deferred`, and the bridge announces it to be indexed where it
  * lies. A finding is recomputed whole for a checksum at a time (`record`): when a file arrives
  * (`exif-extract`, `checkArrival`), when staging files or discards some (`forgetStaged`,
  * `markTrashed`, `refreshReferences`), when the bridge announces `media.duplicates.stale`
- * (`duplicates --record`, `recordPaths`), and in the hourly repair (`repairInbox`).
+ * (`duplicates --record`, `recordPaths`: a twin moved in or filed, its prints landed, or who reads
+ * it changed), and in the hourly repair (`repairInbox`).
  *
  * The twins of many checksums are found by one `in` query over the indexed `sha256`, which the
  * store reads as an indexed lookup per checksum, and decided together, their changed findings
@@ -23,9 +26,10 @@
  * files whose fingerprints the index finds near its own, and those taken within seconds of it, or
  * for a recording those about as long (`@archive/staging/near-candidates`), each verified by the rules (`@archive/media/near-duplicates`)
  * and kept when it is an original in the library or staged in the same inbox, readable by the
- * inbox's owner, and not one a person separated from it. The finding lists them (`peers`), or says
- * the picture is a `hub`. A look-alike is a look-alike both ways: each staged peer that does not list
- * the file yet, and each that the file no longer lists, is checked again with it (the cascade), so
+ * inbox's owner, not private media, and not one a person separated from it. The finding lists them
+ * (`peers`), or says the picture is a `hub`. A look-alike is a look-alike both ways: each staged peer
+ * that does not list the file yet, each that the file no longer lists, and each of a file that is
+ * private media, is checked again with it (the cascade), so
  * neither side depends on the index's approximate walk finding the other. The near part rides along
  * every exact decision about an original, and a file that becomes a copy hands its look-alikes over
  * to a recheck. A near check runs when the file's fingerprints and capture time are both in, when a
@@ -53,7 +57,7 @@ import { nodesAt } from '@archive/staging/nodes-at';
 import { parseStagedPath, stagingRoots } from '@archive/staging/paths';
 import type { AttrRef, Command, NodeProps } from '@ein/client';
 import { type FileHold, HOLD_ATTR } from '@media/file-rules';
-import { accessOfUser, EVENTS_NODE_PATH, NOT_DERIVED, wallClockOf } from '@ein/client';
+import { accessOfUser, EVENTS_NODE_PATH, isPrivateMediaMode, NOT_DERIVED, wallClockOf, withPrivateGroupsOff } from '@ein/client';
 import { HOMES_PATH, isTrashPath } from '@ein/paths';
 import { ulid } from '@std/ulid';
 
@@ -200,13 +204,14 @@ const ownerAccesses = new Map<string, { access: Access; until: number }>();
 
 /**
  * The access of `user`, the owner of an inbox, which decides which library files count for it:
- * the caller's own when the caller owns the inbox's home, otherwise the account's, reused for a
- * minute. Undefined for a user with no home or no account.
+ * the caller's own with every private group off when the caller owns the inbox's home, otherwise
+ * the account's as it signs in (`accessOfUser`), reused for a minute. Undefined for a user with no
+ * home or no account.
  */
 const ownerAccess = async (cmd: Command, user: string): Promise<Access | undefined> => {
   const home = await cmd.sys.vfs.get(cmd.access, stagingRoots(user).homePath).catch(() => undefined);
   if (!home) return undefined;
-  if (home.props.uid === cmd.access.uid) return cmd.access;
+  if (home.props.uid === cmd.access.uid) return withPrivateGroupsOff(cmd.access);
   const cached = ownerAccesses.get(user);
   if (cached && cached.until > Date.now()) return cached.access;
   const access = await accessOfUser(cmd.sys.vfs, cmd.access, user).catch(() => undefined);
@@ -242,6 +247,9 @@ export const twinsOfMany = async (vfs: Vfs, access: Access, sha256s: Iterable<st
   }
   return found;
 };
+
+/** Whether a twin is private media; one whose props the caller does not know (a subject being written) is not. */
+const isPrivate = (twin: { props?: NodeProps }): boolean => twin.props !== undefined && isPrivateMediaMode(twin.props.mode);
 
 /** What to decide about one checksum, and for whom. */
 type Decision = {
@@ -287,10 +295,10 @@ const decide = async (cmd: Command, decisions: Decision[]): Promise<Map<string, 
 
   /** Per checksum, its library twins and its twins staged in each inbox decided. */
   const work = decisions.map((decision) => {
-    const twins: Twin[] = [...found.get(decision.sha256) ?? []];
+    const twins: (Twin & { props?: NodeProps })[] = [...found.get(decision.sha256) ?? []];
     if (decision.subject && !twins.some((twin) => twin.id === decision.subject!.id)) twins.push(decision.subject);
-    const library = twins.filter((twin) => isLibraryPath(twin.path)).map((twin) => twin.id);
-    const staged = new Map<string, Twin[]>();
+    const library = twins.filter((twin) => isLibraryPath(twin.path) && !isPrivate(twin)).map((twin) => twin.id);
+    const staged = new Map<string, (Twin & { props?: NodeProps })[]>();
     for (const twin of twins) {
       const user = inboxOf(twin.path);
       if (user === undefined || (decision.inboxes && !decision.inboxes.has(user))) continue;
@@ -320,9 +328,11 @@ const decide = async (cmd: Command, decisions: Decision[]): Promise<Map<string, 
     for (const [user, members] of staged) {
       const read = library.filter((id) => readable.get(user)?.has(id));
       const smallest = (ids: string[]) => ids.reduce((a, b) => (b < a ? b : a));
+      // Private media is the original only of twins as private as it.
+      const shown = members.filter((twin) => !isPrivate(twin));
       const original: { id: string; where: DuplicateWhere } = read.length > 0
         ? { id: smallest(read), where: 'library' }
-        : { id: smallest(members.map((twin) => twin.id)), where: 'inbox' };
+        : { id: smallest((shown.length > 0 ? shown : members).map((twin) => twin.id)), where: 'inbox' };
       for (const twin of members) {
         // A copy that was deferred stays so while it is a copy; an original never is. An original
         // keeps what its near check found; a copy has look-alikes only through its original.
@@ -689,9 +699,9 @@ type InboxRepair = { examined: number; cleared: number; trashed: number; recompu
 /**
  * Check every finding of `user`'s inbox against where its file is now: a file in a trash gets the
  * trashed form, one staged in another inbox is decided there, one anywhere else loses its finding,
- * a copy whose bytes changed, or whose original is gone, unreadable to the owner, other bytes
- * now or no longer where `where` says, is decided again, and a look-alike's file whose look-alikes
- * are not all in the library or the inbox any more is checked again. A thousand findings at a time, with one
+ * a copy whose bytes changed, or whose original is gone, unreadable to the owner, private, other
+ * bytes now or no longer where `where` says, is decided again, and a look-alike's file whose
+ * look-alikes are not all in the library or the inbox any more, or not all shared, is checked again. A thousand findings at a time, with one
  * read of their nodes, their paths and their originals each.
  */
 export const repairInbox = async (cmd: Command, user: string): Promise<InboxRepair> => {
@@ -742,7 +752,7 @@ export const repairInbox = async (cmd: Command, user: string): Promise<InboxRepa
         const at = seen.get(finding.of!)?.[0];
         const original = originals.get(finding.of!);
         const there = at !== undefined && (finding.where === 'library' ? isLibraryPath(at) : inboxOf(at) === user);
-        if (!there || !original || checksumOf(original.attrs as Record<string, unknown>) !== sha256) again(sha256, user);
+        if (!there || !original || isPrivateMediaMode(original.props.mode) || checksumOf(original.attrs as Record<string, unknown>) !== sha256) again(sha256, user);
       }
     }
 
@@ -759,10 +769,15 @@ export const repairInbox = async (cmd: Command, user: string): Promise<InboxRepa
     await record(cmd, [...recompute].map(([sha256, inboxes]) => ({ sha256, inboxes })));
     repair.recomputed += recompute.size;
 
-    // A look-alike gone, or no longer in the library or the inbox, is checked again.
+    // A look-alike gone, no longer in the library or the inbox, or private, is checked again.
     if (alike.length > 0) {
-      const seen = await vfs.resolveIdPaths(cmd.access, [...new Set(alike.flatMap(({ finding }) => peerIds(finding)))]);
-      const stale = alike.filter(({ finding }) => peerIds(finding).some((peer) => !(seen.get(peer) ?? []).some((path) => isLibraryPath(path) || inboxOf(path) === user)));
+      const peers = [...new Set(alike.flatMap(({ finding }) => peerIds(finding)))];
+      const [seen, peerNodes] = await Promise.all([vfs.resolveIdPaths(cmd.access, peers), vfs.getNodesByIds(cmd.access, peers)]);
+      const stale = alike.filter(({ finding }) =>
+        peerIds(finding).some((peer) =>
+          !(seen.get(peer) ?? []).some((path) => isLibraryPath(path) || inboxOf(path) === user) || isPrivateMediaMode(peerNodes.get(peer)?.props.mode ?? 0)
+        )
+      );
       await recordNear(cmd, stale.map(({ id }) => id));
       repair.recomputed += stale.length;
     }
@@ -819,6 +834,8 @@ const nearOne = async (cmd: Command, id: string, extra: string[]): Promise<NearO
   if (!finding || finding.inbox !== user || finding.sha256 !== sha256 || finding.of !== undefined) return undefined;
   const owner = await ownerAccess(cmd, user);
   if (!owner) return undefined;
+  // A file made private is checked again by each staged look-alike, so none lists it any more.
+  const privateSelf = isPrivateMediaMode(node.props.mode);
 
   const self = factsOf(id, attrs);
   const own = kind === 'audio' ? undefined : await ownPrints(vfs, cmd.access, id, kind);
@@ -842,7 +859,7 @@ const nearOne = async (cmd: Command, id: string, extra: string[]): Promise<NearO
     for (const candidate of candidates) {
       const other = nodes.get(candidate.id);
       const at = places.get(candidate.id)?.find((each) => isLibraryPath(each) || inboxOf(each) === user);
-      if (!other || at === undefined) continue;
+      if (!other || at === undefined || isPrivateMediaMode(other.props.mode)) continue;
       const theirs = other.attrs as Record<string, unknown>;
       if (!isIndexableMedia({ id: candidate.id, type: other.type, attrs: theirs }) || printKindOf(theirs.mimetype) !== kind) continue;
       const found = inboxOf(at) === user ? findingOf(theirs) : undefined;
@@ -895,7 +912,7 @@ const nearOne = async (cmd: Command, id: string, extra: string[]): Promise<NearO
     const desired: DuplicateFinding = peers.length > 0 ? { ...base, kind: 'near', where, peers } : hub ? { ...base, hub: 'many' } : base;
     const before = new Set(peerIds(current));
     const after = new Set(peers.map((peer) => peer.id));
-    const joined = [...stagedPeers].filter(([, theirs]) => !peerIds(theirs).includes(id)).map(([peer]) => peer);
+    const joined = [...stagedPeers].filter(([, theirs]) => privateSelf || !peerIds(theirs).includes(id)).map(([peer]) => peer);
     const left = [...before].filter((peer) => !after.has(peer));
     // A finding older than the prints it now says nothing about is stamped anew, so a refresh
     // sees the file was checked with them.

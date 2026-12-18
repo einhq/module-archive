@@ -662,21 +662,30 @@ const readPeople = async (
           tracked: await vfs.exists(access, `${facePath}/${FACE_TRACK_NAME}`, { follow: false }),
         }
         : {};
+      // A face nobody is on, whether recognition found no one for it, it was never given a person
+      // (too small to start one) or its person is gone, is someone to identify all the same: it
+      // is listed beside the unnamed people, and named from its own path. One said not to be a
+      // person (`assignLocked`) is kept, so nothing puts it back, and not shown.
+      const unplaced = () => {
+        if (!activeFaceBox || face.node.attrs.assignLocked === true) return;
+        faces.push({ faceId: face.node.id, facePath, faceBox: activeFaceBox, hasFace, ...when });
+        unknownFaces.push({ faceId: face.node.id, facePath, faceBox: activeFaceBox });
+      };
       if (!personId) {
-        if (activeFaceBox) faces.push({ faceId: face.node.id, facePath, faceBox: activeFaceBox, hasFace, ...when });
+        unplaced();
         continue;
       }
       const entries = await vfs.resolveId(access, personId).catch(() => []);
       const target = entries[0]?.vfsAbsPath;
       if (!target) {
-        if (activeFaceBox) faces.push({ faceId: face.node.id, facePath, faceBox: activeFaceBox, hasFace, personId, ...when });
+        unplaced();
         continue;
       }
 
       const result = await toPersonTag(vfs, access, target, 'face', takenAt);
       const doubt = activeFaceBox ? await doubtOf(vfs, access, face.node.attrs) : undefined;
       if (!result) {
-        if (activeFaceBox) faces.push({ faceId: face.node.id, facePath, faceBox: activeFaceBox, hasFace, personId, personPath: target, ...when });
+        unplaced();
         continue;
       }
       if (activeFaceBox) {

@@ -264,6 +264,45 @@ Deno.test({
       const manifest = (await vfs.get(ADMIN_ACCESS, `${ALBUMS_ROOT}/fresh`)).attrs.mediaStacks as AlbumMediaStacks | undefined;
       assertEquals(manifest?.groups.length, 1);
     });
+
+    await t.step('private media is left out of the manifest: no stack, front or id of it', async () => {
+      const kept = await album('kept');
+      const dir = `${ALBUMS_ROOT}/kept`;
+      const p1 = await photo(`${dir}/p1.jpg`, '2020-05-01T12:00:00Z', A);
+      const p2 = await photo(`${dir}/p2.jpg`, '2020-05-01T12:00:05Z', A);
+      const p3 = await photo(`${dir}/p3.jpg`, '2020-05-01T12:00:09Z', A);
+      await cmd.shouldSucceed(`album-stack refresh ${dir}`);
+      let manifest = (await vfs.get(ADMIN_ACCESS, dir)).attrs.mediaStacks as AlbumMediaStacks;
+      assertEquals(manifest.groups, [{ frontId: p1.id, memberIds: [p1.id, p2.id, p3.id] }]);
+      await cmd.shouldSucceed(`album-stack separate ${dir} ${dir}/p3.jpg`);
+      await cmd.shouldSucceed(`album-stack allow ${dir} ${dir}/p3.jpg`);
+      await cmd.shouldSucceed(`album-stack stack ${dir} ${dir}/p1.jpg ${dir}/p2.jpg ${dir}/p3.jpg`);
+
+      // The front made private: the stack goes on from the next photo, and nothing names the first.
+      await vfs.update(ADMIN_ACCESS, `${dir}/p1.jpg`, { props: { mode: 0o070 } });
+      const refreshed = await client.execJson<{ changed: number }>(`album-stack refresh ${dir}`);
+      assertEquals(refreshed.changed, 1);
+      manifest = (await vfs.get(ADMIN_ACCESS, dir)).attrs.mediaStacks as AlbumMediaStacks;
+      assertEquals(manifest.groups, [{ frontId: p2.id, memberIds: [p2.id, p3.id], manual: true }]);
+      assertEquals(JSON.stringify(manifest).includes(p1.id), false);
+      assertEquals(await vfs.exists(ADMIN_ACCESS, `${dir}/p1.jpg/stack/${kept.id}`, { follow: false }), false);
+      assertEquals((await vfs.children(ADMIN_ACCESS, `${dir}/p2.jpg/stack/${kept.id}`)).map((entry) => entry.name), ['p3.jpg']);
+
+      // It is not made a front, nor stacked, while it is private.
+      const front = await client.exec(`album-stack front ${dir} ${dir}/p1.jpg`);
+      assertEquals(front.success, false);
+      assertStringIncludes(String(front.error), 'private media is not stacked');
+      await cmd.shouldFail(`album-stack stack ${dir} ${dir}/p1.jpg ${dir}/p2.jpg`);
+
+      // Not private again, it is a member again; the hand-made stack it left stays as it is.
+      await vfs.update(ADMIN_ACCESS, `${dir}/p1.jpg`, { props: { mode: 0o644 } });
+      await cmd.shouldSucceed(`album-stack refresh ${dir}`);
+      manifest = (await vfs.get(ADMIN_ACCESS, dir)).attrs.mediaStacks as AlbumMediaStacks;
+      assertEquals(manifest.groups, [{ frontId: p2.id, memberIds: [p2.id, p3.id], manual: true }]);
+      await cmd.shouldSucceed(`album-stack stack ${dir} ${dir}/p1.jpg ${dir}/p2.jpg`);
+      manifest = (await vfs.get(ADMIN_ACCESS, dir)).attrs.mediaStacks as AlbumMediaStacks;
+      assertEquals(manifest.groups, [{ frontId: p2.id, memberIds: [p1.id, p2.id, p3.id], manual: true }]);
+    });
   } finally {
     client.close();
     await testCtx.teardown();

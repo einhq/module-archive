@@ -154,6 +154,19 @@ Deno.test('staging rules: a file in an inbox or the library is announced when it
   assertEquals((await stale({ ...printed, path: elsewhere }, { [elsewhere]: both })).subjects, []);
 });
 
+Deno.test('staging rules: a file in an inbox or the library is announced when who reads it changes', async () => {
+  const library = `${ALBUMS_ROOT}/lake/files/IMG_0001.jpg`;
+  const reshared = { type: 'updated', changedAttrs: [], changedProps: ['mode', 'gid'] };
+  assertEquals((await stale({ ...reshared, path: STAGED }, { [STAGED]: photo() })).subjects, [STAGED]);
+  assertEquals((await stale({ ...reshared, path: library }, { [library]: photo() })).subjects, [library]);
+  // Outside every inbox and the library, nothing; nor for an attr write.
+  const elsewhere = '/home/anna/elsewhere/IMG_0001.jpg';
+  assertEquals((await stale({ ...reshared, path: elsewhere }, { [elsewhere]: photo() })).subjects, []);
+  assertEquals((await stale({ type: 'updated', changedAttrs: ['description'], path: STAGED }, { [STAGED]: photo() })).subjects, []);
+  // Nothing to find for what is no media original with a checksum.
+  assertEquals((await stale({ ...reshared, path: STAGED }, { [STAGED]: photo(undefined, { sha256: undefined }) })).subjects, []);
+});
+
 const ANNA = '/home/anna/staging/files';
 
 /** Anna's `takeout` (its folder in the bulk lane) and `whatsapp`, and a folder of each. */

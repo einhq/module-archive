@@ -15,7 +15,7 @@ import {
 import { canWrite, countOf, matchesText, plainMarkdown } from '@ein/ui/lib';
 import { useAccessIds, usePersistedState, useUrlParam } from '@ein/ui/hooks';
 import { type CameraEntry, type CameraProposal, useCameras } from '../hooks/useCameras.ts';
-import { isAuthenticated, openDialog } from '@ein/ui/signals';
+import { mayWrite, openDialog } from '@ein/ui/signals';
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
@@ -221,7 +221,7 @@ export default function CamerasPage() {
                     actions={
                       <>
                         <Button variant='light' onClick={showUnregistered}>Show unregistered</Button>
-                        {isAuthenticated.value && <Button variant='default' onClick={() => openDialog('/cameras/new')}>New camera</Button>}
+                        {mayWrite.value && <Button variant='default' onClick={() => openDialog('/cameras/new')}>New camera</Button>}
                       </>
                     }
                   >

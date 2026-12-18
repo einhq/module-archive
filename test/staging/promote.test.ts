@@ -19,8 +19,9 @@ Deno.test({
   const suggested = '/home/admin/staging/albums/inbox';
   const album = `${ALBUMS_ROOT}/trip`;
   try {
-    // The default sharing group, which a booted system has and this context does not.
+    // The users group, which a booted system has and this context does not, as the default group.
     await cmd.shouldSucceed('group-exists users || group-create users --gid 1002');
+    await cmd.shouldSucceed('config set CFG_DEFAULT_ACCESS_GROUP users');
     await cmd.shouldSucceed('staging init --user admin');
     await cmd.shouldSucceed(`mkdir -p ${ALBUMS_ROOT}`);
     await cmd.shouldSucceed(`mknode -t album ${suggested}/trip --as origin=auto --as name=Trip`);

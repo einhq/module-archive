@@ -24,16 +24,17 @@ type UsePeopleResult = {
 };
 
 /**
- * List person nodes under /people
+ * List person nodes under /people, read again whenever someone is named, merged, created or discarded
+ * from anywhere in the app, so a name box never offers a person who is gone or misses one who is new.
  */
 export function usePeople(rootPath: string = PEOPLE_ROOT, enabled = true): UsePeopleResult {
   const [people, setPeople] = useState<PersonEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
 
-  const fetchPeople = useCallback(async () => {
+  const fetchPeople = useCallback(async (quiet = false) => {
     try {
-      setLoading(true);
+      if (!quiet) setLoading(true);
       setError(null);
 
       const children = await execCommand<NodeChildEntry[]>(`ls -l ${shq(rootPath)}`);
@@ -59,6 +60,8 @@ export function usePeople(rootPath: string = PEOPLE_ROOT, enabled = true): UsePe
     }
   }, [rootPath]);
 
+  useEffect(() => enabled ? onOutsideEdit(() => void fetchPeople(true)) : undefined, [enabled, fetchPeople]);
+
   useEffect(() => {
     if (!enabled) {
       setLoading(false);
@@ -67,7 +70,7 @@ export function usePeople(rootPath: string = PEOPLE_ROOT, enabled = true): UsePe
     fetchPeople();
   }, [enabled, fetchPeople]);
 
-  return { people, loading, error, refetch: fetchPeople };
+  return { people, loading, error, refetch: useCallback(() => fetchPeople(), [fetchPeople]) };
 }
 
 type UsePersonResult = {

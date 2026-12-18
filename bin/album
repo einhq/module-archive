@@ -2,8 +2,9 @@
 import { basename, dirname, join, resolve } from '@std/path';
 import type { CmdReturn, Command, Node, NodeChildEntry } from '@ein/client';
 import {
-  applySharePreference,
+  applyAccessPreference,
   collectUnknownFlags,
+  matchLinkAccess,
   NodeAccessDeniedError,
   NodeNotFoundError,
   parseArgs,
@@ -129,29 +130,29 @@ const albumSetSeries = async (cmd: Command, path: string, key: SeriesKey, value:
   return 0;
 };
 
-/** What `--share` takes: as the owner's new albums are (`default`), theirs alone, shared, or everyone's. */
-const SHARES = ['default', 'private', 'shared', 'everyone'] as const;
+/** What `--access` takes: as the owner's new albums are (`default`), theirs alone, shared, or everyone's. */
+const ACCESS_CHOICES = ['default', 'private', 'shared', 'everyone'] as const;
 
 /**
  * Make an album at `path` titled `name` (its slug by default), owned and shared as the creator's
- * new albums are, or as `share` asks. The configured owner and group may be ones the creator could
+ * new albums are, or as `access` asks. The configured owner and group may be ones the creator could
  * not give it themselves; the server applies them. A private album keeps its creator as owner.
  */
-const createAlbum = async (cmd: Command, path: string, name: string | undefined, share: string | undefined, description?: string): Promise<void> => {
-  if (share !== undefined && !(SHARES as readonly string[]).includes(share)) throw new Error(`--share is one of ${SHARES.join(', ')}`);
+const createAlbum = async (cmd: Command, path: string, name: string | undefined, access: string | undefined, description?: string): Promise<void> => {
+  if (access !== undefined && !(ACCESS_CHOICES as readonly string[]).includes(access)) throw new Error(`--access is one of ${ACCESS_CHOICES.join(', ')}`);
   // `name` always gets written, defaulting to the slug. The importer and the occasion builder
   // both set one, so this was the only way to end up with a nameless album — and search orders
   // albums by name, which silently drops any row that has none.
   const attrs: Record<string, unknown> = { name: name || basename(path) };
   if (description) attrs.description = description;
 
-  // Ownership comes from the system default, narrowed or widened by `share`, or by this person's
+  // Ownership comes from the system default, narrowed or widened by `access`, or by this person's
   // own preference. Through the settings files rather than cmd.env: the Web UI holds one
   // long-lived shell, so a preference changed in this session would otherwise not apply until the
   // page was reloaded.
   const ownership = await resolveDefaultOwnership(cmd, cmd.access);
-  const preference = share === undefined || share === 'default' ? (await readSettings(cmd, cmd.access)).CFG_USER_DEFAULT_SHARE : share;
-  const mode = applySharePreference(ownership.mode, preference);
+  const preference = access === undefined || access === 'default' ? (await readSettings(cmd, cmd.access)).CFG_USER_DEFAULT_ACCESS : access;
+  const mode = applyAccessPreference(ownership.mode, preference);
 
   await cmd.sys.vfs.create(cmd.access, NODE_TYPE_ALBUM, dirname(path), basename(path), {
     props: { gid: cmd.access.gid, mode },
@@ -159,12 +160,12 @@ const createAlbum = async (cmd: Command, path: string, name: string | undefined,
   });
   // A private album stays its creator's, as created: the default owner would take it from them.
   if (preference === 'private') return;
-  const result = await cmd.execute(`share-set ${shq(path)} --default-owner --no-recursive${preference === 'everyone' ? ' -m g:users:rx' : ''}`);
+  const result = await cmd.execute(`access-set ${shq(path)} --default-owner --no-recursive${preference === 'everyone' ? ' -m g:users:rx' : ''}`);
   if (result.code !== 0) throw new Error(result.stderr.trim() || 'failed to apply the default owner');
 };
 
 const albumCreate = async (cmd: Command, path: string, flags: Record<string, unknown>): Promise<number> => {
-  await createAlbum(cmd, path, flags.name as string | undefined, flags.share as string | undefined, flags.description as string | undefined);
+  await createAlbum(cmd, path, flags.name as string | undefined, flags.access as string | undefined, flags.description as string | undefined);
   if (flags.cover) await setCover(cmd, path, resolve(cmd.cwd, flags.cover as string));
   await cmd.writeLn(`Created album ${path}`);
   return 0;
@@ -489,8 +490,8 @@ const albumSet = async (cmd: Command, path: string, key: string, value: string):
  * `files/`). A file is linked there, except a staged one going to an album outside staging, which
  * is filed there and shared as the album is (`fileStagedMany`, all of them in one go, journaled so
  * `staging undo` puts them back). A file the album already holds or links is left alone. With
- * `create`, an album that is not there is made first (`createAlbum`, titled `name`, shared as
- * `share` asks). The span is refreshed at once, since a member arriving in `files/` raises no
+ * `create`, an album that is not there is made first (`createAlbum`, titled `name`, with the
+ * access `access` asks for). The span is refreshed at once, since a member arriving in `files/` raises no
  * membership fact of its own.
  */
 const albumAdd = async (cmd: Command, path: string, files: string[], flags: Record<string, unknown>): Promise<number> => {
@@ -502,8 +503,8 @@ const albumAdd = async (cmd: Command, path: string, files: string[], flags: Reco
   for (const target of targets) await cmd.sys.vfs.get(cmd.access, target);
 
   const created = Boolean(flags.create) && !(await cmd.sys.vfs.exists(cmd.access, path));
-  if (!flags.create && (flags.name !== undefined || flags.share !== undefined)) throw new Error('--name and --share are for --create');
-  if (created) await createAlbum(cmd, path, flags.name as string | undefined, flags.share as string | undefined);
+  if (!flags.create && (flags.name !== undefined || flags.access !== undefined)) throw new Error('--name and --access are for --create');
+  if (created) await createAlbum(cmd, path, flags.name as string | undefined, flags.access as string | undefined);
 
   const { album, containerPath } = await albumMembers(cmd, path);
   const entries = await cmd.sys.vfs.children(cmd.access, containerPath);
@@ -529,6 +530,8 @@ const albumAdd = async (cmd: Command, path: string, files: string[], flags: Reco
     });
     result.added.push({ path: target, link: join(containerPath, name) });
   }
+  // A member link to private media is listed and counted only for whoever may read it.
+  await matchLinkAccess(cmd.sys.vfs, result.added.map((added) => added.path));
   // The staged ones in one go, each under a name free beside the links just made.
   if (staged.length > 0) {
     const title = typeof album.attrs.name === 'string' && album.attrs.name ? album.attrs.name : basename(path);
@@ -595,8 +598,8 @@ const albumMove = async (cmd: Command, path: string, files: string[], flags: Rec
   if (staged) throw new Error(`${staged} is staged: put it in the album with album add`);
 
   const created = Boolean(flags.create) && !(await vfs.exists(cmd.access, path));
-  if (!flags.create && (flags.name !== undefined || flags.share !== undefined)) throw new Error('--name and --share are for --create');
-  if (created) await createAlbum(cmd, path, flags.name as string | undefined, flags.share as string | undefined);
+  if (!flags.create && (flags.name !== undefined || flags.access !== undefined)) throw new Error('--name and --access are for --create');
+  if (created) await createAlbum(cmd, path, flags.name as string | undefined, flags.access as string | undefined);
 
   const { containerPath } = await albumMembers(cmd, path);
   const entries = await vfs.children(cmd.access, containerPath);
@@ -692,7 +695,7 @@ const albumMove = async (cmd: Command, path: string, files: string[], flags: Rec
 const album = async (cmd: Command): CmdReturn => {
   const unknown: string[] = [];
   const flags = parseArgs(cmd.args, {
-    string: ['name', 'description', 'cover', 'limit', 'cursor', 'share'],
+    string: ['name', 'description', 'cover', 'limit', 'cursor', 'access'],
     boolean: ['create'],
     unknown: collectUnknownFlags(unknown),
   });
@@ -750,7 +753,11 @@ album.spec = {
   ],
   flags: [
     { name: 'name', type: 'string' as const, description: 'create, add or move --create: the album display name (defaults to the slug)' },
-    { name: 'share', type: 'string' as const, description: `create, add or move --create: who sees it (${SHARES.join(', ')}; default: as your new albums are)` },
+    {
+      name: 'access',
+      type: 'string' as const,
+      description: `create, add or move --create: who has access to it (${ACCESS_CHOICES.join(', ')}; default: as your new albums are)`,
+    },
     { name: 'create', type: 'bool' as const, description: 'add, move: make the album first when it is not there' },
     { name: 'description', type: 'string' as const, description: 'album description (create)' },
     { name: 'cover', type: 'string' as const, description: 'cover media path (create)' },
@@ -763,7 +770,7 @@ album.spec = {
     "album create /archive/albums/Nytt_Exempelalbum --name 'Nytt exempelalbum'",
     'album set /archive/albums/Exempelalbum_2019 spanStart 2019-05-30',
     'album set /archive/albums/Exempelalbum_2019 next /archive/albums/Exempelalbum_2020',
-    "album create /archive/albums/Stugan --name 'Stugan' --share private",
+    "album create /archive/albums/Stugan --name 'Stugan' --access private",
     "album add /archive/albums/Sommar_2020 /home/anna/staging/files/inbox/upload-2026-10-01/IMG_0001.jpg --create --name 'Sommar 2020'",
     'album move /archive/albums/Sommar_2020 /archive/albums/Exempelalbum_2019/IMG_0412.jpg /archive/albums/Exempelalbum_2019/IMG_0413.jpg',
   ],

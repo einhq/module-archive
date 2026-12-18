@@ -18,7 +18,7 @@ import { useUnknownPeople } from '../hooks/useUnknownPeople.ts';
 import { useCommand, usePersistedState, useUrlParam } from '@ein/ui/hooks';
 import { useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { isAuthenticated, openDialog } from '@ein/ui/signals';
+import { mayWrite, openDialog } from '@ein/ui/signals';
 
 /** "39K" rather than "38982": the badge sits on a 44px icon button. */
 const COMPACT_COUNT = new Intl.NumberFormat(undefined, { notation: 'compact' });
@@ -106,7 +106,7 @@ export default function PeoplePage() {
               {people.length === 0 && (
                 <EmptyState
                   title='No people yet'
-                  actions={isAuthenticated.value && (
+                  actions={mayWrite.value && (
                     <Button
                       variant='light'
                       onClick={() => openDialog('/people/new')}
