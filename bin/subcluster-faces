@@ -81,6 +81,13 @@ const subclusterFaces = async (cmd: Command): CmdReturn => {
       usable.push({ view: faceView(row, true), vector: normalize(JSON.parse(new TextDecoder().decode(raw)) as number[]) });
     }
 
+    // The capture time each crop is marked with, from the source photos in one batched read.
+    const files = await vfs.getNodesByIds(access, [...new Set(usable.map((f) => f.view.fileId).filter((id): id is string => !!id))]);
+    for (const { view } of usable) {
+      const takenAt = view.fileId ? files.get(view.fileId)?.attrs?.takenAt : undefined;
+      if (typeof takenAt === 'string') view.takenAt = takenAt;
+    }
+
     // Stable order so a re-run of the same person gives the same indices.
     usable.sort((a, b) => b.view.confidence - a.view.confidence || a.view.facePath.localeCompare(b.view.facePath));
 

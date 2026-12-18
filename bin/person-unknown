@@ -13,6 +13,10 @@
  *
  * A face or recording on a file in a trash is not counted or shown, as the person's own face list
  * (`person-faces`) does not show it; it counts again once the file is restored.
+ *
+ * A person is listed only with at least one face or recording the reader sees. Recognition runs
+ * for everyone and makes people from private media too, whose faces only the private group's
+ * members see while it is on; to anyone else such a person is not there.
  */
 import type { Access, AttrCondition, CmdReturn, Command, NodeAggregateQuery, NodeVFS } from '@ein/client';
 import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
@@ -175,7 +179,7 @@ const personUnknown = async (cmd: Command): CmdReturn => {
             createdAt: node.attrs.createdAt,
             faces: faces.get(node.id) ?? [],
           };
-          people = [person];
+          if (person.faceCount + person.voiceCount > 0) people = [person];
         }
       } catch {
         // A stale or inaccessible deep link behaves like an empty result.
@@ -200,20 +204,19 @@ const personUnknown = async (cmd: Command): CmdReturn => {
   // 1. The unnamed people as (id, createdAt) buckets, which is all the ranking reads. Queried
   //    by attr rather than by listing /archive/people/unknown, so one that ended up elsewhere is still
   //    found; every unnamed person is created with a createdAt.
-  // 2. Region and recording counts, one aggregate each: for every person when the order or the
-  //    filter needs them, otherwise for the page's people once the page is known. A region or
-  //    recording with no personId drops out of the aggregate on its own.
-  const countAll = minFaces > 0 || (sort === 'faces' && limit > 0);
+  // 2. Region and recording counts for every person, one aggregate each, as the reader sees them:
+  //    the order and the filter need them, and a person with none the reader sees is left out. A
+  //    region or recording with no personId drops out of the aggregate on its own.
   const [unnamed, allFaces, allVoices] = await Promise.all([
     vfs.aggregate(access, { types: ['person'], where: [{ ref: 'unnamed', op: 'exists' }], group: [{ column: 'id' }, { ref: 'createdAt' }] }),
-    countAll ? countsByPerson(vfs, access, scope, FACES) : undefined,
-    countAll ? countsByPerson(vfs, access, scope, VOICES) : undefined,
+    countsByPerson(vfs, access, scope, FACES),
+    countsByPerson(vfs, access, scope, VOICES),
   ]);
 
   // Evidence first: a face and a recording each count as one sighting.
-  const sightings = (id: string) => (allFaces?.get(id) ?? 0) + (allVoices?.get(id) ?? 0);
+  const sightings = (id: string) => (allFaces.get(id) ?? 0) + (allVoices.get(id) ?? 0);
   const ranked = unnamed.map(({ key: [id, createdAt] }) => ({ id, createdAt, sightings: sightings(id) }))
-    .filter((p) => p.sightings >= minFaces);
+    .filter((p) => p.sightings >= Math.max(minFaces, 1));
 
   // The id breaks every tie, so the order is total and consecutive pages neither repeat nor
   // skip a person.
@@ -226,11 +229,9 @@ const personUnknown = async (cmd: Command): CmdReturn => {
   // The page's people, read and resolved in one batch each. The aggregates count in the store,
   // so one the caller cannot read or reach still takes its place in the order and the total,
   // and is left off the page here.
-  const [nodes, paths, faceCounts, voiceCounts] = await Promise.all([
+  const [nodes, paths] = await Promise.all([
     vfs.getNodesByIds<PersonNodeAttrs>(access, pageIds),
     vfs.resolveIdPaths(access, pageIds),
-    allFaces ?? countsByPerson(vfs, access, scope, FACES, pageIds),
-    allVoices ?? countsByPerson(vfs, access, scope, VOICES, pageIds),
   ]);
   const page: UnknownPerson[] = pageIds.flatMap((id) => {
     const node = nodes.get(id);
@@ -240,8 +241,8 @@ const personUnknown = async (cmd: Command): CmdReturn => {
       id,
       path,
       name: node.attrs.name ?? path.split('/').pop() ?? '',
-      faceCount: faceCounts.get(id) ?? 0,
-      voiceCount: voiceCounts.get(id) ?? 0,
+      faceCount: allFaces.get(id) ?? 0,
+      voiceCount: allVoices.get(id) ?? 0,
       createdAt: node.attrs.createdAt,
       faces: [],
       voices: [],
@@ -287,7 +288,11 @@ personUnknown.spec = {
     { name: 'offset', type: 'string' as const, description: 'skip this many (default 0)' },
     { name: 'faces', type: 'string' as const, description: 'crops per person (default 4)' },
     { name: 'sort', type: 'string' as const, description: "'faces' (default) or 'created'" },
-    { name: 'min-faces', type: 'string' as const, description: 'only people with at least this many faces and recordings together' },
+    {
+      name: 'min-faces',
+      type: 'string' as const,
+      description: 'only people with at least this many faces and recordings together; one with none the reader sees is never listed',
+    },
     { name: 'person', type: 'string' as const, description: 'return one person by node id or path' },
   ],
   examples: [

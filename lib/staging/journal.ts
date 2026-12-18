@@ -258,8 +258,8 @@ export const liveEditEntries = async (vfs: Vfs, access: Access, user: string, ca
 
 /**
  * What `user` has decided and not undone, in files, per category — and under `''` over every
- * category — from one aggregate. Not access-filtered, as no aggregate is: callers ask only for a
- * user they may act as.
+ * category — from one aggregate, which counts the journal entries `access` may read: callers ask
+ * only for a user they may act as.
  */
 export const journalTotals = async (vfs: Vfs, access: Access, user: string): Promise<Map<string, StagingDecidedTotals>> => {
   const buckets = await vfs.aggregate(access, {

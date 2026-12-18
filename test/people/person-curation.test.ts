@@ -190,11 +190,12 @@ Deno.test({
           client.execJson<UnknownList>(`person-unknown --person ${big.id}`),
           client.execJson<FaceList>(`person-faces ${big.path}`),
         ]);
-        const card = (id: string) => page.people.find((p) => p.id === id)!;
-        return { card: card(big.id).faceCount, crops: card(big.id).faces.length, one: one.people[0].faceCount, list: list.total, small: card(small.id).faceCount };
+        const card = (id: string) => page.people.find((p) => p.id === id);
+        return { card: card(big.id)?.faceCount, crops: card(big.id)?.faces.length, one: one.people[0].faceCount, list: list.total, small: card(small.id)?.faceCount };
       };
       try {
-        assertEquals(await counts(), { card: 2, crops: 2, one: 2, list: 2, small: 0 });
+        // A person with no face left to see is no card at all.
+        assertEquals(await counts(), { card: 2, crops: 2, one: 2, list: 2, small: undefined });
         // A person whose every face is in the trash still holds them, so tidying up keeps them.
         assertEquals(await client.execJson<{ kind: string; person: string }[]>('person-check'), []);
       } finally {

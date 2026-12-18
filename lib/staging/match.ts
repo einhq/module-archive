@@ -25,7 +25,7 @@
  * place and people alone, and keeps the days likely to belong in an album (`days`).
  */
 import type { Command, Node } from '@ein/client';
-import { accessOfUser, verifyAccess } from '@ein/client';
+import { accessOfUser, isAdmin, verifyAccess } from '@ein/client';
 import { dirname } from '@std/path';
 import type { AlbumProfile } from '@archive/media/api';
 import { albumsHolding } from '@archive/media/album-members';
@@ -148,7 +148,15 @@ type ProfileIndex = {
 };
 
 type Cached = { index: ProfileIndex; loadedAt: number; seenUpTo: string };
-const caches = new WeakMap<object, Map<number, Cached>>();
+/** Each VFS's profile indexes, one per reader (`readerKey`). */
+const caches = new WeakMap<object, Map<string, Cached>>();
+
+/**
+ * What a reader's profile index depends on: who it is, its groups, whether it is an administrator
+ * and the group it shows things as. The same account with a private group on and with it off reads
+ * different albums.
+ */
+const readerKey = (access: Access): string => `${access.uid}|${[...new Set(access.gids)].sort((a, b) => a - b).join(',')}|${isAdmin(access) ? 1 : 0}|${access.showAs ?? ''}`;
 
 const push = <K, V>(map: Map<K, V[]>, key: K, value: V): void => {
   const list = map.get(key);
@@ -226,7 +234,8 @@ const readProfiles = async (vfs: Vfs, access: Access, since?: string): Promise<I
 export const profileIndex = async (vfs: Vfs, access: Access): Promise<ProfileIndex> => {
   let byReader = caches.get(vfs);
   if (!byReader) caches.set(vfs, byReader = new Map());
-  const cached = byReader.get(access.uid);
+  const key = readerKey(access);
+  const cached = byReader.get(key);
   const now = Date.now();
   if (!cached || now - cached.loadedAt > FULL_RELOAD_MS) {
     const albums = await readProfiles(vfs, access);
@@ -235,7 +244,7 @@ export const profileIndex = async (vfs: Vfs, access: Access): Promise<ProfileInd
       loadedAt: now,
       seenUpTo: albums.reduce((latest, album) => album.profile.computedAt > latest ? album.profile.computedAt : latest, ''),
     };
-    byReader.set(access.uid, fresh);
+    byReader.set(key, fresh);
     return fresh.index;
   }
   const changed = cached.seenUpTo ? await readProfiles(vfs, access, cached.seenUpTo) : await readProfiles(vfs, access);

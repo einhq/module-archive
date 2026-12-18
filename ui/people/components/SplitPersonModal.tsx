@@ -1,4 +1,4 @@
-import { Alert, Badge, Button, Group, Paper, SegmentedControl, Slider, Stack, Text } from '@mantine/core';
+import { Alert, Badge, Box, Button, Group, Paper, SegmentedControl, Slider, Stack, Text } from '@mantine/core';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PersonEntry } from '../hooks/usePeople.ts';
 import { useSubclusters } from '../hooks/useSubclusters.ts';
@@ -8,10 +8,11 @@ import { type DetachDestination, detachFromPerson } from '../lib/person-detach.t
 import type { AppliedFaceChange } from '../lib/face-change.ts';
 import { Dialog, DialogActions, PageLoader, TablerIcon } from '@ein/ui/components';
 import { EntityPicker, personOptions } from '../../components/EntityPicker.tsx';
+import { YearMark } from './EvidencePeek.tsx';
 import { FaceCrop } from './FaceCrop.tsx';
 import { FacePhotoDialog, type PhotoView, photoViewOf } from './FacePhotoDialog.tsx';
 
-const CROP_SIZE = 56;
+const CROP_SIZE = 72;
 
 /** Crops shown per group before it collapses behind a count. */
 const PREVIEW_CROPS = 24;
@@ -98,7 +99,7 @@ export function SplitPersonModal({ personPath, personName, named, onClose, onApp
    * Open the photo a crop was cut from, with the arrows walking that *group*
    * rather than the whole person.
    *
-   * A crop is 56 pixels of a face and the question here is whether a group is
+   * A crop is only a face and the question here is whether a group is
    * somebody else — which is often only answerable from the photo. Scoping the
    * walk to the group is what makes it a way to check the group: flick through
    * and see whether the same person keeps turning up.
@@ -326,19 +327,21 @@ export function SplitPersonModal({ personPath, personName, named, onClose, onApp
                         />
                       )}
 
-                      <Group gap={4}>
+                      <Group gap='xs'>
                         {shown.map((face) => (
-                          <FaceCrop
-                            key={faces[face].facePath}
-                            facePath={faces[face].facePath}
-                            size={CROP_SIZE}
-                            alt=''
-                            title={faces[face].filePath}
-                            onClick={faces[face].filePath ? () => openPhoto(group, face) : undefined}
-                            // Thirty groups of crops is hundreds of requests
-                            // for rows nobody has scrolled to.
-                            lazy
-                          />
+                          <Box key={faces[face].facePath} style={{ position: 'relative' }}>
+                            <FaceCrop
+                              facePath={faces[face].facePath}
+                              size={CROP_SIZE}
+                              alt=''
+                              title={faces[face].filePath}
+                              onClick={faces[face].filePath ? () => openPhoto(group, face) : undefined}
+                              // Thirty groups of crops is hundreds of requests
+                              // for rows nobody has scrolled to.
+                              lazy
+                            />
+                            <YearMark takenAt={faces[face].takenAt} />
+                          </Box>
                         ))}
                         {group.length > PREVIEW_CROPS && (
                           <Button

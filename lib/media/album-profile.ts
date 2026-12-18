@@ -3,8 +3,9 @@
  * beside it as its `.profile` child (an `album-profile` node holding `attrs.albumProfile`).
  *
  * A profile summarises the album's members (`albumMembers`' rules: the album's own media, or its
- * `files/` directory's, and the files it links): their capture instants and days, where they were
- * taken (0.01° cells and linked locations), who is in them, and up to four member picture vectors
+ * `files/` directory's, and the files it links) but private media (`isPrivateMediaMode`), as it is
+ * there for everyone who reads the album: their capture instants and days, where they were taken
+ * (0.01° cells and linked locations), who is in them, and up to four member picture vectors
  * that stand for how the album looks — the members nearest the centres of a short k-means over at
  * most 200 of their vectors, kept by embedding node id, never as copied vectors.
  *
@@ -16,7 +17,7 @@
  */
 import { resolve } from '@std/path';
 import type { Command, Node, NodeChildEntry } from '@ein/client';
-import { isOriginalMedia } from '@ein/client';
+import { isOriginalMedia, isPrivateMediaMode } from '@ein/client';
 import type { AlbumProfile } from '@archive/media/api';
 import { PICTURE_DIR } from '@media/pictures';
 import { NON_MEMBER_LINK_NAMES } from '@archive/media/types';
@@ -408,7 +409,7 @@ type Listed = { album: ProfiledAlbum; members: Node[]; previous?: { path: string
 const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
 /**
- * The members of each of `albums` by `albumMembers`' rules, and each one's stored profile: their
+ * The members of each of `albums` by `albumMembers`' rules but private media, and each one's stored profile: their
  * listings in one read, the `files/` directories of those that keep their media there in a
  * second, and the files they link in one more (`nodesAt`). An album that cannot be listed is
  * answered with why.
@@ -446,12 +447,13 @@ const listAlbums = async (vfs: Vfs, access: Access, albums: ProfiledAlbum[]): Pr
   const linked = targets.length > 0 ? await nodesAt(vfs, access, [...new Set(targets)]) : new Map<string, Node>();
   for (const listing of listings) {
     const members = new Map<string, Node>();
+    const member = (node: Node | undefined): node is Node => node !== undefined && isOriginalMedia(node) && !isPrivateMediaMode(node.props.mode);
     for (const entry of listing.entries) {
       if (entry.node.props.softlink) {
         if (NON_MEMBER_LINK_NAMES.includes(entry.name)) continue;
         const node = linked.get(resolve(listing.container, entry.node.props.softlink));
-        if (node && isOriginalMedia(node)) members.set(node.id, node);
-      } else if (isOriginalMedia(entry.node)) members.set(entry.node.id, entry.node);
+        if (member(node)) members.set(node.id, node);
+      } else if (member(entry.node)) members.set(entry.node.id, entry.node);
     }
     out.push({ album: listing.album, members: [...members.values()], ...(listing.previous ? { previous: listing.previous } : {}) });
   }

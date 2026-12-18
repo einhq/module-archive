@@ -127,6 +127,24 @@ Deno.test({
       assertEquals(result.facesRemapped, 0);
       assertBox((await faceAttrs()).faceBox, before, 'unchanged');
     });
+
+    await t.step('a mirrored file turns the way that was asked', async () => {
+      // A clockwise quarter turn of what is on screen, in the display frame's fractions.
+      const clockwise = (b: Box): Box => ({ x: 1 - b.y - b.height, y: b.x, width: b.height, height: b.width });
+
+      await cmd.shouldSucceed(`file-set-orientation ${IMAGE} --angle 0 --no-mirror --no-regenerate`);
+      assertBox((await faceAttrs()).faceBox, START, 'upright');
+      await cmd.shouldSucceed(`file-set-orientation ${IMAGE} --rotate cw --no-regenerate`);
+      assertBox((await faceAttrs()).faceBox, clockwise(START), 'plain, turned clockwise');
+
+      await cmd.shouldSucceed(`file-set-orientation ${IMAGE} --angle 0 --mirror --no-regenerate`);
+      const mirrored = (await faceAttrs()).faceBox;
+      await cmd.shouldSucceed(`file-set-orientation ${IMAGE} --rotate cw --no-regenerate`);
+      assertBox((await faceAttrs()).faceBox, clockwise(mirrored), 'mirrored, turned clockwise');
+      await cmd.shouldSucceed(`file-set-orientation ${IMAGE} --rotate ccw --no-regenerate`);
+      assertEquals((await fileAttrs()).angle, 0);
+      assertBox((await faceAttrs()).faceBox, mirrored, 'mirrored, turned back');
+    });
   } finally {
     client.close();
     await testCtx.teardown();

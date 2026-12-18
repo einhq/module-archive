@@ -34,6 +34,17 @@ export const freeName = (name: string, taken: ReadonlySet<string>): string => {
   return free;
 };
 
+/**
+ * Every name taken in the directory at `dir`, those of what `access` may not see included — private
+ * media among them — so a name `freeName` picks out of them is free there; none when `dir` is not
+ * there.
+ */
+export const takenNames = async (vfs: Vfs, access: Access, dir: string): Promise<Set<string>> => {
+  const id = await vfs.get(access, dir).then((node) => node.id, () => undefined);
+  if (id === undefined) return new Set();
+  return new Set(((await vfs.getChildLinksByIds(access, [id])).get(id) ?? []).map((link) => link.name));
+};
+
 /** `path` and every directory above it that is missing. */
 export const ensureFolder = async (vfs: Vfs, access: Access, path: string): Promise<void> => {
   if (path === '/' || await vfs.exists(access, path)) return;
@@ -92,7 +103,7 @@ export async function fileSource(vfs: Vfs, access: Access, from: string, folder:
     return { path, reused: true };
   }
 
-  const name = freeName(opts.name ?? basename(from), new Set(held.map((entry) => entry.name)));
+  const name = freeName(opts.name ?? basename(from), await takenNames(vfs, access, folder));
   if (opts.copy) await copyBytes(vfs, access, from, folder, name);
   else await vfs.rename(access, dirname(from), basename(from), folder, name, { failIfExists: true });
   const path = `${folder}/${name}`;

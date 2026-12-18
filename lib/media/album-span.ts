@@ -10,18 +10,14 @@
  */
 
 import type { Command } from '@ein/client';
-import { albumMembers } from '@archive/media/album-members';
+import { albumMembers, withoutPrivateMedia } from '@archive/media/album-members';
 import type { AlbumSpanRow, AlbumTrip } from '@archive/media/api';
 
 /**
  * Earliest plausible capture date; the first surviving photograph is 1826, the
- * same floor `@archive/media/exif-date` applies to a parsed date.
- *
- * It earns its location on real data: `exif-extract` used to parse a dead camera
- * clock's `0000:00:00 00:00:00` into `0000-00-00T00:00:00`, and one such member
- * would otherwise date a 2015 album to the year zero. `@archive/media/exif-date` now
- * refuses those at the source, so this is defence rather than the fix — a span
- * is worth keeping honest against whatever a future importer promotes.
+ * same floor `@archive/media/exif-date` applies to a parsed date. A member dated
+ * before it, a dead camera clock's year zero say, would otherwise date the whole
+ * album there, whatever importer wrote it.
  */
 const MIN_CAPTURE_DATE = '1826';
 
@@ -36,10 +32,11 @@ type MediaSpan = { mediaStart?: string; mediaEnd?: string; mediaCount: number };
 
 /**
  * The span of an album's media, by listing it: every member, stacked photos included, since a
- * stack hides a photo from the grid but not from the album.
+ * stack hides a photo from the grid but not from the album. Private media is left out
+ * (`withoutPrivateMedia`): the span is written for everyone who reads the album.
  */
 export const mediaSpan = async (cmd: Command, path: string): Promise<MediaSpan> => {
-  const { members } = await albumMembers(cmd, path);
+  const members = withoutPrivateMedia((await albumMembers(cmd, path)).members);
   // Ordered and floored on the **instant** (`takenAtUtc`), reported as the **wall clock**
   // (`takenAt`). Which member is earliest is a question about when; what an album's span *says*
   // is a question about the calendar — and it has to be the second, because the global timeline

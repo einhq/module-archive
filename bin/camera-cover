@@ -8,12 +8,13 @@
  * images all lack a capture time gets one of them. A camera with no image at all — a camcorder —
  * gets its newest video that has thumbnails, whose poster frame the card draws; a video without
  * them yet would show as a broken picture. Recordings are passed over: a waveform stands for
- * nothing.
+ * nothing. So is private media (`isPrivateMediaMode`): the cover stands for the camera to everyone
+ * who reads it.
  *
  * A link this writes carries `autoCover: true`, and such a link is picked again on every run, so
  * the cover follows the newest picture as more are linked. A link without it — "Set as cover",
- * the importer — is a choice somebody made, and is never replaced while its target resolves.
- * A link to nothing is replaced either way.
+ * the importer — is a choice somebody made, and is never replaced while its target resolves and
+ * is not private media. A link to nothing is replaced either way.
  *
  * `--media` takes media files instead and covers the camera each one is linked to (`cameraPath`),
  * so a video's poster frame can be offered to its camera once it exists. A file linked to no
@@ -21,7 +22,7 @@
  */
 
 import { resolve } from '@std/path';
-import { type CmdReturn, type Command, COVER_LINK_NAME, parseArgs, setCover } from '@ein/client';
+import { type CmdReturn, type Command, COVER_LINK_NAME, isPrivateMediaMode, parseArgs, setCover } from '@ein/client';
 import { NODE_TYPE_CAMERA } from '@archive/camera/types';
 import type { CameraCoverResult, CameraCoverSweep } from '@archive/camera/api';
 
@@ -34,7 +35,7 @@ const THUMBNAILS_DIR = 'thumbnails';
 /** How many camera nodes one `--all` page pulls. */
 const SCAN_PAGE = 200;
 
-/** The current cover: where it points, whether that resolves to a file, and whether it was picked here. */
+/** The current cover: where it points, whether that resolves to a file that is not private media, and whether it was picked here. */
 const currentCover = async (cmd: Command, cameraPath: string): Promise<{ target?: string; usable: boolean; auto: boolean }> => {
   let target: string | undefined;
   let auto = false;
@@ -47,17 +48,18 @@ const currentCover = async (cmd: Command, cameraPath: string): Promise<{ target?
   }
   if (!target) return { usable: false, auto };
   try {
-    return { target, usable: (await cmd.sys.vfs.get(cmd.access, target)).type === 'file', auto };
+    const node = await cmd.sys.vfs.get(cmd.access, target);
+    return { target, usable: node.type === 'file' && !isPrivateMediaMode(node.props.mode), auto };
   } catch {
     return { target, usable: false, auto };
   }
 };
 
-/** How many videos one page of the thumbnail search pulls. */
-const VIDEO_PAGE = 20;
+/** How many media one page of a camera's search pulls. */
+const MEDIA_PAGE = 20;
 
-/** The camera's media of one kind: dated ones first, newest first, then undated ones. */
-async function* cameraMedia(cmd: Command, cameraPath: string, mimePrefix: string, limit: number): AsyncGenerator<string> {
+/** The camera's media of one kind but private media: dated ones first, newest first, then undated ones. */
+async function* cameraMedia(cmd: Command, cameraPath: string, mimePrefix: string): AsyncGenerator<string> {
   const where = [
     { ref: 'cameraPath', op: 'eq' as const, value: cameraPath },
     { ref: 'mimetype', op: 'prefix' as const, value: mimePrefix },
@@ -69,9 +71,9 @@ async function* cameraMedia(cmd: Command, cameraPath: string, mimePrefix: string
   for (const pass of passes) {
     let after: { value: string | null; id: string } | undefined;
     while (true) {
-      const rows = await cmd.sys.vfs.query(cmd.access, { types: ['file'], ...pass, after, limit });
-      for (const row of rows) yield row.absPath;
-      if (rows.length < limit) break;
+      const rows = await cmd.sys.vfs.query(cmd.access, { types: ['file'], ...pass, after, limit: MEDIA_PAGE });
+      for (const row of rows) if (!isPrivateMediaMode(row.node.props.mode)) yield row.absPath;
+      if (rows.length < MEDIA_PAGE) break;
       const last = rows[rows.length - 1];
       after = { value: last.sortValue, id: last.id };
     }
@@ -89,8 +91,8 @@ const hasThumbnails = async (cmd: Command, path: string): Promise<boolean> => {
 
 /** The camera's newest image, or else its newest video that has thumbnails. */
 const newestPicture = async (cmd: Command, cameraPath: string): Promise<string | undefined> => {
-  for await (const image of cameraMedia(cmd, cameraPath, 'image/', 1)) return image;
-  for await (const video of cameraMedia(cmd, cameraPath, 'video/', VIDEO_PAGE)) {
+  for await (const image of cameraMedia(cmd, cameraPath, 'image/')) return image;
+  for await (const video of cameraMedia(cmd, cameraPath, 'video/')) {
     if (await hasThumbnails(cmd, video)) return video;
   }
   return undefined;

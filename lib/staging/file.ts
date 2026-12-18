@@ -20,6 +20,7 @@ import { leaveSuggestedAlbums, snapshotGroups, suggestionsOf } from '@archive/st
 import { createJournalEntry, finishJournalEntry, type JournalDraft, type JournalEntry } from '@archive/staging/journal';
 import { forgetStaged, markTrashed, refreshReferences } from '@archive/staging/duplicates';
 import { idsAt, nodesAt } from '@archive/staging/nodes-at';
+import { takenNames } from '@archive/sources';
 
 const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
@@ -61,7 +62,7 @@ type FilingPlan = {
 
 /**
  * Plan filing staged `files` into `albumDir`, a directory of a library album outside staging,
- * reading only: each file under its own name or the first free one there (`freeName`), with its
+ * reading only: each file under its own name or the first free one there (`freeName`, `takenNames`), with its
  * id and its sharing now, and the groups it will leave. An `albumDir` that is not there yet, one a
  * promote is about to move there, has the names of `movingIn` taken, the directory that will be it;
  * one that will be made is taken as empty. The caller checks it may make either.
@@ -83,7 +84,7 @@ export const planFiling = async (cmd: Command, files: string[], albumDir: string
   const dir = await vfs.get(cmd.access, albumDir).catch(() => undefined);
   if (dir && (!verifyAccess(cmd.access, dir.props, 'w') || !verifyAccess(cmd.access, dir.props, 'x'))) throw new Error(`cannot write into ${albumDir}`);
   const named = dir ? albumDir : movingIn !== undefined && await vfs.exists(cmd.access, movingIn) ? movingIn : undefined;
-  const used = new Set(named ? (await vfs.children(cmd.access, named)).map((entry) => entry.name) : []);
+  const used = named ? await takenNames(vfs, cmd.access, named) : new Set<string>();
 
   const ids = await idsAt(vfs, cmd.access, unique);
   const missing = unique.find((file) => !ids.has(file));

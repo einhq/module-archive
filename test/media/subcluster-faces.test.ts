@@ -16,7 +16,7 @@ type SubclusterResult = {
   withoutVector: number;
   threshold: number | null;
   k: number | null;
-  faces: { facePath: string; filePath?: string; confidence: number }[];
+  faces: { facePath: string; filePath?: string; takenAt?: string; confidence: number }[];
   merges: [number, number, number, number][];
   groups: number[][];
   suggested: { threshold: number; groups: number };
@@ -52,7 +52,7 @@ Deno.test({
     const write = async (values: number[] | null) => {
       const image = `/img/${tag}-${index}.jpg`;
       await client.exec(`echo x > ${image}`);
-      await vfs.update(ADMIN_ACCESS, image, { attrs: { mimetype: 'image/jpeg' } });
+      await vfs.update(ADMIN_ACCESS, image, { attrs: { mimetype: 'image/jpeg', takenAt: '2019-06-01T12:00:00' } });
       await client.exec(`mkdir -p ${image}/regions`);
       const fileId = (await vfs.get(ADMIN_ACCESS, image)).id;
       const facePath = `${image}/regions/face-0`;
@@ -115,6 +115,7 @@ Deno.test({
       assertEquals(res.groups.flat().sort((a, b) => a - b), [0, 1, 2, 3, 4, 5, 6]);
       assertEquals(res.faces.length, 7);
       assertEquals(res.faces[0].filePath, res.faces[0].facePath.replace(/\/regions\/[^/]+$/, ''));
+      assertEquals(res.faces[0].takenAt, '2019-06-01T12:00:00');
     });
 
     await t.step('--k cuts into exactly that many groups', async () => {

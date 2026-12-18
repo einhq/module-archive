@@ -1,6 +1,8 @@
 /**
  * Album command tests: create, info (of one album and of several), list (its paging, and what it
  * says of a suggested album), set (its series links too), add and move, and the layout of a suggested album's members.
+ * For a reader who may not see private media an album holds: the count and the cover leave it
+ * out, and add and move name what they make around it.
  */
 
 import { ALBUMS_ROOT, LOCATIONS_ROOT } from '@archive/paths';
@@ -360,6 +362,47 @@ Deno.test({
       assertEquals(result.moved, [{ path: '/picks/g.txt', to: `${ALBUMS_ROOT}/fresh/g.txt` }]);
       await cmd.shouldFail(`album move ${ALBUMS_ROOT}/fresh ${ALBUMS_ROOT}/fresh/g.txt /picks/nope.txt`);
       await cmd.shouldFailWith(`album move ${ALBUMS_ROOT}/nowhere /picks/one.txt`, 'album');
+    });
+
+    await t.step('add and move pick a name free of private media the caller does not see', async () => {
+      await cmd.shouldSucceed('group-create family && group-create hidden --private');
+      await cmd.shouldSucceed('user-create anna && user-passwd anna --new-password hunter2');
+      await cmd.shouldSucceed('group-add-member family anna && group-add-member hidden anna');
+      await cmd.shouldSucceed('mkdir -p /veiled/picks /veiled/mine && chmod 0755 /veiled /veiled/picks');
+      await cmd.shouldSucceed('chown anna:family /veiled/mine && chmod 0770 /veiled/mine');
+      await cmd.shouldSucceed('album create /veiled/trip --name "Trip" && chown anna:family /veiled/trip && chmod 0775 /veiled/trip');
+      await cmd.shouldSucceed('echo private > /veiled/trip/IMG.jpg && chown anna:family /veiled/trip/IMG.jpg');
+      await cmd.shouldSucceed('share-set /veiled/trip/IMG.jpg --group hidden --mode 0070 -b --drop-links --pin');
+      await cmd.shouldSucceed('echo picked > /veiled/picks/IMG.jpg && chmod 0644 /veiled/picks/IMG.jpg');
+      await cmd.shouldSucceed('echo mine > /veiled/mine/IMG.jpg && chown anna:family /veiled/mine/IMG.jpg');
+
+      const anna = await testCtx.server.createShellClient({ username: 'anna', password: 'hunter2' });
+      try {
+        const added = await anna.execJson<AlbumAddResult>('album add /veiled/trip /veiled/picks/IMG.jpg');
+        assertEquals(added.added.map((entry) => entry.link), ['/veiled/trip/IMG (2).jpg']);
+        const moved = await anna.execJson<AlbumMoveResult>('album move /veiled/trip /veiled/mine/IMG.jpg');
+        assertEquals(moved.moved, [{ path: '/veiled/mine/IMG.jpg', to: '/veiled/trip/IMG (3).jpg' }]);
+      } finally {
+        anna.close();
+      }
+    });
+
+    await t.step('list and info count only what the reader may read, a link only when it may read the target, and hide a cover it may not', async () => {
+      // A link to the private picture, and the cover set on it, both made after it was made private.
+      await cmd.shouldSucceed('ln -s /veiled/trip/IMG.jpg /veiled/trip/again && album set /veiled/trip cover /veiled/trip/IMG.jpg');
+      const counted = async (shell: typeof client) => {
+        const page = await shell.execJson<AlbumListResult>('album list /veiled');
+        const { albums: [info] } = await shell.execJson<AlbumInfoAnswer>('album info /veiled/trip');
+        return { list: page.items.find((item) => item.name === 'trip')?.itemCount, info: info.itemCount, cover: info.coverPhoto };
+      };
+      assertEquals(await counted(client), { list: 4, info: 4, cover: '/veiled/trip/IMG.jpg' });
+
+      const anna = await testCtx.server.createShellClient({ username: 'anna', password: 'hunter2' });
+      try {
+        assertEquals(await counted(anna), { list: 2, info: 2, cover: null });
+      } finally {
+        anna.close();
+      }
     });
 
     await t.step("a suggested album's layout says which of the files it links have renditions", async () => {

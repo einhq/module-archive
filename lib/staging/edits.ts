@@ -426,7 +426,7 @@ export const deleteGroup = async (cmd: Command, path: string, options: { expect?
       const nodes = await vfs.getNodesByIds(cmd.access, group.links.map((link) => link.id));
       const rows: FileRow[] = group.links.flatMap((link) => {
         const node = nodes.get(link.id);
-        return node ? [{ id: link.id, path: link.target, attrs: node.attrs as FileRow['attrs'] }] : [];
+        return node ? [{ id: link.id, path: link.target, mode: node.props.mode, attrs: node.attrs as FileRow['attrs'] }] : [];
       });
       const edits = [...await liveEdits(vfs, cmd.access, place.user, place.category.name), edit];
       const lanes = await fileIntoLanes(cmd, place.user, place.category, place.owner, rows, edits);

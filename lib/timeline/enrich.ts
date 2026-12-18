@@ -61,6 +61,8 @@ export const nameOf = (cmd: Command, cache: Cache, path: string) =>
 /**
  * The `coverPhoto` softlink of an album or a person, and whether it has
  * derivatives — so the UI can ask for a thumbnail rather than the original.
+ * None when the reader may not read where it points: the link is open to
+ * everyone, its target (private media, say) need not be.
  */
 const coverOf = async (cmd: Command, cache: Cache, path: string): Promise<TimelineCover | undefined> => {
   const children = await childrenOf(cmd, cache, path);
@@ -68,14 +70,18 @@ const coverOf = async (cmd: Command, cache: Cache, path: string): Promise<Timeli
   const target = link?.node.props.softlink;
   if (!target) return undefined;
 
-  const thumb = await once(cache, `thumb:${target}`, async () => {
+  return await once(cache, `cover:${target}`, async () => {
     try {
-      return await cmd.sys.vfs.exists(cmd.access, `${target}/${THUMBNAILS_DIR}`);
+      await cmd.sys.vfs.get(cmd.access, target);
     } catch {
-      return false;
+      return undefined;
+    }
+    try {
+      return { path: target, thumb: await cmd.sys.vfs.exists(cmd.access, `${target}/${THUMBNAILS_DIR}`) };
+    } catch {
+      return { path: target, thumb: false };
     }
   });
-  return { path: target, thumb };
 };
 
 const readBody = async (cmd: Command, path: string): Promise<string | undefined> => {

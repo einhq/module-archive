@@ -5,10 +5,9 @@
  * draw itself. Paging the feed to find out would defeat the point, so this
  * answers them in a handful of aggregates.
  *
- * Counts are **not** access-filtered (see NodeVFS.aggregate). They size a
- * control; they are not a listing, and nothing is revealed but a magnitude.
- * What lies in an unlisted tree (staging) is not counted, as the feed does not
- * list it.
+ * Counts are the reader's: an aggregate counts only what the reader may read
+ * and reach, as the feed lists it. What lies in an unlisted tree (staging) is
+ * not counted, as the feed does not list it.
  *
  * A separate command from `timeline` because the histogram must not move while
  * the feed under it is being paged.

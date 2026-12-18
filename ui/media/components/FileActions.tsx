@@ -6,7 +6,7 @@
  */
 
 import { type ReactNode, useRef, useState } from 'react';
-import { type MediaItem, notify, openShareModal, shareModalPath } from '@ein/ui/signals';
+import { isOwnPrivateMedia, makeNotPrivate, mayMakePrivate, type MediaItem, notify, openMakePrivate, openShareModal, shareModalPath } from '@ein/ui/signals';
 import type { FileRestoreAnswer } from '@media/api';
 import type { MediaVersion, OrientationChange, UseMediaDetailsResult } from '../hooks/useMediaDetails.ts';
 import { MediaEditModal } from './MediaEditModal.tsx';
@@ -137,6 +137,18 @@ export function useFileActions(options: FileActionsOptions): FileActions {
   if (canEdit) {
     actions.push({ key: 'edit', icon: 'pencil', label: 'Edit', disabled: !details, onClick: () => setEditing(true) });
     actions.push({ key: 'share', icon: 'share', label: 'Share', onClick: () => openShareModal(media.path) });
+    // Private media shows only while its private group is on; made private with it off, the viewer closes.
+    if (isOwnPrivateMedia(details?.ownership ?? media.ownership)) {
+      actions.push({ key: 'private', icon: 'eye', label: 'Make not private', onClick: () => void makeNotPrivate([media.path]).then(() => result.refetch()) });
+    } else if (mayMakePrivate()) {
+      const noun = `this ${media.type === 'photo' || media.type === 'video' ? media.type : 'file'}`;
+      actions.push({
+        key: 'private',
+        icon: 'eye-off',
+        label: 'Make private',
+        onClick: () => openMakePrivate({ paths: [media.path], noun, onDone: () => void result.refetch() }),
+      });
+    }
   }
   if (addToAlbumPath) actions.push({ key: 'album', icon: 'library-plus', label: 'Add to album', onClick: album.open });
   if (canEdit && !mobile && (media.type === 'photo' || media.type === 'video') && onAddFace) {

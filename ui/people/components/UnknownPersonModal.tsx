@@ -20,9 +20,8 @@ import { FacePhotoDialog, type PhotoView, photoViewOf } from './FacePhotoDialog.
 import { QuickName } from './QuickName.tsx';
 import { VoiceTile } from './VoiceTile.tsx';
 
-/** A face in the full grid, and in a group. */
+/** A face, in the full grid and in a group. */
 const CROP_SIZE = 72;
-const GROUP_CROP_SIZE = 56;
 
 /**
  * Groups given a row of their own. A chained person only comes apart at a hundred groups or more,
@@ -50,7 +49,6 @@ type Props = {
 
 type FaceTileProps = {
   face: PersonFace;
-  size: number;
   picked: boolean;
   /** Something is picked, so a click on the crop picks too rather than opening its photo. */
   picking: boolean;
@@ -59,11 +57,11 @@ type FaceTileProps = {
 };
 
 /** One face: its crop opens the photo it was cut from, its box picks it, and lingering shows the photo. */
-function FaceTile({ face, size, picked, picking, onPick, onOpen }: FaceTileProps) {
+function FaceTile({ face, picked, picking, onPick, onOpen }: FaceTileProps) {
   return (
     <EvidencePeek filePath={face.filePath} takenAt={face.takenAt}>
       <Box className='mrx-face-pick' data-selected={picked || undefined} style={{ position: 'relative' }}>
-        <FaceCrop facePath={face.facePath} size={size} alt='' lazy selected={picked} onClick={(event) => picking ? onPick(event) : onOpen()} />
+        <FaceCrop facePath={face.facePath} size={CROP_SIZE} alt='' lazy selected={picked} onClick={(event) => picking ? onPick(event) : onOpen()} />
         <YearMark takenAt={face.takenAt} />
         <Box
           className='mrx-face-check'
@@ -169,7 +167,7 @@ function Groups<T>({ grouping, loadingLabel, noun, ungrouped, keyOf, selection, 
               onChange={() => selection.setKeys(keys, !all)}
               label={`${index === 0 ? 'Largest group' : `Group ${index + 1}`} · ${count(group.length)}`}
             />
-            <Group gap={4}>{members.map((item) => tile(item, members))}</Group>
+            <Group gap='xs'>{members.map((item) => tile(item, members))}</Group>
           </Paper>
         );
       })}
@@ -332,11 +330,10 @@ export function UnknownPersonModal({ person, named, onClose, onName, onMerge, on
     });
   };
 
-  const faceTile = (face: PersonFace, size: number, among: PersonFace[]) => (
+  const faceTile = (face: PersonFace, among: PersonFace[]) => (
     <FaceTile
       key={face.facePath}
       face={face}
-      size={size}
       picked={selection.isSelected(face.facePath)}
       picking={selection.active}
       onPick={(event) => pick(face.facePath, event)}
@@ -410,7 +407,7 @@ export function UnknownPersonModal({ person, named, onClose, onName, onMerge, on
 
             {!faceGroups.grouped && (loading ? <PageLoader label='Loading faces…' /> : (
               <>
-                <Group gap='xs'>{faces.map((face) => faceTile(face, CROP_SIZE, faces))}</Group>
+                <Group gap='xs'>{faces.map((face) => faceTile(face, faces))}</Group>
                 {hasMore && (
                   <Center>
                     <Button size='xs' variant='subtle' onClick={loadMore} loading={loadingMore}>
@@ -433,7 +430,7 @@ export function UnknownPersonModal({ person, named, onClose, onName, onMerge, on
                   : null}
                 keyOf={(face) => face.facePath}
                 selection={selection}
-                tile={(face, members) => faceTile(face, GROUP_CROP_SIZE, members)}
+                tile={(face, members) => faceTile(face, members)}
               />
             )}
           </Stack>

@@ -1,6 +1,6 @@
 #!ts
 import { basename, dirname, join, resolve } from '@std/path';
-import type { CmdReturn, Command, NodeChildEntry } from '@ein/client';
+import type { CmdReturn, Command, Node, NodeChildEntry } from '@ein/client';
 import {
   applySharePreference,
   collectUnknownFlags,
@@ -20,6 +20,8 @@ import type { StagingAlbumRef } from '@archive/staging/api';
 import { leavesStaging } from '@archive/staging';
 import { isStagedPath } from '@archive/staging/paths';
 import { fileStagedMany, freeName } from '@archive/staging/file';
+import { takenNames } from '@archive/sources';
+import { idsAt } from '@archive/staging/nodes-at';
 import { AUTO_ORIGIN, type AutoAlbumMeta } from '@archive/staging/auto-album';
 import { groupDetailOf, type GroupRowAttrs, matchedAlbumIds, stagingRowOf } from '@archive/staging/rows';
 import { albumRefs } from '@archive/staging/status';
@@ -229,25 +231,63 @@ const FILES_DIR_NAME = 'files';
 /** A child that is not one of the album's members: its cover and series links, its dot names (`.profile`), its `files/`. */
 const isMemberEdge = (name: string): boolean => name !== FILES_DIR_NAME && !name.startsWith('.') && !NON_MEMBER_LINK_NAMES.includes(name);
 
+/** Which of `ids` the reader may read, and which of those are softlinks: one aggregate, no node read. */
+const readableIds = async (cmd: Command, ids: string[]): Promise<{ readable: Set<string>; links: Set<string> }> => {
+  const buckets = ids.length > 0 ? await cmd.sys.vfs.aggregate(cmd.access, { ids, group: [{ column: 'id' }, { column: 'type' }] }) : [];
+  return {
+    readable: new Set(buckets.map((bucket) => bucket.key[0])),
+    links: new Set(buckets.flatMap((bucket) => bucket.key[1] === NODE_TYPE_SOFTLINK ? [bucket.key[0]] : [])),
+  };
+};
+
 /**
- * Whether each album keeps its media in `files/`, and how many members it has: its children and
- * those of its `files/` that are neither the cover, a series link, a dot name nor `files/` itself,
- * counted from their names in two batched child-edge reads, with no node read. So a document or a
- * folder an album holds counts as well, which the card's own count (`useAlbumCover`) leaves out.
+ * Whether each album keeps its media in `files/`, and how many members it has as the reader sees
+ * them: its children and those of its `files/` that are neither the cover, a series link, a dot
+ * name nor `files/` itself, from two batched child-edge reads, counting only those the reader may
+ * read and, of a link, only one whose target the reader may read too — a link is open to everyone,
+ * the private media it may point at is not. Only the links are read, to find their targets. So a
+ * document or a folder an album holds counts as well, which the card's own count
+ * (`useAlbumCover`) leaves out.
  */
-const albumLayouts = async (cmd: Command, ids: string[]): Promise<Map<string, { hasFilesDir: boolean; itemCount: number }>> => {
-  const childLinks = await cmd.sys.vfs.getChildLinksByIds(cmd.access, ids);
+const albumLayouts = async (cmd: Command, albums: { id: string; path: string }[]): Promise<Map<string, { hasFilesDir: boolean; itemCount: number }>> => {
+  const vfs = cmd.sys.vfs;
+  const childLinks = await vfs.getChildLinksByIds(cmd.access, albums.map((album) => album.id));
   const filesDirs = new Map<string, string>();
   for (const [id, children] of childLinks) {
     const files = children.find((child) => child.name === FILES_DIR_NAME);
     if (files) filesDirs.set(id, files.id);
   }
-  const filesLinks = await cmd.sys.vfs.getChildLinksByIds(cmd.access, [...filesDirs.values()]);
-  const members = (children: { name: string }[] | undefined) => (children ?? []).filter((child) => isMemberEdge(child.name)).length;
-  return new Map([...childLinks].map(([id, children]) => {
+  const filesLinks = await vfs.getChildLinksByIds(cmd.access, [...filesDirs.values()]);
+
+  // Each album's members, with the directory each lies in, which a link's target is relative to.
+  const members = new Map(albums.flatMap(({ id, path }) => {
+    const children = childLinks.get(id);
+    if (!children) return [];
     const filesDir = filesDirs.get(id);
-    return [id, { hasFilesDir: filesDir !== undefined, itemCount: members(children) + (filesDir ? members(filesLinks.get(filesDir)) : 0) }];
+    const listed = [
+      ...children.map((child) => ({ id: child.id, name: child.name, container: path })),
+      ...(filesDir ? filesLinks.get(filesDir) ?? [] : []).map((child) => ({ id: child.id, name: child.name, container: `${path}/${FILES_DIR_NAME}` })),
+    ];
+    return [[id, listed.filter((member) => isMemberEdge(member.name))] as const];
   }));
+  const { readable, links } = await readableIds(cmd, [...new Set([...members.values()].flat().map((member) => member.id))]);
+  const linkNodes = links.size > 0 ? await vfs.getNodesByIds(cmd.access, [...links]) : new Map<string, Node>();
+  const targetOf = (member: { id: string; container: string }): string | undefined => {
+    const softlink = linkNodes.get(member.id)?.props.softlink;
+    return typeof softlink === 'string' ? resolve(member.container, softlink) : undefined;
+  };
+  const targets = [...members.values()].flat().flatMap((member) => targetOf(member) ?? []);
+  const targetIds = await idsAt(vfs, cmd.access, [...new Set(targets)]);
+  const { readable: readableTargets } = await readableIds(cmd, [...new Set(targetIds.values())]);
+  const shown = (member: { id: string; container: string }): boolean => {
+    if (!readable.has(member.id)) return false;
+    if (!links.has(member.id)) return true;
+    const target = targetOf(member);
+    const targetId = target === undefined ? undefined : targetIds.get(target);
+    return targetId !== undefined && readableTargets.has(targetId);
+  };
+
+  return new Map([...members].map(([id, listed]) => [id, { hasFilesDir: filesDirs.has(id), itemCount: listed.filter(shown).length }]));
 };
 
 /** The albums the matches of suggested albums among `attrs` name, as the reader sees them: one batched read. */
@@ -290,11 +330,13 @@ const albumInfo = async (cmd: Command, paths: string[]): Promise<number> => {
             throw error;
           }
           if (!NODE_TYPES_LISTED.includes(node.type)) throw new Error(`${path}: not an album (is ${node.type})`);
-          const cover = await cmd.sys.vfs.get(cmd.access, `${path}/${COVER_LINK_NAME}`, { readlink: true }).catch(() => null);
+          const cover = await readLink(cmd, path, COVER_LINK_NAME);
+          // The link is open to everyone; where it points (private media, say) need not be.
+          const coverShown = cover !== undefined && await cmd.sys.vfs.get(cmd.access, cover).then(() => true, () => false);
           return {
             path,
             node,
-            coverPhoto: cover?.props.softlink ?? null,
+            coverPhoto: coverShown ? cover : null,
             previous: await readLink(cmd, path, PREVIOUS_LINK_NAME) ?? null,
             next: await readLink(cmd, path, NEXT_LINK_NAME) ?? null,
             count: await cmd.sys.vfs.childCount(cmd.access, path),
@@ -305,7 +347,7 @@ const albumInfo = async (cmd: Command, paths: string[]): Promise<number> => {
   }
 
   const found = reads.filter((read): read is Read => read !== null);
-  const layouts = await albumLayouts(cmd, found.map((read) => read.node.id));
+  const layouts = await albumLayouts(cmd, found.map((read) => ({ id: read.node.id, path: read.path })));
   const refs = await matchRefs(cmd, found.map((read) => read.node.attrs));
   const albums = found.map((read): AlbumInfo => ({
     ...listItem(basename(read.path), read.path, read.node, layouts.get(read.node.id)?.hasFilesDir ?? false, layouts.get(read.node.id)?.itemCount ?? 0, refs),
@@ -357,7 +399,7 @@ const albumList = async (cmd: Command, path: string, flags: Record<string, unkno
     after = read[read.length - 1].name;
   }
   const selected = listed.slice(0, limit);
-  const layouts = await albumLayouts(cmd, selected.map((entry) => entry.node.id));
+  const layouts = await albumLayouts(cmd, selected.map((entry) => ({ id: entry.node.id, path: join(path, entry.name) })));
   const refs = await matchRefs(cmd, selected.map((entry) => entry.node.attrs));
 
   const items = selected.map((entry) =>
@@ -465,7 +507,7 @@ const albumAdd = async (cmd: Command, path: string, files: string[], flags: Reco
 
   const { album, containerPath } = await albumMembers(cmd, path);
   const entries = await cmd.sys.vfs.children(cmd.access, containerPath);
-  const used = new Set(entries.map((entry) => entry.name));
+  const used = await takenNames(cmd.sys.vfs, cmd.access, containerPath);
   // What the album already files: its own children, and what its links point at.
   const memberPaths = new Set(entries.map((entry) => entry.node.props.softlink ? resolve(containerPath, entry.node.props.softlink) : join(containerPath, entry.name)));
 
@@ -558,7 +600,7 @@ const albumMove = async (cmd: Command, path: string, files: string[], flags: Rec
 
   const { containerPath } = await albumMembers(cmd, path);
   const entries = await vfs.children(cmd.access, containerPath);
-  const used = new Set(entries.map((entry) => entry.name));
+  const used = await takenNames(vfs, cmd.access, containerPath);
   // What the album already files, by the picture: its own children, and the links pointing at one.
   const held = new Map<string, { path: string; link: boolean }>();
   for (const entry of entries) {

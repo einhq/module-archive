@@ -1,6 +1,7 @@
 /**
  * The organizer: a category's suggested groups (`staging organize`), in which every indexed staged
- * medium of the category ends in exactly one group. A run holds the category's lock throughout.
+ * medium of the category ends in exactly one group, but private media (`isMedia`), which is in
+ * none. A run holds the category's lock throughout.
  *
  * A **full build** plans the whole category:
  *
@@ -49,7 +50,7 @@
 import type { AutoAlbumHome, ClusterGroupReport, GroupKind, OrganizeFullReason, OrganizeResult, OrganizerSummary, StagingEdit, StagingQueued } from '@archive/staging/api';
 import type { AuditRecord } from '@ein/api';
 import type { Command, NodeChildEntry } from '@ein/client';
-import { accessOfUser, isAdmin } from '@ein/client';
+import { accessOfUser, isAdmin, isPrivateMediaMode } from '@ein/client';
 import { USERS_PATH } from '@ein/paths';
 import { basename, dirname } from '@std/path';
 import { getChildren, getPartners, makeCtx } from '@archive/people/genealogy';
@@ -196,8 +197,8 @@ type FileAttrs = {
   faceCount?: number;
 };
 
-/** A staged file as the query gives it. */
-export type FileRow = { id: string; path: string; attrs: FileAttrs };
+/** A staged file as the query gives it, with its mode (`props.mode`). */
+export type FileRow = { id: string; path: string; mode: number; attrs: FileAttrs };
 
 /** What the organizer reads of a geocoded position. */
 type Geocode = { city?: string; country?: string; poi?: string; suburb?: string };
@@ -223,7 +224,7 @@ export const readScopeFiles = async (vfs: Vfs, access: Access, root: string): Pr
   let after: { value: string | null; id: string } | undefined;
   while (true) {
     const page = await vfs.query(access, { within: root, types: ['file'], where: [{ ref: 'sourceId', op: 'missing' }], ...(after ? { after } : {}), limit: PAGE });
-    for (const row of page) rows.push({ id: row.id, path: row.absPath, attrs: row.node.attrs as FileAttrs });
+    for (const row of page) rows.push({ id: row.id, path: row.absPath, mode: row.node.props.mode, attrs: row.node.attrs as FileAttrs });
     if (page.length < PAGE) return rows;
     after = { value: null, id: page[page.length - 1].id };
   }
@@ -245,15 +246,19 @@ const batched = async <V>(ids: string[], read: (page: string[]) => Promise<Map<s
   return out;
 };
 
-/** Whether a staged file is media, read or not. */
-const isMedia = (row: FileRow): boolean => MEDIA.test(row.attrs.mimetype ?? '');
+/**
+ * Whether a staged file is media a group may hold, read or not: not private media
+ * (`isPrivateMediaMode`), which no group links, counts or shows as its cover, as a group is there
+ * for everyone who reads it.
+ */
+const isMedia = (row: FileRow): boolean => MEDIA.test(row.attrs.mimetype ?? '') && !isPrivateMediaMode(row.mode);
 
 /**
- * The indexed media of `rows` as planning items, with their folders (depth counted below `base`; 0
- * for one outside it), and unless `signals` is false their signals and geocodes: four batched
- * lookups per thousand files, whatever their number. With `anyIndexed`, media count as indexed
- * without `indexedAt`, as the library's own older media are. Without signals an item has no GPS,
- * people, location or phone folder: enough for a lane, which reads none of them.
+ * The indexed media of `rows` as planning items (`isMedia`), with their folders (depth counted
+ * below `base`; 0 for one outside it), and unless `signals` is false their signals and geocodes:
+ * four batched lookups per thousand files, whatever their number. With `anyIndexed`, media count as
+ * indexed without `indexedAt`, as the library's own older media are. Without signals an item has no
+ * GPS, people, location or phone folder: enough for a lane, which reads none of them.
  */
 export const readMedia = async (vfs: Vfs, access: Access, rows: FileRow[], base: string, anyIndexed = false, signals = true): Promise<ScopeMedia> => {
   const idOf = new Map(rows.map((row) => [row.path, row.id]));
@@ -1684,7 +1689,7 @@ const incremental = async (run: Run, checkpoint: Checkpoint, requested: boolean)
     for (const [id, entry] of here) {
       const node = nodes.get(id);
       if (!node || node.type !== 'file' || node.attrs.sourceId !== undefined || parents.get(entry.parentId)?.type === 'file') gone.add(id);
-      else rows.push({ id, path: entry.path, attrs: node.attrs });
+      else rows.push({ id, path: entry.path, mode: node.props.mode, attrs: node.attrs });
     }
     await readRows(rows);
     for (const id of ids) {
@@ -1722,7 +1727,9 @@ const incremental = async (run: Run, checkpoint: Checkpoint, requested: boolean)
       let after: string | undefined;
       while (true) {
         const page = await vfs.children<FileAttrs>(access, path, { types: ['file'], page: { limit: PAGE, ...(after !== undefined ? { after } : {}) } });
-        for (const entry of page) if (entry.node.attrs.sourceId === undefined) rows.push({ id: entry.node.id, path: `${path}/${entry.name}`, attrs: entry.node.attrs });
+        for (const entry of page) {
+          if (entry.node.attrs.sourceId === undefined) rows.push({ id: entry.node.id, path: `${path}/${entry.name}`, mode: entry.node.props.mode, attrs: entry.node.attrs });
+        }
         if (page.length < PAGE) break;
         after = page[page.length - 1].name;
       }
@@ -1757,7 +1764,7 @@ const incremental = async (run: Run, checkpoint: Checkpoint, requested: boolean)
           ...(after ? { after } : {}),
           limit: PAGE,
         });
-        for (const row of page) rows.push({ id: row.id, path: row.absPath, attrs: row.node.attrs as FileAttrs });
+        for (const row of page) rows.push({ id: row.id, path: row.absPath, mode: row.node.props.mode, attrs: row.node.attrs as FileAttrs });
         if (page.length < PAGE) break;
         after = { value: page[page.length - 1].sortValue, id: page[page.length - 1].id };
       }
@@ -1880,7 +1887,7 @@ const incremental = async (run: Run, checkpoint: Checkpoint, requested: boolean)
   const fixedRows = fixedIds.flatMap((id): FileRow[] => {
     const entry = fixedWhere.get(id)?.find((each) => within(each.path, root) && fixedParents.get(each.parentId)?.type !== 'file');
     const node = fixedNodes.get(id);
-    return entry && node?.type === 'file' && node.attrs.sourceId === undefined ? [{ id, path: entry.path, attrs: node.attrs }] : [];
+    return entry && node?.type === 'file' && node.attrs.sourceId === undefined ? [{ id, path: entry.path, mode: node.props.mode, attrs: node.attrs }] : [];
   });
   const lite = await readMedia(vfs, access, fixedRows, root, false, false);
   mergeMedia(media, lite);

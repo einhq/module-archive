@@ -28,7 +28,7 @@
  */
 import { LOCATIONS_ROOT } from '@archive/paths';
 import type { CmdReturn, Command } from '@ein/client';
-import { collectUnknownFlags, parseArgs, reportUnknownFlags, shq } from '@ein/client';
+import { collectUnknownFlags, isPrivateMediaMode, parseArgs, reportUnknownFlags, shq } from '@ein/client';
 import { centroidOf, DEFAULT_MAX_SPREAD_M, DEFAULT_MIN_POINTS } from '@archive/location/centroid';
 import type { Point } from '@archive/location/centroid';
 import { basename, dirname, resolve } from '@std/path';
@@ -39,6 +39,9 @@ import { type LocationAttrs, NODE_TYPE_LOCATION } from '@archive/location/types'
 const WORLD = { north: 90, south: -90, east: 180, west: -180 };
 /** Ceiling on the registry scan and the backlink scan. */
 const SCAN_LIMIT = 200000;
+
+/** How many linked files one read of their nodes takes. */
+const FILE_CHUNK = 1000;
 
 /** Closer than this, a recomputed centre is the same centre. */
 const SAME_POINT_M = 1;
@@ -92,10 +95,13 @@ type LocationResult = {
  * somewhere.
  *
  * Batched for the entire corpus, not one call per location: one scan of the
- * locations' own points, one backlink lookup for every location at once, then
- * the `position` child of every linked file and its point. The join is on the
- * file's node id, which `findLinks` hands back as the link's parent — no path
- * arithmetic.
+ * locations' own points, one backlink lookup for every location at once, the
+ * linked files read a chunk at a time, then the `position` child of every
+ * linked file and its point. The join is on the file's node id, which
+ * `findLinks` hands back as the link's parent — no path arithmetic.
+ *
+ * Private media (`isPrivateMediaMode`) is left out: a location's position and
+ * its count of photos are there for everyone who reads it.
  */
 const collectPoints = async (
   cmd: Command,
@@ -123,9 +129,17 @@ const collectPoints = async (
     !isShapeLink(link.node)
   );
 
+  const fileIds = [...new Set(links.map((link) => link.parentId))];
+  const shown = new Set<string>();
+  for (let offset = 0; offset < fileIds.length; offset += FILE_CHUNK) {
+    for (const [id, file] of await vfs.getNodesByIds(access, fileIds.slice(offset, offset + FILE_CHUNK))) {
+      if (!isPrivateMediaMode(file.props.mode)) shown.add(id);
+    }
+  }
+
   /** File node id -> the id of its `position` child. */
   const positions = new Map<string, string>();
-  for (const [file, children] of await vfs.getChildLinksByIds(access, [...new Set(links.map((link) => link.parentId))])) {
+  for (const [file, children] of await vfs.getChildLinksByIds(access, [...shown])) {
     const position = children.find((child) => child.name === POSITION_CHILD);
     if (position) positions.set(file, position.id);
   }

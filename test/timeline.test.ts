@@ -2,7 +2,8 @@
  * `timeline`: the merged global feed. The things worth pinning down are the ones
  * that only show up where two sources meet — ordering across them, ties on an
  * identical date, a source running dry mid-feed, and paging producing exactly
- * the sequence one big page would.
+ * the sequence one big page would. And a cover is only handed to a reader who
+ * may read the picture it points at.
  */
 
 import { ALBUMS_ROOT, LOCATIONS_ROOT, PEOPLE_ROOT } from '@archive/paths';
@@ -574,6 +575,33 @@ Med hela familjen."`);
         ['event', '1930', 'after', 'Census'],
         ['birth', '1900-05-01', 'about', 'Greta Ek was born'],
       ]);
+    });
+
+    // On a person, whose entry nothing rewrites when a link is added: an album's would set off the
+    // album's own upkeep, which works its span out from its members again.
+    await t.step('an entry shows a cover only to a reader who may read the picture it points at', async () => {
+      await cmd.shouldSucceed('group-create hidden --private');
+      await cmd.shouldSucceed('user-create elsa && user-passwd elsa --new-password hunter2 && group-add-member hidden elsa');
+      await cmd.shouldSucceed('mkdir -p /pictures && chmod 0755 /pictures');
+      await cmd.shouldSucceed('echo sailboat > /pictures/sailboat.jpg && echo harbour > /pictures/harbour.jpg && chmod 0644 /pictures/harbour.jpg');
+      await cmd.shouldSucceed('share-set /pictures/sailboat.jpg --group hidden --mode 0070 -b --drop-links --pin');
+      const hanna = `${PEOPLE_ROOT}/hanna`;
+      await mklink(hanna, 'coverPhoto', '/pictures/sailboat.jpg');
+      const cover = async (shell: typeof client) =>
+        (await shell.execJson<{ entries: { kind: string; path: string; cover?: { path: string } }[] }>(`timeline --today ${TODAY} --kind birth -l 200`)).entries
+          .find((entry) => entry.path === hanna)?.cover?.path;
+
+      const elsa = await testCtx.server.createShellClient({ username: 'elsa', password: 'hunter2' });
+      try {
+        assertEquals(await cover(client), '/pictures/sailboat.jpg');
+        assertEquals(await cover(elsa), undefined);
+
+        await vfs.unlink(ADMIN_ACCESS, `${hanna}/coverPhoto`, hanna, { follow: false });
+        await mklink(hanna, 'coverPhoto', '/pictures/harbour.jpg');
+        assertEquals(await cover(elsa), '/pictures/harbour.jpg');
+      } finally {
+        elsa.close();
+      }
     });
 
     await t.step('rejects a bad kind, mode or cursor', async () => {

@@ -15,7 +15,7 @@ import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client'
 import { basename, dirname, resolve } from '@std/path';
 import type { GedcomStageResult } from '@archive/people/api';
 import { GEDCOM_MIMETYPE, readGedcomAt } from '@archive/people/gedcom-import';
-import { freeName } from '@archive/sources';
+import { freeName, takenNames } from '@archive/sources';
 import { initStaging } from '@archive/staging/init';
 import { parseStagedPath, stagingRoots } from '@archive/staging/paths';
 
@@ -41,7 +41,7 @@ const gedcomStage = async (cmd: Command): CmdReturn => {
     const { gedcom } = await readGedcomAt(vfs, cmd.access, path);
     await initStaging(vfs, cmd.access, place.user, { layoutOnly: true });
     const { genealogyPath } = stagingRoots(place.user);
-    const used = new Set((await vfs.children(cmd.access, genealogyPath)).map((entry) => entry.name));
+    const used = await takenNames(vfs, cmd.access, genealogyPath);
     const name = freeName(basename(path), used);
     await vfs.rename(cmd.access, dirname(path), basename(path), genealogyPath, name, { failIfExists: true });
     const waiting = `${genealogyPath}/${name}`;

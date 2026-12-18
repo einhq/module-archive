@@ -3,8 +3,8 @@
  * in exactly one group — events, a seed, and the Everyday, clutter, period and undated lanes —
  * while one still indexing is in none. A rerun changes nothing; a pinned group, or one edited by
  * hand, keeps its members; a group already there keeps its path; a dry run writes nothing; the
- * checkpoint is the owner's and `staging status` shows its summary; a directory of groups that is
- * a softlink is refused, not followed. The photos are invented.
+ * checkpoint is the owner's and `staging status` shows its summary; staged private media is in no
+ * group; a directory of groups that is a softlink is refused, not followed. The photos are invented.
  */
 import type { StagingOrganizeReport, StagingStatus } from '@archive/staging/api';
 import { type AutoAlbumMeta, COVER_LINK_NAME } from '@archive/staging/auto-album';
@@ -226,6 +226,22 @@ Deno.test({ name: 'staging organize', sanitizeResources: false, sanitizeOps: fal
       result = await organize();
       assertEquals([result.pinned, result.groups.find((group) => group.path === `${GROUPS}/${event.slug}`)?.action], [0, 'update']);
       assertEquals((await groups(vfs)).find((group) => group.slug === event.slug)?.members.length, moved.members.length - 1);
+    });
+
+    await t.step('staged private media is in no group: no link to it, no count of it, and it is no cover', async () => {
+      await cmd.shouldSucceed(`mkdir -p "${BATCH}/Sailing day"`);
+      const sailing = await stage(vfs, `${BATCH}/Sailing day`, Array.from({ length: 4 }, (_, i) => ({ name: `sail-${i}.jpg`, at: `2018-08-10T1${i}:00:00Z` })), owner);
+      await cmd.shouldSucceed('group-create hidden --private');
+      // The earliest picture, which the group would otherwise show as its cover.
+      await cmd.shouldSucceed(`share-set "${sailing[0]}" --group hidden --mode 0070 -b --drop-links --pin`);
+      await organize();
+
+      const all = await groups(vfs);
+      assertEquals(all.some((group) => group.members.includes(sailing[0])), false);
+      const day = all.find((group) => group.members.includes(sailing[1]))!;
+      assertEquals([day.members, day.meta.memberCount], [sailing.slice(1).sort(), 3]);
+      const cover = await vfs.get(ADMIN_ACCESS, `${GROUPS}/${day.slug}/${COVER_LINK_NAME}`, { readlink: true });
+      assertEquals(cover.props.softlink, sailing[1]);
     });
 
     await t.step("a category's directory of groups that is a softlink is refused, and nothing is written where it points", async () => {

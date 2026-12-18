@@ -20,6 +20,7 @@ import {
   HeaderDescription,
   HeaderFilterBar,
   type PillKind,
+  PrivateSelectionAction,
   SearchInput,
   SearchPills,
   ShareSelectionAction,
@@ -51,7 +52,7 @@ import { canWrite, filtersFromParams, isGuest, type MentionChoices, type Mention
 import { usePeople } from '../../people/hooks/usePeople.ts';
 import { useLocations } from '../../location/hooks/useLocations.ts';
 import { LOCATIONS_ROOT } from '@archive/paths';
-import { currentUser, execCommand, notify, sharingChanged } from '@ein/ui/signals';
+import { currentUser, execCommand, isOwnPrivateMedia, makeNotPrivate, mayMakePrivate, notify, openMakePrivate, sharingChanged } from '@ein/ui/signals';
 
 /**
  * The per-signal breakdown behind the overall match, in the order it is worth
@@ -152,6 +153,28 @@ export default function AlbumDetailPage() {
   const [sort, setSort] = useAlbumSort();
   const [addingEvent, setAddingEvent] = useState(false);
   const [eventReload, setEventReload] = useState(0);
+
+  // An album made private hides what it holds with it; with its private group off it is gone, and
+  // so is this page.
+  const privateItems = suggested || !editable
+    ? []
+    : isOwnPrivateMedia(info.ownership)
+    ? [{ label: 'Make not private', icon: 'eye', onClick: () => void makeNotPrivate([albumPath], { container: true }) }]
+    : mayMakePrivate()
+    ? [{
+      label: 'Make private…',
+      icon: 'eye-off',
+      onClick: () =>
+        openMakePrivate({
+          paths: [albumPath],
+          container: true,
+          noun: 'this album',
+          onDone: (shown) => {
+            if (!shown) navigate('/albums');
+          },
+        }),
+    }]
+    : [];
 
   const togglePinned = async () => {
     await setAutoAlbumPinned(albumPath, !suggested?.pinned);
@@ -350,6 +373,7 @@ export default function AlbumDetailPage() {
               ...(suggested
                 ? [{ label: suggested.pinned ? 'Let the organizer manage album' : 'Keep album as is', icon: suggested.pinned ? 'pinned-off' : 'pin', onClick: togglePinned }]
                 : []),
+              ...privateItems,
               ...showOnItems,
             ],
             nearby: slideshowTarget,
@@ -449,6 +473,7 @@ export default function AlbumDetailPage() {
                   {info.type === 'album' && editable && <StackAction selection={selection} items={items} album={albumPath} />}
                   {info.type === 'album' && editable && <SetCoverAction selection={selection} items={items} owner={albumPath} />}
                   {info.type === 'album' && editable && <ShareSelectionAction selection={selection} items={items} album={{ path: albumPath, title: info.title }} />}
+                  {editable && !suggested && <PrivateSelectionAction selection={selection} items={items} />}
                 </>
               )}
             />

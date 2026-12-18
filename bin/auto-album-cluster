@@ -21,7 +21,7 @@ import { categoryPath, stagedPlace, stagingRoots } from '@archive/staging/paths'
 /** The rows of the files at `paths`, as the organizer reads them; a path with nothing at it is skipped. */
 const rowsAt = async (cmd: Command, paths: string[]): Promise<FileRow[]> => {
   const nodes = await nodesAt(cmd.sys.vfs, cmd.access, paths);
-  return [...nodes].flatMap(([path, node]) => node.type === 'file' ? [{ id: node.id, path, attrs: node.attrs as FileRow['attrs'] }] : []);
+  return [...nodes].flatMap(([path, node]) => node.type === 'file' ? [{ id: node.id, path, mode: node.props.mode, attrs: node.attrs as FileRow['attrs'] }] : []);
 };
 
 /** The members of the album at `path`: what its links point at. */

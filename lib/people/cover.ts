@@ -19,9 +19,13 @@
  * a region with no face embedding, drawn by hand or too poor to keep its vector — counts as of
  * unknown pose whatever it stores.
  *
+ * A face in private media (`isPrivateMediaMode`) is never picked: the cover stands for the person
+ * to everyone who reads them.
+ *
  * An explicit cover is never replaced. A cover is replaced when its target no longer resolves,
- * or when it is a face crop whose face now belongs to somebody else — split off, merged away,
- * marked "not a person" — because then the person's card shows a stranger.
+ * when it is a face crop whose face now belongs to somebody else — split off, merged away,
+ * marked "not a person" — because then the person's card shows a stranger, and when it is in
+ * private media.
  *
  * A link this writes carries `autoCover: true`. "Set as cover" and the importer write links
  * without it, which is how `repick` — choosing again after the rules above change — tells a
@@ -29,7 +33,7 @@
  */
 
 import { type Access, faceEmbeddingsOf, type FaceNodeAttrs, isUnnamed, type PersonNodeAttrs, regionsOf, type Vfs } from '@archive/people/person';
-import { setCover } from '@ein/client';
+import { isPrivateMediaMode, setCover } from '@ein/client';
 
 import { COVER_LINK_NAME } from '@ein/paths';
 import { FACE_CROP_NAME } from '@archive/media/face-crop';
@@ -69,14 +73,18 @@ type WritePersonCoverOptions = {
 /** The owner-side result of one `writePersonCover`. */
 export type PersonCoverResult = { path: string; cover: string; replaced?: string };
 
-/** The region a crop was cut from, or undefined when the path is not a region crop. */
-const faceOfCrop = (target: string): string | undefined => FACE_CROP_PATH.exec(target)?.[1];
+/** The region a crop was cut from and its image, or undefined when the path is not a region crop. */
+const faceOfCrop = (target: string): { face: string; image: string } | undefined => {
+  const match = FACE_CROP_PATH.exec(target);
+  return match ? { face: match[1], image: match[2] } : undefined;
+};
 
 /**
  * Where the current cover points, and whether it still stands for this person.
  *
- * `usable` is false for no link, a dangling one, and a face crop whose face moved to somebody
- * else. Any other resolving target — a whole photo set by hand, a legacy cover — is kept.
+ * `usable` is false for no link, a dangling one, one in private media (the target, or the photo a
+ * crop was cut from), and a face crop whose face moved to somebody else. Any other resolving
+ * target — a whole photo set by hand, a legacy cover — is kept.
  */
 const currentCover = async (vfs: Vfs, access: Access, personPath: string, personId: string): Promise<{ target?: string; usable: boolean; auto: boolean }> => {
   let target: string | undefined;
@@ -91,15 +99,15 @@ const currentCover = async (vfs: Vfs, access: Access, personPath: string, person
   if (!target) return { usable: false, auto };
   try {
     const node = await vfs.get(access, target);
-    if (node.type !== 'file') return { target, usable: false, auto };
+    if (node.type !== 'file' || isPrivateMediaMode(node.props.mode)) return { target, usable: false, auto };
   } catch {
     return { target, usable: false, auto };
   }
-  const face = faceOfCrop(target);
-  if (!face) return { target, usable: true, auto };
+  const crop = faceOfCrop(target);
+  if (!crop) return { target, usable: true, auto };
   try {
-    const faceNode = await vfs.get<CoverFaceAttrs>(access, face);
-    return { target, usable: faceNode.attrs.personId === personId, auto };
+    const [faceNode, image] = await Promise.all([vfs.get<CoverFaceAttrs>(access, crop.face), vfs.get(access, crop.image)]);
+    return { target, usable: faceNode.attrs.personId === personId && !isPrivateMediaMode(image.props.mode), auto };
   } catch {
     return { target, usable: false, auto };
   }
@@ -126,7 +134,8 @@ const faceSize = (box: FaceBox | undefined, image: ImageAttrs | undefined): numb
 
 /**
  * The person's faces, best cover first: human-assigned, alone in the photo, confidently
- * detected, facing the camera, largest.
+ * detected, facing the camera, largest. A face in a photo that is private media, or that `access`
+ * may not read, is left out.
  *
  * One query for the regions, one batched child lookup for which are faces and one batched read
  * for their images, whatever the count.
@@ -137,17 +146,19 @@ const rankFaces = async (vfs: Vfs, access: Access, personId: string): Promise<st
   const fileIds = [...new Set(rows.map((row) => (row.node.attrs as CoverFaceAttrs).fileId).filter((id): id is string => !!id))];
   const [images, embeddings] = await Promise.all([vfs.getNodesByIds<ImageAttrs>(access, fileIds), faceEmbeddingsOf(vfs, access, rows.map((row) => row.id))]);
 
-  const ranked = rows.map((row) => {
+  const ranked = rows.flatMap((row) => {
     const attrs = row.node.attrs as CoverFaceAttrs;
-    const image = attrs.fileId ? images.get(attrs.fileId)?.attrs : undefined;
-    return {
+    const photo = attrs.fileId ? images.get(attrs.fileId) : undefined;
+    if (attrs.fileId && (!photo || isPrivateMediaMode(photo.props.mode))) return [];
+    const image = photo?.attrs;
+    return [{
       path: row.absPath,
       human: HUMAN_SOURCES.has(attrs.personSource) ? 0 : 1,
       crowded: image?.faceCount === 1 ? 0 : 1,
       doubtful: typeof attrs.confidence === 'number' && attrs.confidence < CONFIDENT_DETECTION ? 1 : 0,
       turned: embeddings.has(row.id) ? facingRank(attrs.pose) : 1,
       size: faceSize(attrs.faceBox, image),
-    };
+    }];
   });
   ranked.sort((a, b) => a.human - b.human || a.crowded - b.crowded || a.doubtful - b.doubtful || a.turned - b.turned || b.size - a.size || a.path.localeCompare(b.path));
   return ranked.map((face) => face.path);
