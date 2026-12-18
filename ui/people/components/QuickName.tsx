@@ -1,19 +1,29 @@
-import { Autocomplete, Button, Group, Loader, type OptionsFilter } from '@mantine/core';
-import { type KeyboardEvent, useMemo, useState } from 'react';
+import { Autocomplete, Button, Group, Loader, type OptionsFilter, Text } from '@mantine/core';
+import { type KeyboardEvent, useMemo, useRef, useState } from 'react';
+import { Dialog, DialogActions } from '@ein/ui/components';
 import { PEOPLE_ROOT } from '@archive/paths';
 import { byNameMatch, namesHaveWords, nameWords } from '@archive/people/name-match';
 import { notify } from '@ein/ui/signals';
 import type { PersonEntry } from '../hooks/usePeople.ts';
 import { personLabel } from '../../components/EntityPicker.tsx';
 import { PersonOption } from './PersonOption.tsx';
+import { rememberPerson } from '../lib/recent-people.ts';
+import { useEscapeCloses } from '../../media/hooks/useEscapeCloses.ts';
 
 type Props = {
   /** Everyone already named, offered as the box fills. */
   named: PersonEntry[];
   /** Someone already named: picked from the list, or their name typed out. */
   onPick: (person: PersonEntry) => Promise<void>;
-  /** A name nobody has yet. */
-  onNew: (name: string) => Promise<void>;
+  /** A name nobody has yet, once its new person is confirmed; the new person's path, when known. */
+  onNew: (name: string) => Promise<string | void>;
+  /**
+   * People offered before anything is typed, in this order: the viewer's guesses at who a face is.
+   * Without them the list stays shut until something is typed.
+   */
+  suggested?: PersonEntry[];
+  /** Told when the question whether to make a new person opens and closes, which owns Escape meanwhile. */
+  onConfirming?: (open: boolean) => void;
   /** Told once a person has been picked or a name given. */
   onDone?: () => void;
   /** Told when saving starts and when it ends, done or failed. */
@@ -28,15 +38,21 @@ type Props = {
 };
 
 /**
- * "Who is this?", for an unidentified person or for one face: Enter gives a new name, or, when the
- * name is someone already named, picks them, as picking someone from the list does at once. What
- * either does is the caller's: name the person or fold them into someone, or move the face. The list
- * shows each person's full name beside the one they go by, and their picture. On a card it is the
- * box alone, and a click in it stays in it, so it does not open the card.
+ * "Who is this?", for an unidentified person or for one face. Nothing is saved until Enter or the
+ * form's button: a person clicked in the list only fills the box, while Enter on one highlighted with
+ * the arrows saves at once. A name that is someone already named picks them; any other name asks
+ * first whether to make a new person by it. What either does is the caller's: name the person or fold
+ * them into someone, or move the face. The list shows each person's full name beside the one they go
+ * by, and their picture. On a card it is the box alone, and a click in it stays in it, so it does not
+ * open the card.
  */
-export function QuickName({ named, onPick, onNew, onDone, onBusy, form = false, label = 'Who is this?' }: Props) {
+export function QuickName({ named, onPick, onNew, onDone, onBusy, suggested, onConfirming, form = false, label = 'Who is this?' }: Props) {
   const [value, setValue] = useState('');
   const [busy, setBusy] = useState(false);
+  /** The new name waiting to be confirmed. */
+  const [confirming, setConfirmingName] = useState<string | null>(null);
+  /** The key being handled is Enter: an option it submits is saved, a clicked one only fills the box. */
+  const byEnter = useRef(false);
   /** Each person by the line the list shows them as, kept apart when two would read the same. */
   const byLabel = useMemo(() => {
     const map = new Map<string, PersonEntry>();
@@ -49,12 +65,19 @@ export function QuickName({ named, onPick, onNew, onDone, onBusy, form = false, 
     return map;
   }, [named]);
   const lines = useMemo(() => [...byLabel.keys()], [byLabel]);
+  const suggestedLines = useMemo(() => {
+    if (!suggested?.length) return [];
+    const lineOf = new Map([...byLabel].map(([line, person]) => [person.id, line]));
+    return suggested.map((person) => lineOf.get(person.id)).filter((line): line is string => line !== undefined);
+  }, [suggested, byLabel]);
   /**
    * As the finder matches people: every typed word in one of a person's names, so "Anna Andersson"
    * offers "Anna B Andersson" — the best match first, so the name typed out is not cut off below
    * everyone sharing a surname.
    */
   const filter: OptionsFilter = ({ options, search, limit }) => {
+    // The suggestions, as they come.
+    if (!search.trim()) return options.slice(0, limit);
     const words = nameWords(search);
     const namesOf = (option: (typeof options)[number]) => {
       const person = 'value' in option ? byLabel.get(option.value) : undefined;
@@ -70,17 +93,31 @@ export function QuickName({ named, onPick, onNew, onDone, onBusy, form = false, 
   const name = value.trim();
   const existing = useMemo(() => name ? personFor(name) : undefined, [byLabel, named, name]);
 
-  const submit = async (typed = name) => {
+  const confirmNew = (typed: string | null) => {
+    setConfirmingName(typed);
+    onConfirming?.(typed !== null);
+  };
+  // The question owns Escape while it is up, over the dialog or lightbox it is asked in.
+  useEscapeCloses(confirming !== null, () => confirmNew(null));
+
+  const submit = async (typed = name, confirmed = false) => {
     if (!typed || busy) return;
     const match = personFor(typed);
+    if (!match && !confirmed) {
+      confirmNew(typed);
+      return;
+    }
+    confirmNew(null);
     setBusy(true);
     onBusy?.(true);
     try {
       if (match) {
         await onPick(match);
+        rememberPerson(match.id);
         notify({ message: `Added to ${match.name}`, color: 'green' });
       } else {
-        await onNew(typed);
+        const path = await onNew(typed);
+        if (path) rememberPerson(path.split('/').pop()!);
         notify({ message: `Named ${typed}`, color: 'green' });
       }
       setValue('');
@@ -100,9 +137,10 @@ export function QuickName({ named, onPick, onNew, onDone, onBusy, form = false, 
       placeholder={form ? 'A new name, or someone you already have' : 'Who is this?'}
       value={value}
       onChange={setValue}
-      // Nothing until something is typed: the dialog's box has the keyboard as it opens, and a list
-      // of eight unrelated names dropped over the faces and recordings would hide what it is for.
-      data={name ? lines : []}
+      // Nothing but the suggestions until something is typed: the dialog's box has the keyboard as it
+      // opens, and a list of eight unrelated names dropped over the faces and recordings would hide
+      // what it is for.
+      data={name ? lines : suggestedLines}
       limit={8}
       filter={filter}
       renderOption={({ option }) => {
@@ -117,6 +155,12 @@ export function QuickName({ named, onPick, onNew, onDone, onBusy, form = false, 
       comboboxProps={{ zIndex: 400 }}
       // On the wrapper, so it runs after the box's own Enter: when that picked a highlighted person
       // it has already been submitted, and the typed text is not.
+      // Told before the box's own Enter, which submits a highlighted option at once.
+      onKeyDown={(event) => {
+        if (event.key !== 'Enter') return;
+        byEnter.current = true;
+        queueMicrotask(() => byEnter.current = false);
+      }}
       wrapperProps={{
         onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => {
           if (event.key !== 'Enter' || event.defaultPrevented) return;
@@ -126,7 +170,7 @@ export function QuickName({ named, onPick, onNew, onDone, onBusy, form = false, 
       }}
       onOptionSubmit={(option) => {
         setValue(option);
-        void submit(option);
+        if (byEnter.current) void submit(option);
       }}
       onClick={(event) => event.stopPropagation()}
       onPointerDown={(event) => event.stopPropagation()}
@@ -134,7 +178,37 @@ export function QuickName({ named, onPick, onNew, onDone, onBusy, form = false, 
       w='100%'
     />
   );
-  if (!form) return box;
+  const question = (
+    <Dialog
+      opened={confirming !== null}
+      onClose={() => confirmNew(null)}
+      closeOnEscape={false}
+      title='A new person?'
+      icon='user-plus'
+      pattern='person'
+      size='sm'
+      floating
+      // Above the dialog and the lightbox the box is in.
+      zIndex={400}
+    >
+      <Text size='sm'>
+        Nobody is called <b>{confirming}</b> yet. Make a new person by that name?
+      </Text>
+      <DialogActions>
+        <Button variant='default' onClick={() => confirmNew(null)}>Cancel</Button>
+        <Button data-autofocus onClick={() => confirming && void submit(confirming, true)}>Make {confirming}</Button>
+      </DialogActions>
+    </Dialog>
+  );
+  if (!form) {
+    return (
+      <>
+        {box}
+        {/* The question's clicks reach the card through React's tree, and would open it. */}
+        <span onClick={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>{question}</span>
+      </>
+    );
+  }
 
   return (
     <Group align='flex-end' gap='xs' wrap='nowrap'>
@@ -142,6 +216,7 @@ export function QuickName({ named, onPick, onNew, onDone, onBusy, form = false, 
       <Button onClick={() => submit()} loading={busy} disabled={!name} style={{ flexShrink: 0 }}>
         {existing ? `Add to ${existing.name}` : 'Name'}
       </Button>
+      {question}
     </Group>
   );
 }

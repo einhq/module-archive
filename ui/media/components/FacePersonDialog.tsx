@@ -27,6 +27,8 @@ type Props = {
   face: MediaFace | null;
   /** People who already have a name, to pick from. */
   named: PersonEntry[];
+  /** Offered before a name is typed: whoever was named last and whoever is in the album. */
+  suggested?: PersonEntry[];
   onClose: () => void;
   /** After the face has moved, before the dialog closes. */
   onChanged: (change: FacePersonChange) => Promise<void> | void;
@@ -42,8 +44,10 @@ type Props = {
  * many faces at once: someone new to name later, recognition's choice for a detected face (which
  * has a vector), or not a person.
  */
-export function FacePersonDialog({ face, named, onClose, onChanged }: Props) {
+export function FacePersonDialog({ face, named, suggested, onClose, onChanged }: Props) {
   const [busy, setBusy] = useState<'name' | 'new-person' | 'rematch' | 'not-a-person' | null>(null);
+  /** The name box asks whether to make a new person, and owns Escape meanwhile. */
+  const [askingNew, setAskingNew] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const facePath = face?.facePath;
@@ -53,8 +57,9 @@ export function FacePersonDialog({ face, named, onClose, onChanged }: Props) {
   const others = useMemo(() => named.filter((person) => `${PEOPLE_ROOT}/${person.id}` !== face?.personPath), [named, face?.personPath]);
 
   const opened = face !== null;
+  useEffect(() => setAskingNew(false), [opened]);
   // Escape closes this dialog alone.
-  useEscapeCloses(opened, onClose);
+  useEscapeCloses(opened && !askingNew, onClose);
 
   /** One of the buttons' answers, its error shown here; the box's are its own. */
   const answer = async (kind: 'new-person' | 'rematch' | 'not-a-person') => {
@@ -92,8 +97,9 @@ export function FacePersonDialog({ face, named, onClose, onChanged }: Props) {
     if (!face) return;
     const created = await detachFromPerson(execCommand, [face.facePath], { kind: 'new-person' });
     if (!created?.path) throw new Error('person-detach did not report the person it created');
-    await execCommand(`person-name ${shq(created.path)} --name ${shq(name)}`);
+    const result = await execCommand<{ path: string }>(`person-name ${shq(created.path)} --name ${shq(name)}`);
     await onChanged({ kind: 'person' });
+    return result.path;
   };
 
   return (
@@ -118,6 +124,8 @@ export function FacePersonDialog({ face, named, onClose, onChanged }: Props) {
                 form
                 label='Their name'
                 named={others}
+                suggested={suggested}
+                onConfirming={setAskingNew}
                 onPick={toPerson}
                 onNew={toNewName}
                 onBusy={(saving) => setBusy(saving ? 'name' : null)}

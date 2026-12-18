@@ -237,7 +237,7 @@ export default function UnknownPeoplePage() {
                           {!selection.active && (
                             <QuickName
                               named={named}
-                              onNew={async (name) => void await namePerson(person.path, name)}
+                              onNew={(name) => namePerson(person.path, name)}
                               onPick={(to) => mergeInto(person.path, `${PEOPLE_ROOT}/${to.id}`)}
                               onBusy={(busy) => markSaving(person.path, busy)}
                             />

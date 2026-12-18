@@ -202,6 +202,8 @@ export function UnknownPersonModal({ person, named, onClose, onName, onMerge, on
   /** A confirm dialog inside the bar below owns Escape while it is up, and so does this one's. */
   const [confirming, setConfirming] = useState(false);
   const [discarding, setDiscarding] = useState(false);
+  /** The name box's question whether to make a new person, which owns Escape too. */
+  const [askingNew, setAskingNew] = useState(false);
   const [discardBusy, setDiscardBusy] = useState(false);
   const [photo, setPhoto] = useState<PhotoView | null>(null);
 
@@ -257,7 +259,7 @@ export function UnknownPersonModal({ person, named, onClose, onName, onMerge, on
     else if (selection.active) selection.clear();
     else close();
   };
-  const confirmOpen = confirming || discarding;
+  const confirmOpen = confirming || discarding || askingNew;
   useEffect(() => {
     if (!person || confirmOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -382,7 +384,8 @@ export function UnknownPersonModal({ person, named, onClose, onName, onMerge, on
               <QuickName
                 form
                 named={named}
-                onNew={async (name) => void await onName(person.path, name)}
+                onNew={(name) => onName(person.path, name)}
+                onConfirming={setAskingNew}
                 onPick={(to) => onMerge(person.path, `${PEOPLE_ROOT}/${to.id}`)}
                 onDone={close}
               />

@@ -269,6 +269,7 @@ export function MediaTimeline(
 
   // The rail describes the list beside it, so it runs the same way — an album
   // sorted oldest-first gets a rail with its earliest year at the top.
+  const railAsked = !rankByRelevance && (browseAll || Boolean(subject) || Boolean(filters));
   const { facets } = useSubjectFacets(
     {
       ...filters,
@@ -277,7 +278,7 @@ export function MediaTimeline(
       within: within ?? filters?.within,
       kinds: kinds?.length ? kinds : filters?.kinds,
     },
-    !rankByRelevance && (browseAll || Boolean(subject) || Boolean(filters)),
+    railAsked,
   );
   // Every source can be seeked by date (`search --at`), so the rail is shown
   // wherever there is enough to be worth dragging.
@@ -286,7 +287,10 @@ export function MediaTimeline(
     [facets, ascending],
   );
   const timelineEntryCount = (facets?.total ?? 0) + albumEvents.length;
-  const showRail = !rankByRelevance && timelineEntryCount > RAIL_MIN_ITEMS && railModel.targets.length >= 2;
+  // Until the counts come, a pinned rail is in place already and stands for the page's scrollbar
+  // (TimelineScrubber), so the page never shows its scrollbar first and swaps it for the rail. A
+  // list in a dialog keeps its own scrollbar until then.
+  const showRail = railAsked && (facets === null ? root === null : timelineEntryCount > RAIL_MIN_ITEMS && railModel.targets.length >= 2);
 
   const selection = useMediaSelection(items);
   // Placing and labelling write to each picture, so they are offered only when the reader may

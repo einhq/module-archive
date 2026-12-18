@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { execCommand } from '@ein/ui/signals';
+import { execCommand, keptAnswer } from '@ein/ui/signals';
 import { buildSearchCommand } from '@ein/ui/hooks';
 import type { SearchFilters, SearchKind } from '@ein/ui/lib';
 
@@ -68,20 +68,33 @@ function release(command: string, entry: Entry): void {
 
 async function fetchFacets(command: string): Promise<SubjectFacets | null> {
   try {
-    const resp = await execCommand<SubjectFacets>(command);
-    return {
-      total: resp.total ?? 0,
-      range: resp.range ?? null,
-      days: resp.days ?? [],
-      months: resp.months ?? [],
-      years: resp.years ?? [],
-      kinds: resp.kinds ?? [],
-      labels: resp.labels ?? [],
-      truncated: resp.truncated ?? false,
-    };
+    return facetsOf(await execCommand<SubjectFacets>(command));
   } catch {
     return null;
   }
+}
+
+/** What this device kept of the answer, read last time: what the rail draws while it is asked again. */
+async function keptFacets(command: string): Promise<SubjectFacets | null> {
+  try {
+    const kept = await keptAnswer<SubjectFacets>(command);
+    return kept ? facetsOf(kept) : null;
+  } catch {
+    return null;
+  }
+}
+
+function facetsOf(resp: Partial<SubjectFacets>): SubjectFacets {
+  return {
+    total: resp.total ?? 0,
+    range: resp.range ?? null,
+    days: resp.days ?? [],
+    months: resp.months ?? [],
+    years: resp.years ?? [],
+    kinds: resp.kinds ?? [],
+    labels: resp.labels ?? [],
+    truncated: resp.truncated ?? false,
+  };
 }
 
 /**
@@ -95,6 +108,11 @@ async function fetchFacets(command: string): Promise<SubjectFacets | null> {
  * `search --facets` walks the same ordered set a page comes from and buckets the
  * dates — no enrichment, no path resolution, one pass over a list that the
  * command has materialized anyway.
+ *
+ * Over a whole archive that is still a second or more, so the answer this device
+ * kept from the last visit is given first, and the rail is drawn at once. The
+ * fresh answer replaces it when it comes only if it counts something else, so
+ * the rail moves under a drag only when what it describes did.
  */
 export function useSubjectFacets(filters: SearchFilters, enabled = true): { facets: SubjectFacets | null } {
   // The command is the key: filters arrive as a fresh object every render, and
@@ -110,9 +128,19 @@ export function useSubjectFacets(filters: SearchFilters, enabled = true): { face
     }
 
     let current = true;
+    let answered = false;
+    let shownKept: string | undefined;
     const entry = acquire(command);
+    if (entry.facets === undefined) {
+      void keptFacets(command).then((kept) => {
+        if (!current || answered || !kept) return;
+        shownKept = JSON.stringify(kept);
+        setFacets(kept);
+      });
+    }
     void entry.answer.then((answer) => {
-      if (current) setFacets(answer);
+      answered = true;
+      if (current && (shownKept === undefined || JSON.stringify(answer) !== shownKept)) setFacets(answer);
     });
     const askAgain = () => setAsked((n) => n + 1);
     watchers.add(askAgain);

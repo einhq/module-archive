@@ -238,9 +238,11 @@ function deriveSpeakersDetected(event: VfsEventInput, file: NodeSnapshot, now: n
 }
 
 /**
- * The fact revealed by detect-faces' final update of the source file. A video's only on the write
- * that set `facesAt`: what follows it (the voices tied to its faces) asks EMS, and a video's file
- * takes many later attr writes.
+ * The fact revealed by detect-faces' final update of the source file: the write that set
+ * `facesAt`. Any other update — another attr, or who may read the file — found no faces, and
+ * announcing it would start everything hanging off the fact again for each picture a chgrp or an
+ * access change walks over. A video's needs the attrs named, since what follows it (the voices tied
+ * to its faces) asks EMS.
  */
 function deriveFacesCompleted(
   event: VfsEventInput,
@@ -253,6 +255,7 @@ function deriveFacesCompleted(
   if (!isIndexableMedia(file) || !PICTURE_MIMETYPE.test(mimetype) || !facesAt) return [];
   const video = !IMAGE_MIMETYPE.test(mimetype);
   if (video && !(event.changedAttrs ?? []).includes('facesAt')) return [];
+  if (event.type === 'updated' && event.changedAttrs !== undefined && !event.changedAttrs.includes('facesAt')) return [];
 
   return [{
     type: MEDIA_EVENTS.facesCompleted,

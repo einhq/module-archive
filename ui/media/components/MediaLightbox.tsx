@@ -63,6 +63,8 @@ import {
   type ZoomState,
 } from '../lib/lightbox-zoom.ts';
 import { usePeople } from '../../people/hooks/usePeople.ts';
+import { recentPersonIds } from '../../people/lib/recent-people.ts';
+import { useAlbumPeople } from '../hooks/useAlbumPeople.ts';
 import { useUnknownPerson } from '../../people/hooks/useUnknownPeople.ts';
 import { type BeforeBirth, noticeBeforeBirth } from '../../people/lib/before-birth.ts';
 import { useAccessIds, useShortcutHelp, useShowNearby, useShowOn, useSurface, useWakeLock } from '@ein/ui/hooks';
@@ -760,6 +762,19 @@ export function MediaLightbox() {
   useEffect(() => setFollowedFacePath(null), [media?.id]);
   const followedFace = media?.type === 'video' ? currentDetails?.faces.find((face) => face.facePath === followedFacePath && face.atSeconds !== undefined) : undefined;
   const personFace = currentDetails?.faces.find((face) => face.facePath === personFacePath) ?? null;
+  // Who a face in the viewer may be, before a name is typed: a few of the people named last, then
+  // whoever is in the album's pictures, the most pictured first, then the rest of the recent ones.
+  // Not whoever is in this picture already.
+  const suggestAlbum = personFace ? albumMedia?.stackAlbumPath ?? media?.path.replace(/\/[^/]*$/, '') ?? null : null;
+  const albumPeople = useAlbumPeople(suggestAlbum);
+  const faceSuggestions = useMemo(() => {
+    if (!personFace) return [];
+    const inPicture = new Set((currentDetails?.faces ?? []).map((face) => face.personPath?.split('/').pop()).filter(Boolean));
+    const recent = recentPersonIds();
+    const ids = [...new Set([...recent.slice(0, 4), ...albumPeople.map((person) => person.value), ...recent.slice(4)])];
+    const byId = new Map(namedPeople.map((person) => [person.id, person]));
+    return ids.filter((id) => !inPicture.has(id)).map((id) => byId.get(id)).filter((person) => person !== undefined);
+  }, [personFace?.facePath, currentDetails, albumPeople, namedPeople]);
   // The text in a photo, which the bar's text button lays over it, and the sidebar's menu opens
   // for writing, in a dialog beside the picture, to whoever may write the photo. Shown or hidden,
   // it stays so from picture to picture and from visit to visit; off until first shown.
@@ -3504,7 +3519,7 @@ export function MediaLightbox() {
           onClose={() => setEditingSubtitles(false)}
         />
       )}
-      <FacePersonDialog face={personFace} named={namedPeople} onClose={() => setPersonFacePath(null)} onChanged={facePersonChanged} />
+      <FacePersonDialog face={personFace} named={namedPeople} suggested={faceSuggestions} onClose={() => setPersonFacePath(null)} onChanged={facePersonChanged} />
       <UnknownPersonModal
         person={reviewPerson}
         named={namedPeople}

@@ -84,6 +84,18 @@ Deno.test('rule: a multi-face detection completion carries the final count', asy
   assertEquals(facts[0].data?.faceCount, 3);
 });
 
+Deno.test('rule: an image written to without setting facesAt, its access or another attr, says nothing of its faces', async () => {
+  const ctx = tree({
+    [IMG]: file('f1', { facesAt: '2026-09-07T07:00:00Z', faceCount: 1 }),
+    [`${IMG}/metadata/exif`]: { id: 'e1', type: 'exif', attrs: { indexedAt: 'now', sourceSha256: 'abc' } },
+  });
+  const completed = async (input: VfsEventInput) => (await deriveEvents(input, ctx, 100)).filter((fact) => fact.type === MEDIA_EVENTS.facesCompleted);
+
+  assertEquals(await completed({ ...event('file', IMG, 'updated'), changedAttrs: [], changedProps: ['gid', 'mode', 'acl'] }), []);
+  assertEquals(await completed({ ...event('file', IMG, 'updated'), changedAttrs: ['interpretedAt'] }), []);
+  assertEquals((await completed({ ...event('file', IMG, 'updated'), changedAttrs: ['facesAt', 'faceCount'] })).length, 1);
+});
+
 Deno.test('rule: a file whose bytes changed says nothing of its old faces while it is read again', async () => {
   const ctx = tree({
     [IMG]: file('f1', { sha256: 'def', facesAt: 'then', faceCount: 2 }),

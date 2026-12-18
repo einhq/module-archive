@@ -26,6 +26,11 @@ const LABEL_HEIGHT = 30;
 const DRAG_SLOP = 3;
 
 type TimelineScrubberProps = {
+  /**
+   * What the rail is drawn from. Until it comes, a pinned rail is the page's scrollbar: its handle
+   * follows the page's scroll and a drag scrolls the page, so the rail is in place from the first
+   * frame and only gains its dates when they arrive.
+   */
   facets: (ScrubberFacets & { total?: number }) | null;
   /** Truncated ISO date of the entry currently at the top of the viewport. */
   currentDate?: string;
@@ -69,7 +74,8 @@ export function TimelineScrubber({ facets, currentDate, onSeek, onScrub, inline 
   const headerHeight = useHeaderHeight();
   const [top, setTop] = useState(headerHeight);
   const [atStart, setAtStart] = useState(false);
-  const pressRef = useRef<{ y: number; moved: boolean } | null>(null);
+  /** A press on the handle; `byScroll` when it was made before the dates came, and so drags the page's scroll. */
+  const pressRef = useRef<{ y: number; moved: boolean; byScroll: boolean } | null>(null);
   const [dragging, setDragging] = useState(false);
   const [dragSelection, setDragSelection] = useState<ScrubberSelection | undefined>(undefined);
   const [focused, setFocused] = useState(false);
@@ -155,11 +161,37 @@ export function TimelineScrubber({ facets, currentDate, onSeek, onScrub, inline 
     [facets, ascending],
   );
   const ready = Boolean(facets) && model.targets.length >= 2;
+
+  // How far down the page is, while the rail has no dates: what its handle shows meanwhile.
+  // Undefined when the page does not scroll, which leaves the handle out.
+  const [scrollFraction, setScrollFraction] = useState<number | undefined>(undefined);
+  useEffect(() => {
+    if (ready || inline) {
+      setScrollFraction(undefined);
+      return;
+    }
+    const page = document.scrollingElement ?? document.documentElement;
+    const update = () => {
+      const range = page.scrollHeight - page.clientHeight;
+      setScrollFraction(range > 0 ? Math.min(1, Math.max(0, page.scrollTop / range)) : undefined);
+    };
+    update();
+    globalThis.addEventListener('scroll', update, { passive: true });
+    const observer = new ResizeObserver(update);
+    observer.observe(document.body);
+    return () => {
+      globalThis.removeEventListener('scroll', update);
+      observer.disconnect();
+    };
+  }, [ready, inline]);
+  const byScroll = !ready && scrollFraction !== undefined;
   const shown = dragSelection?.date ?? currentDate ?? model.targets[0]?.key;
   const handleHalf = handleHeight / 2;
   const trackHeight = Math.max(0, height - handleHeight);
   const markerOnTrack = ready
     ? dragSelection ? yAtPosition(model, dragSelection.position, trackHeight) : atStart ? 0 : shown ? yAtDate(model, shown, trackHeight) : undefined
+    : byScroll
+    ? (atStart ? 0 : scrollFraction! * trackHeight)
     : undefined;
   const markerY = markerOnTrack === undefined ? undefined : handleHalf + markerOnTrack;
 
@@ -210,29 +242,39 @@ export function TimelineScrubber({ facets, currentDate, onSeek, onScrub, inline 
   // rarely the exact scroll position, so seeking on pointer-down would make a
   // plain tap jump the page. The drag begins once the pointer has travelled.
   const onPointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
-    if (!ready) return;
+    if (!ready && !byScroll) return;
     railRef.current?.focus({ preventScroll: true });
     event.currentTarget.setPointerCapture(event.pointerId);
-    pressRef.current = { y: event.clientY, moved: false };
+    pressRef.current = { y: event.clientY, moved: false, byScroll: !ready };
     setDragging(true);
-  }, [ready]);
+  }, [ready, byScroll]);
 
   const onPointerMove = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     const press = pressRef.current;
     if (!dragging || !press) return;
     if (!press.moved && Math.abs(event.clientY - press.y) < DRAG_SLOP) return;
     press.moved = true;
+    if (press.byScroll) {
+      // Before the dates come, the handle is a scrollbar's thumb: where it is on the track is
+      // how far down the page is.
+      const rect = railRef.current?.getBoundingClientRect();
+      if (!rect || trackHeight <= 0) return;
+      const fraction = Math.min(1, Math.max(0, (event.clientY - rect.top - handleHalf) / trackHeight));
+      const page = document.scrollingElement ?? document.documentElement;
+      page.scrollTo({ top: fraction * (page.scrollHeight - page.clientHeight) });
+      return;
+    }
     const selection = selectionAtEvent(event.clientY);
     setDragSelection(selection);
     applySelection(selection);
-  }, [dragging, selectionAtEvent, applySelection]);
+  }, [dragging, selectionAtEvent, applySelection, trackHeight, handleHalf]);
 
   const endDrag = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     if (!dragging) return;
     const press = pressRef.current;
     pressRef.current = null;
     setDragging(false);
-    if (!press?.moved) return;
+    if (!press?.moved || press.byScroll) return;
     const selection = selectionAtEvent(event.clientY) ?? dragSelection;
     applySelection(selection, true);
   }, [dragging, dragSelection, selectionAtEvent, applySelection]);
@@ -372,9 +414,9 @@ export function TimelineScrubber({ facets, currentDate, onSeek, onScrub, inline 
               borderRight: 'none',
               transition: dragging ? 'opacity 140ms ease' : 'top 100ms ease, box-shadow 140ms ease, opacity 140ms ease',
               zIndex: 1,
-              pointerEvents: ready ? 'auto' : 'none',
+              pointerEvents: ready || byScroll ? 'auto' : 'none',
               touchAction: 'none',
-              cursor: ready ? 'ns-resize' : 'default',
+              cursor: ready || byScroll ? 'ns-resize' : 'default',
             }}
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}

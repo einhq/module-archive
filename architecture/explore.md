@@ -361,7 +361,10 @@ fragmentation; ordinary albums keep their more useful day headings.
 `MediaTimeline` over `search`, with the timeline's adaptive rail. The rail is sized by `search --facets`, which walks the
 same ordered set a page comes from and buckets the dates (no enrichment, no path resolution, one pass
 over a list the command has materialized anyway); `facets` cannot answer it, being a
-corpus-wide aggregate with no subject, container or month. For paged fallbacks, seeking sets
+corpus-wide aggregate with no subject, container or month. Over the whole timeline the store counts
+it in two passes asked together (type, mimetype and day in one, labels in the other), about a second
+on a large archive, so the rail first draws what this device kept of the last answer (`keptAnswer`,
+the reader's own) and takes the fresh one when it comes only if it counts something else. For paged fallbacks, seeking sets
 `search --at <date>` and the answer reports the `offset` it started from. **Climbing back up is a
 smaller offset, not a second direction**: the cursor is already a position in a materialized order,
 so the page above is the one starting `limit` earlier, arriving in the order the list already has —
