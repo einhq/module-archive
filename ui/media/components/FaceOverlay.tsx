@@ -144,6 +144,8 @@ type FaceOverlayProps = {
   onRemoveFace?: (facePath: string) => Promise<void>;
   /** Ask who a face is, from its path: what edit mode's selected face does, and a face with no person at all is opened with. */
   onChangePerson?: (facePath: string) => void;
+  /** Ask who an unnamed face is, and whoever else its unidentified person is: what its name opens, when given. */
+  onNameFace?: (facePath: string) => void;
   onDraftChange?: (ready: boolean) => void;
   /** The selected box takes Enter, Delete and Escape; false while something over the lightbox has the keyboard. */
   draftKeys?: boolean;
@@ -186,6 +188,7 @@ export function FaceOverlay(
     onUpdateFace,
     onRemoveFace,
     onChangePerson,
+    onNameFace,
     onDraftChange,
     draftKeys = true,
   }: FaceOverlayProps,
@@ -233,6 +236,7 @@ export function FaceOverlay(
     // The route takes the person's directory name. Neither `personPath` itself (a VFS path no page
     // answers to) nor `personId` (the node's ULID, which the person page cannot look up) will do.
     if (face.named && face.personPath) onOpenPerson(`/people/${encodeURIComponent(face.personPath.split('/').pop() ?? face.personPath)}`);
+    else if (onNameFace) onNameFace(face.facePath);
     else if (face.personId) onReviewUnknown(face.personId);
     else onChangePerson?.(face.facePath);
   };
@@ -405,7 +409,7 @@ export function FaceOverlay(
         const selected = pendingDraft?.face?.facePath === face.facePath;
         const shown = allShown || active;
         // A face with no person is asked about by its own path, when whoever looks may answer.
-        const opens = !drawing && !labelsOnly && (face.named ? Boolean(face.personPath) : Boolean(face.personId) || Boolean(onChangePerson));
+        const opens = !drawing && !labelsOnly && (face.named ? Boolean(face.personPath) : Boolean(face.personId) || Boolean(onNameFace) || Boolean(onChangePerson));
         // Only a name on show is a link: a hidden one under a finger, which hovers nothing, is not.
         const nameLink = opens && shown && !linked;
         const label = (

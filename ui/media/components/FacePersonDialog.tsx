@@ -1,65 +1,112 @@
-import { Dialog, DialogActions, TablerIcon } from '@ein/ui/components';
-import { Box, Button, Group, Stack, Text } from '@mantine/core';
-import { useEffect, useMemo, useState } from 'react';
+import { CoverAvatar, Dialog, DialogActions, TablerIcon } from '@ein/ui/components';
+import { Box, Button, Divider, Group, ScrollArea, SegmentedControl, Stack, Text, UnstyledButton } from '@mantine/core';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { PEOPLE_ROOT } from '@archive/paths';
-import { execCommand } from '@ein/ui/signals';
+import { execCommand, notify } from '@ein/ui/signals';
 import { shq } from '@ein/ui/lib';
 import type { MediaFace } from '../hooks/useMediaDetails.ts';
 import { useEscapeCloses } from '../hooks/useEscapeCloses.ts';
 import type { PersonEntry } from '../../people/hooks/usePeople.ts';
+import { useUnknownPerson } from '../../people/hooks/useUnknownPeople.ts';
 import { detachFromPerson, type RematchedFace, rematchFaces } from '../../people/lib/person-detach.ts';
 import { FaceCrop } from '../../people/components/FaceCrop.tsx';
-import { QuickName } from '../../people/components/QuickName.tsx';
+import { QuickName, usePersonLines } from '../../people/components/QuickName.tsx';
 
 /** Where the face went. */
 export type FacePersonChange =
-  /** To someone already named, or to a new person under the name given. */
-  | { kind: 'person' }
+  /** To someone already named, or to a new person under the name given; for the whole person, when `all`. */
+  | { kind: 'person'; all?: boolean }
   /** A new unidentified person, still to be named. */
   | { kind: 'new-person'; personId: string }
   /** Wherever recognition placed it; null when it stayed unassigned. */
   | { kind: 'rematch'; person: RematchedFace['person'] }
-  /** Said not to be a person: a detected face is hidden and left alone, a tag is removed. */
-  | { kind: 'not-a-person'; removed: boolean };
+  /** Said not to be a person: a detected face is hidden and left alone, a tag is removed; `all`, the whole person. */
+  | { kind: 'not-a-person'; removed: boolean; all?: boolean };
+
+/** What the dialog's answers apply to: the face alone, or the unidentified person it is one face of. */
+export type FaceScope = 'face' | 'person';
 
 type Props = {
   /** The face being decided; null when the dialog is closed. */
   face: MediaFace | null;
+  /** What the answers apply to as the dialog opens, when the face is one of an unidentified person's many. */
+  scope: FaceScope;
   /** People who already have a name, to pick from. */
   named: PersonEntry[];
-  /** Offered before a name is typed: whoever was named last and whoever is in the album. */
+  /** Shown as faces below the name box: whoever was named last and whoever is in the album. */
   suggested?: PersonEntry[];
   onClose: () => void;
-  /** After the face has moved, before the dialog closes. */
+  /** After the face, or its person, has moved, before the dialog closes. */
   onChanged: (change: FacePersonChange) => Promise<void> | void;
+  /** The whole unidentified person: name them, fold them into someone, or say they are not a person. */
+  onNamePerson: (path: string, name: string) => Promise<string>;
+  onMergePerson: (srcPath: string, dstPath: string) => Promise<void>;
+  onDiscardPerson: (path: string) => Promise<void>;
+  /** Opens the review of every face and recording of the unidentified person. */
+  onReview: (personId: string) => void;
 };
 
+/** A suggested person's picture. */
+const TILE_SIZE = 64;
+
 /**
- * Who one face in a photo is, when recognition, or a person, got it wrong.
+ * Who a face in the viewer is: the one dialog for it, whether its name, its row in the sidebar or
+ * the face editor opens it.
  *
- * The lightbox's face editor opens it for the selected box, and a face with no person at all opens
- * it too. It asks as the dialog of an unidentified person does, with the same box (`QuickName`): a
- * name nobody has makes the face a new person by that name, someone already named takes the face.
- * Beside it, the rest of `person-detach`'s answers, as the person page's "Not …" offers them for
- * many faces at once: someone new to name later, recognition's choice for a detected face (which
- * has a vector), or not a person.
+ * One box (`QuickName`) answers: a name nobody has makes a new person by that name, someone already
+ * named takes it. When the face is one of an unidentified person's several, the answers apply to
+ * all of their faces or to this one alone, as the switch above the box says: all, as the person's
+ * name opens it; this face, as the face editor does, which is there to correct one box. Below the
+ * box, the people the viewer guesses at, as faces to click. Beside it, the rest of
+ * `person-detach`'s answers for one face — someone new to name later, recognition's choice for a
+ * detected face (which has a vector), or not a person — or, for the whole person, not a person and
+ * the review of every face and recording they hold.
  */
-export function FacePersonDialog({ face, named, suggested, onClose, onChanged }: Props) {
+export function FacePersonDialog(
+  { face, scope: openScope, named, suggested = [], onClose, onChanged, onNamePerson, onMergePerson, onDiscardPerson, onReview }: Props,
+) {
   const [busy, setBusy] = useState<'name' | 'new-person' | 'rematch' | 'not-a-person' | null>(null);
   /** The name box asks whether to make a new person, and owns Escape meanwhile. */
   const [askingNew, setAskingNew] = useState(false);
+  /** Whether the whole person is not a person, asked first. */
+  const [discarding, setDiscarding] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [value, setValue] = useState('');
+  const saveRef = useRef<HTMLButtonElement>(null);
 
   const facePath = face?.facePath;
-  useEffect(() => setError(null), [facePath]);
+  const unknownId = face?.unnamed ? face.personId : undefined;
+  const { person: unknown } = useUnknownPerson(unknownId);
+  // The person's count, once read, for a person of one face has nothing to choose between.
+  const faceCount = unknown?.id === unknownId ? unknown?.faceCount ?? 0 : 0;
+  const choosesScope = Boolean(unknownId) && faceCount > 1;
+  const [scope, setScope] = useState<FaceScope>(openScope);
+  // A person of one face is the face: naming the person is naming it, and keeps no empty person
+  // behind, while the face's other answers stay the face's.
+  const all = Boolean(unknownId) && (scope === 'person' || faceCount === 1);
+  /** The buttons answer for the whole person: one of several faces, or still being counted. */
+  const allButtons = Boolean(unknownId) && scope === 'person' && faceCount !== 1;
+  const voiceCount = unknown?.id === unknownId ? unknown?.voiceCount ?? 0 : 0;
+  useEffect(() => {
+    setError(null);
+    setValue('');
+    setScope(openScope);
+  }, [facePath, openScope]);
 
   // Whoever it is now is no answer.
   const others = useMemo(() => named.filter((person) => `${PEOPLE_ROOT}/${person.id}` !== face?.personPath), [named, face?.personPath]);
+  const lines = usePersonLines(others);
+  const lineOf = useMemo(() => new Map([...lines].map(([line, person]) => [person.id, line])), [lines]);
+  const tiles = useMemo(() => suggested.filter((person) => lineOf.has(person.id)), [suggested, lineOf]);
 
   const opened = face !== null;
-  useEffect(() => setAskingNew(false), [opened]);
-  // Escape closes this dialog alone.
-  useEscapeCloses(opened && !askingNew, onClose);
+  useEffect(() => {
+    setAskingNew(false);
+    setDiscarding(false);
+  }, [opened]);
+  // Escape closes this dialog alone; the question over it closes first.
+  useEscapeCloses(opened && !askingNew && !discarding, onClose);
+  useEscapeCloses(discarding, () => setDiscarding(false));
 
   /** One of the buttons' answers, its error shown here; the box's are its own. */
   const answer = async (kind: 'new-person' | 'rematch' | 'not-a-person') => {
@@ -67,7 +114,11 @@ export function FacePersonDialog({ face, named, suggested, onClose, onChanged }:
     setBusy(kind);
     setError(null);
     try {
-      if (kind === 'rematch') {
+      if (kind === 'not-a-person' && allButtons && face.personPath) {
+        await onDiscardPerson(face.personPath);
+        notify({ message: `${face.personName ?? 'The person'} is not a person: removed`, color: 'green' });
+        await onChanged({ kind: 'not-a-person', removed: false, all: true });
+      } else if (kind === 'rematch') {
         const [placed] = await rematchFaces(execCommand, [face.facePath]);
         await onChanged({ kind: 'rematch', person: placed?.person ?? null });
       } else if (kind === 'not-a-person') {
@@ -85,16 +136,24 @@ export function FacePersonDialog({ face, named, suggested, onClose, onChanged }:
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(null);
+      setDiscarding(false);
     }
   };
 
   const toPerson = async (person: PersonEntry) => {
     if (!face) return;
-    await detachFromPerson(execCommand, [face.facePath], { kind: 'person', path: `${PEOPLE_ROOT}/${person.id}` });
-    await onChanged({ kind: 'person' });
+    const to = `${PEOPLE_ROOT}/${person.id}`;
+    if (all && face.personPath) await onMergePerson(face.personPath, to);
+    else await detachFromPerson(execCommand, [face.facePath], { kind: 'person', path: to });
+    await onChanged({ kind: 'person', all });
   };
   const toNewName = async (name: string) => {
     if (!face) return;
+    if (all && face.personPath) {
+      const path = await onNamePerson(face.personPath, name);
+      await onChanged({ kind: 'person', all: true });
+      return path;
+    }
     const created = await detachFromPerson(execCommand, [face.facePath], { kind: 'new-person' });
     if (!created?.path) throw new Error('person-detach did not report the person it created');
     const result = await execCommand<{ path: string }>(`person-name ${shq(created.path)} --name ${shq(name)}`);
@@ -102,29 +161,57 @@ export function FacePersonDialog({ face, named, suggested, onClose, onChanged }:
     return result.path;
   };
 
+  /** A suggested face fills the box, and Enter or its button saves, as a person clicked in its list does. */
+  const fill = (person: PersonEntry) => {
+    setValue(lineOf.get(person.id) ?? person.name);
+    // To the button once it is enabled, not the box, whose list would open over the faces.
+    setTimeout(() => saveRef.current?.focus());
+  };
+
+  const subtitle = !face
+    ? undefined
+    : face.unnamed
+    ? `${face.personName ?? 'Unidentified'}${faceCount > 1 ? ` · ${faceCount} faces` : ''}`
+    : face.personName
+    ? `Now marked as ${face.personName}`
+    : 'Not marked as anyone';
+
   return (
     <Dialog
       opened={opened}
       onClose={onClose}
       closeOnEscape={false}
       title='Who is this?'
-      subtitle={face?.personName ? `Now marked as ${face.personName}` : 'Not marked as anyone'}
+      subtitle={subtitle}
       icon='user-edit'
       pattern='person'
-      size='md'
+      size='lg'
       // Above the lightbox, as its other dialogs are.
       zIndex={300}
     >
       {face && (
         <Stack gap='md'>
+          {choosesScope && (
+            <SegmentedControl
+              value={scope}
+              onChange={(next) => setScope(next as FaceScope)}
+              disabled={busy !== null}
+              data={[
+                { value: 'person', label: `All ${faceCount} faces of ${face.personName ?? 'this person'}` },
+                { value: 'face', label: 'This face only' },
+              ]}
+            />
+          )}
           <Group wrap='nowrap' align='flex-end'>
             <FaceCrop facePath={face.facePath} size={72} alt={face.personName ?? 'Face'} />
             <Box flex={1}>
               <QuickName
                 form
-                label='Their name'
+                label={all && faceCount > 1 ? 'Their name, for every face' : 'Their name'}
                 named={others}
-                suggested={suggested}
+                value={value}
+                onValueChange={setValue}
+                buttonRef={saveRef}
                 onConfirming={setAskingNew}
                 onPick={toPerson}
                 onNew={toNewName}
@@ -133,18 +220,61 @@ export function FacePersonDialog({ face, named, suggested, onClose, onChanged }:
               />
             </Box>
           </Group>
+          {tiles.length > 0 && (
+            <>
+              <Divider label='Named lately, or in this album' labelPosition='left' />
+              <ScrollArea.Autosize mah={TILE_SIZE * 3 + 90} type='auto' offsetScrollbars>
+                <Group gap='sm' align='flex-start'>
+                  {tiles.map((person) => {
+                    const line = lineOf.get(person.id);
+                    const picked = value === line;
+                    return (
+                      <UnstyledButton
+                        key={person.id}
+                        onClick={() => fill(person)}
+                        disabled={busy !== null}
+                        title={line}
+                        aria-pressed={picked}
+                        w={TILE_SIZE + 16}
+                        p={4}
+                        style={{
+                          borderRadius: 'var(--mantine-radius-md)',
+                          outline: picked ? '2px solid var(--mantine-primary-color-filled)' : undefined,
+                          background: picked ? 'var(--mantine-primary-color-light)' : undefined,
+                        }}
+                      >
+                        <Stack gap={4} align='center'>
+                          <CoverAvatar
+                            path={`${PEOPLE_ROOT}/${person.id}`}
+                            size={TILE_SIZE}
+                            color='grape'
+                            alt=''
+                            fallback={<TablerIcon name='user' size={28} />}
+                          />
+                          <Text size='xs' ta='center' lineClamp={2} style={{ wordBreak: 'break-word' }}>{person.name}</Text>
+                        </Stack>
+                      </UnstyledButton>
+                    );
+                  })}
+                </Group>
+              </ScrollArea.Autosize>
+            </>
+          )}
+          <Divider />
           <Group gap='xs'>
-            <Button
-              variant='light'
-              leftSection={<TablerIcon name='user-plus' size={16} />}
-              title='Nobody named yet: the face becomes a new unidentified person, to name now or later'
-              loading={busy === 'new-person'}
-              disabled={busy !== null && busy !== 'new-person'}
-              onClick={() => void answer('new-person')}
-            >
-              Someone new
-            </Button>
-            {face.hasFace && (
+            {!all && (
+              <Button
+                variant='light'
+                leftSection={<TablerIcon name='user-plus' size={16} />}
+                title='Nobody named yet: the face becomes a new unidentified person, to name now or later'
+                loading={busy === 'new-person'}
+                disabled={busy !== null && busy !== 'new-person'}
+                onClick={() => void answer('new-person')}
+              >
+                Someone new
+              </Button>
+            )}
+            {!allButtons && face.hasFace && (
               <Button
                 variant='light'
                 leftSection={<TablerIcon name='sparkles' size={16} />}
@@ -162,20 +292,60 @@ export function FacePersonDialog({ face, named, suggested, onClose, onChanged }:
               variant='light'
               color='orange'
               leftSection={<TablerIcon name='user-x' size={16} />}
-              title={face.hasFace ? 'A hand, a statue, a pattern: the face is hidden here, and recognition leaves it alone' : 'The box is deleted from the photo'}
+              title={allButtons
+                ? 'Every face and recording of theirs loses its identity, and the person is removed'
+                : face.hasFace
+                ? 'A hand, a statue, a pattern: the face is hidden here, and recognition leaves it alone'
+                : 'The box is deleted from the photo'}
               loading={busy === 'not-a-person'}
               disabled={busy !== null && busy !== 'not-a-person'}
-              onClick={() => void answer('not-a-person')}
+              onClick={() => allButtons ? setDiscarding(true) : void answer('not-a-person')}
             >
-              {face.hasFace ? 'Not a person' : 'Remove the tag'}
+              {allButtons || face.hasFace ? 'Not a person' : 'Remove the tag'}
             </Button>
           </Group>
           {error && <Text size='sm' c='red'>{error}</Text>}
         </Stack>
       )}
       <DialogActions>
+        {unknownId && (faceCount > 1 || voiceCount > 0) && (
+          <Button
+            variant='subtle'
+            mr='auto'
+            leftSection={<TablerIcon name='layout-grid' size={16} />}
+            disabled={busy !== null}
+            title='Every face and recording of theirs, to split off the ones that are someone else'
+            onClick={() => {
+              onClose();
+              onReview(unknownId);
+            }}
+          >
+            {faceCount > 1 ? `See all ${faceCount} faces` : 'See all of them'}
+          </Button>
+        )}
         <Button variant='default' onClick={onClose} disabled={busy !== null}>Cancel</Button>
       </DialogActions>
+      <Dialog
+        opened={discarding}
+        onClose={() => setDiscarding(false)}
+        closeOnEscape={false}
+        title='Not a person?'
+        icon='user-x'
+        pattern='person'
+        size='md'
+        floating
+        zIndex={400}
+      >
+        <Text size='sm'>
+          {faceCount > 1 ? `All ${faceCount} faces` : 'The face'} of{' '}
+          <b>{face?.personName}</b>, and any recordings they are heard in, lose their identity and are locked, so recognition leaves them alone from now on.{' '}
+          <b>{face?.personName}</b> is removed. The photos and recordings themselves are untouched.
+        </Text>
+        <DialogActions>
+          <Button variant='default' onClick={() => setDiscarding(false)}>Cancel</Button>
+          <Button color='orange' data-autofocus loading={busy === 'not-a-person'} onClick={() => void answer('not-a-person')}>Not a person</Button>
+        </DialogActions>
+      </Dialog>
     </Dialog>
   );
 }

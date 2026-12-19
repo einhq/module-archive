@@ -18,8 +18,20 @@ type PropagateOptions = {
   threshold: number;
   /** Winning person's total vote weight must exceed the runner-up's by this factor. */
   minMargin: number;
-  /** Minimum winning vote weight required to assign at all. */
+  /** Minimum summed similarity of the winner's voters, unweighted, required to assign at all. */
   minVotes: number;
+  /**
+   * Minimum share (0..1) of the face's whole weighted vote the winner must hold. The margin alone
+   * lets a person with many faces win a face that looks faintly like everyone: a junk detection's
+   * neighbours are mostly the most-pictured person's, a runner-up's few votes are not enough to
+   * stop it, and the winner's share says how split the vote really was (EIN-2108). Defaults to 0.
+   */
+  minShare?: number;
+  /**
+   * How much a tagged face's vote counts (0..1), by its id; 1 when absent. Faces recognition tagged
+   * itself vote for less than those a person decided, so one wrong match does not recruit the next.
+   */
+  voterWeight?: ReadonlyMap<string, number>;
   /**
    * Minimum similarity for two *untagged* faces to land in the same cluster.
    * Defaults to `threshold`.
@@ -41,7 +53,7 @@ type PropagateOptions = {
 type FaceAssignment = {
   faceId: string;
   personId: string;
-  /** Winning person's share of this face's total vote weight (0..1). */
+  /** Winning person's share of this face's total weighted vote (0..1). */
   confidence: number;
   /** Number of tagged neighbours that voted for the winner. */
   votes: number;
@@ -118,14 +130,15 @@ export const propagateLabels = (
   opts: PropagateOptions,
 ): PropagateResult => {
   const clusterThreshold = opts.clusterThreshold ?? opts.threshold;
-  // faceId -> (personId -> summed similarity weight) for untagged faces
-  const votes = new Map<string, Map<string, { weight: number; count: number }>>();
-  const addVote = (faceId: string, personId: string, sim: number) => {
+  // faceId -> (personId -> weighted and plain summed similarity) for untagged faces
+  const votes = new Map<string, Map<string, { weight: number; sum: number; count: number }>>();
+  const addVote = (faceId: string, voter: string, personId: string, sim: number) => {
     if (opts.rejected?.get(faceId)?.has(personId)) return;
     const tally = votes.get(faceId) ?? new Map();
     votes.set(faceId, tally);
-    const cur = tally.get(personId) ?? { weight: 0, count: 0 };
-    cur.weight += sim;
+    const cur = tally.get(personId) ?? { weight: 0, sum: 0, count: 0 };
+    cur.weight += sim * (opts.voterWeight?.get(voter) ?? 1);
+    cur.sum += sim;
     cur.count += 1;
     tally.set(personId, cur);
   };
@@ -135,8 +148,8 @@ export const propagateLabels = (
     if (!(e.sim >= opts.threshold)) continue;
     const pa = labeledPerson.get(e.a);
     const pb = labeledPerson.get(e.b);
-    if (pa && !pb) addVote(e.b, pa, e.sim);
-    else if (pb && !pa) addVote(e.a, pb, e.sim);
+    if (pa && !pb) addVote(e.b, e.a, pa, e.sim);
+    else if (pb && !pa) addVote(e.a, e.b, pb, e.sim);
     // both untagged -> may form a cluster, on the stricter grouping bar
     else if (!pa && !pb && e.sim >= clusterThreshold) uf.union(e.a, e.b);
   }
@@ -144,22 +157,24 @@ export const propagateLabels = (
   const assignments: FaceAssignment[] = [];
   const assigned = new Set<string>();
   for (const [faceId, tally] of votes) {
-    let top: { personId: string; weight: number; count: number } | undefined;
+    let top: { personId: string; weight: number; sum: number; count: number } | undefined;
     let secondWeight = 0;
     let total = 0;
     for (const [personId, v] of tally) {
       total += v.weight;
       if (!top || v.weight > top.weight) {
         if (top) secondWeight = Math.max(secondWeight, top.weight);
-        top = { personId, weight: v.weight, count: v.count };
+        top = { personId, ...v };
       } else {
         secondWeight = Math.max(secondWeight, v.weight);
       }
     }
     if (!top) continue;
-    if (top.weight < opts.minVotes) continue;
+    if (top.sum < opts.minVotes) continue;
     if (secondWeight > 0 && top.weight < secondWeight * opts.minMargin) continue;
-    assignments.push({ faceId, personId: top.personId, confidence: total > 0 ? top.weight / total : 1, votes: top.count });
+    const share = total > 0 ? top.weight / total : 1;
+    if (share < (opts.minShare ?? 0)) continue;
+    assignments.push({ faceId, personId: top.personId, confidence: share, votes: top.count });
     assigned.add(faceId);
   }
 

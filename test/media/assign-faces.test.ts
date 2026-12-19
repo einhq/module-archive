@@ -194,7 +194,7 @@ Deno.test({
     await t.step('a small low-confidence face may attach but never seeds a person', async () => {
       await makeImage('/img/7.jpg');
       // A background face in a crowd: too small and uncertain to be an identity.
-      await addFace('/img/7.jpg', 'face-0', dir(3), { confidence: 0.55, size: 0.02 });
+      await addFace('/img/7.jpg', 'face-0', dir(3), { confidence: 0.55, size: 0.045 });
 
       const before = (await unknownPeople()).length;
       const res = await client.execJson<Summary>('assign-faces /img/7.jpg');
@@ -204,10 +204,43 @@ Deno.test({
 
       // ...but the same face still joins someone it clearly matches.
       await makeImage('/img/8.jpg');
-      await addFace('/img/8.jpg', 'face-0', near(ANNA, 6), { confidence: 0.55, size: 0.02 });
+      await addFace('/img/8.jpg', 'face-0', near(ANNA, 6), { confidence: 0.55, size: 0.045 });
       const res2 = await client.execJson<Summary>('assign-faces /img/8.jpg');
       assertEquals(res2.attached, 1);
       assertEquals((await attrsOf('/img/8.jpg/regions/face-0')).personId, annaId);
+    });
+
+    await t.step('a face too small to tell anyone by joins nobody, however alike', async () => {
+      // 20 px across: its likeness to Anna is noise, and the most-pictured person would collect it.
+      await makeImage('/img/tiny.jpg');
+      await addFace('/img/tiny.jpg', 'face-0', near(ANNA, 4), { confidence: 0.95, size: 0.02 });
+      const res = await client.execJson<Summary>('assign-faces /img/tiny.jpg');
+      assertEquals(res.attached, 0);
+      assertEquals(res.results[0].reason, 'skipped-gate');
+      assertEquals((await attrsOf('/img/tiny.jpg/regions/face-0')).personId ?? null, null);
+    });
+
+    await t.step('--reassign leaves a face that no longer wins its person unidentified', async () => {
+      // A face an older run put on Anna that looks like nobody: it loses her and starts nobody.
+      await makeImage('/img/re-1.jpg');
+      const stray = await addFace('/img/re-1.jpg', 'face-0', CARL.map((v) => -v), { confidence: 0.95 });
+      await vfs.update(ADMIN_ACCESS, stray, { attrs: { personId: annaId, personSource: 'auto', personConfidence: 0.4 } });
+      // A face that started its own person, with nobody else like it: it stays theirs.
+      await makeImage('/img/re-2.jpg');
+      const seed = await addFace('/img/re-2.jpg', 'face-0', DORA.map((v) => -v), { confidence: 0.95 });
+      await client.execJson<Summary>('assign-faces /img/re-2.jpg');
+      const seeded = (await attrsOf(seed)).personId;
+      const before = (await unknownPeople()).length;
+
+      const res = await client.execJson<Summary & { unassigned: number }>('assign-faces --reassign /img/re-1.jpg');
+      assertEquals([res.unassigned, res.created, res.results[0].reason], [1, 0, 'unassigned']);
+      const attrs = await attrsOf(stray);
+      assertEquals([attrs.personId ?? null, attrs.personSource ?? null], [null, null]);
+
+      const kept = await client.execJson<Summary>('assign-faces --reassign /img/re-2.jpg');
+      assertEquals(kept.results[0].reason, 'skipped-assigned');
+      assertEquals((await attrsOf(seed)).personId, seeded);
+      assertEquals((await unknownPeople()).length, before);
     });
 
     await t.step('the size gate reads the box against the rotated frame', async () => {

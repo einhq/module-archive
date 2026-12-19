@@ -398,6 +398,8 @@ export type FileSetSpeakerResult = {
 
 /** `face-add`: the face created on a picture by hand, and the person it went to. */
 export type FaceAddResult = {
+  /** The new face's region. */
+  facePath: string;
   personId: string;
   /** On a video: the second the box was drawn at. */
   atSeconds?: number;

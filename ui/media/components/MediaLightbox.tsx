@@ -105,7 +105,7 @@ import { AudioPlayer } from './AudioPlayer.tsx';
 import { DocumentReader } from './DocumentReader.tsx';
 import { FaceOverlay, toFaceMarks } from './FaceOverlay.tsx';
 import { VideoFaces } from './VideoFaces.tsx';
-import { type FacePersonChange, FacePersonDialog } from './FacePersonDialog.tsx';
+import { type FacePersonChange, FacePersonDialog, type FaceScope } from './FacePersonDialog.tsx';
 import { MediaSidebar, SIDEBAR_WIDTH } from './MediaSidebar.tsx';
 import './lightbox-side.css';
 import { SubtitleEditDialog } from './SubtitleEditDialog.tsx';
@@ -698,6 +698,18 @@ export function MediaLightbox() {
   const [faceMessage, setFaceMessage] = useState<{ color?: 'red' | 'orange'; text: string } | null>(null);
   /** The face whose person is being changed, by its region path. */
   const [personFacePath, setPersonFacePath] = useState<string | null>(null);
+  /** Whether the face's dialog answers for its whole unidentified person as it opens, or for the face alone. */
+  const [personFaceScope, setPersonFaceScope] = useState<FaceScope>('face');
+  /** The face editor's: this one box is wrong. */
+  const correctFace = useCallback((facePath: string) => {
+    setPersonFaceScope('face');
+    setPersonFacePath(facePath);
+  }, []);
+  /** A face's name, or its row in the sidebar: who they are, in every face of theirs. */
+  const nameFace = useCallback((facePath: string) => {
+    setPersonFaceScope('person');
+    setPersonFacePath(facePath);
+  }, []);
   const media = stackPreview ?? albumMedia;
   // A screen near the browser is handed only video, so a picture goes to one as this page, as a screen shows it.
   const showTarget = media && {
@@ -1221,16 +1233,15 @@ export function MediaLightbox() {
       if (result.cropError) {
         setFaceMessage({ color: 'orange', text: 'Face added; its preview crop still needs regeneration.' });
       }
-      // The established review dialog already owns both follow-up choices: give the person a
-      // name, or merge this one-face unknown into somebody who already exists.
-      setReviewPersonId(result.personId);
+      // Who the new face is, in its own dialog.
+      nameFace(result.facePath);
     } catch (error) {
       setFaceMessage({ color: 'red', text: error instanceof Error ? error.message : String(error) });
       throw error;
     } finally {
       setSavingFace(false);
     }
-  }, [media, refetch]);
+  }, [media, refetch, nameFace]);
 
   const updateFace = useCallback(async (facePath: string, box: { x: number; y: number; width: number; height: number }) => {
     setSavingFace(true);
@@ -1269,10 +1280,15 @@ export function MediaLightbox() {
     setFaceMessage(null);
     await refetch();
     if (change.kind === 'new-person') {
-      // Named in the review dialog, as a face drawn by hand is.
-      setReviewPersonId(change.personId);
+      setFaceMessage({ text: 'The face is a new unidentified person, to name now or later.' });
     } else if (change.kind === 'not-a-person') {
-      setFaceMessage({ text: change.removed ? 'Tag removed.' : 'Marked as not a person: it is hidden, and recognition leaves it alone.' });
+      setFaceMessage({
+        text: change.all
+          ? 'Marked as not a person: their faces are hidden, and recognition leaves them alone.'
+          : change.removed
+          ? 'Tag removed.'
+          : 'Marked as not a person: it is hidden, and recognition leaves it alone.',
+      });
     } else if (change.kind === 'rematch') {
       const person = change.person;
       setFaceMessage({
@@ -2695,7 +2711,8 @@ export function MediaLightbox() {
       onHoverFace={setHoveredFace}
       onNavigate={goTo}
       onReviewUnknown={setReviewPersonId}
-      onChangePerson={canEdit ? setPersonFacePath : undefined}
+      onChangePerson={canEdit ? correctFace : undefined}
+      onNameFace={canEdit ? nameFace : undefined}
       onShowFace={media.type === 'video' ? followFace : undefined}
       followedFace={followedFacePath}
       canEdit={canEdit}
@@ -3094,7 +3111,8 @@ export function MediaLightbox() {
                         saving={savingFace}
                         onCreateFace={createFace}
                         onRemoveFace={removeFace}
-                        onChangePerson={canEdit ? setPersonFacePath : undefined}
+                        onChangePerson={canEdit ? correctFace : undefined}
+                        onNameFace={canEdit ? nameFace : undefined}
                         onDraftChange={setFaceDraftReady}
                         draftKeys={faceLayerKeys}
                       />
@@ -3203,7 +3221,8 @@ export function MediaLightbox() {
                   onCreateFace={createFace}
                   onUpdateFace={updateFace}
                   onRemoveFace={removeFace}
-                  onChangePerson={canEdit ? setPersonFacePath : undefined}
+                  onChangePerson={canEdit ? correctFace : undefined}
+                  onNameFace={canEdit ? nameFace : undefined}
                   onDraftChange={setFaceDraftReady}
                   draftKeys={faceLayerKeys}
                 />
@@ -3519,7 +3538,18 @@ export function MediaLightbox() {
           onClose={() => setEditingSubtitles(false)}
         />
       )}
-      <FacePersonDialog face={personFace} named={namedPeople} suggested={faceSuggestions} onClose={() => setPersonFacePath(null)} onChanged={facePersonChanged} />
+      <FacePersonDialog
+        face={personFace}
+        scope={personFaceScope}
+        named={namedPeople}
+        suggested={faceSuggestions}
+        onClose={() => setPersonFacePath(null)}
+        onChanged={facePersonChanged}
+        onNamePerson={nameReviewedPerson}
+        onMergePerson={mergeReviewedPerson}
+        onDiscardPerson={discardReviewedPerson}
+        onReview={setReviewPersonId}
+      />
       <UnknownPersonModal
         person={reviewPerson}
         named={namedPeople}

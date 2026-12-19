@@ -1,5 +1,5 @@
 import { Autocomplete, Button, Group, Loader, type OptionsFilter, Text } from '@mantine/core';
-import { type KeyboardEvent, useMemo, useRef, useState } from 'react';
+import { type KeyboardEvent, type Ref, useMemo, useRef, useState } from 'react';
 import { Dialog, DialogActions } from '@ein/ui/components';
 import { PEOPLE_ROOT } from '@archive/paths';
 import { byNameMatch, namesHaveWords, nameWords } from '@archive/people/name-match';
@@ -17,11 +17,11 @@ type Props = {
   onPick: (person: PersonEntry) => Promise<void>;
   /** A name nobody has yet, once its new person is confirmed; the new person's path, when known. */
   onNew: (name: string) => Promise<string | void>;
-  /**
-   * People offered before anything is typed, in this order: the viewer's guesses at who a face is.
-   * Without them the list stays shut until something is typed.
-   */
-  suggested?: PersonEntry[];
+  /** What the box holds, when the caller fills it too (the viewer's suggested faces); kept here otherwise. */
+  value?: string;
+  onValueChange?: (value: string) => void;
+  /** The form's button, for a caller that fills the box to hand the keyboard to, so Enter saves. */
+  buttonRef?: Ref<HTMLButtonElement>;
   /** Told when the question whether to make a new person opens and closes, which owns Escape meanwhile. */
   onConfirming?: (open: boolean) => void;
   /** Told once a person has been picked or a name given. */
@@ -38,23 +38,11 @@ type Props = {
 };
 
 /**
- * "Who is this?", for an unidentified person or for one face. Nothing is saved until Enter or the
- * form's button: a person clicked in the list only fills the box, while Enter on one highlighted with
- * the arrows saves at once. A name that is someone already named picks them; any other name asks
- * first whether to make a new person by it. What either does is the caller's: name the person or fold
- * them into someone, or move the face. The list shows each person's full name beside the one they go
- * by, and their picture. On a card it is the box alone, and a click in it stays in it, so it does not
- * open the card.
+ * Each person by the line the name box lists them as — "name (full name)" — kept apart when two
+ * would read the same.
  */
-export function QuickName({ named, onPick, onNew, onDone, onBusy, suggested, onConfirming, form = false, label = 'Who is this?' }: Props) {
-  const [value, setValue] = useState('');
-  const [busy, setBusy] = useState(false);
-  /** The new name waiting to be confirmed. */
-  const [confirming, setConfirmingName] = useState<string | null>(null);
-  /** The key being handled is Enter: an option it submits is saved, a clicked one only fills the box. */
-  const byEnter = useRef(false);
-  /** Each person by the line the list shows them as, kept apart when two would read the same. */
-  const byLabel = useMemo(() => {
+export function usePersonLines(named: PersonEntry[]): Map<string, PersonEntry> {
+  return useMemo(() => {
     const map = new Map<string, PersonEntry>();
     for (const person of named) {
       const base = personLabel(person);
@@ -64,20 +52,38 @@ export function QuickName({ named, onPick, onNew, onDone, onBusy, suggested, onC
     }
     return map;
   }, [named]);
+}
+
+/**
+ * "Who is this?", for an unidentified person or for one face. Nothing is saved until Enter or the
+ * form's button: a person clicked in the list only fills the box, while Enter on one highlighted with
+ * the arrows saves at once. A name that is someone already named picks them; any other name asks
+ * first whether to make a new person by it. What either does is the caller's: name the person or fold
+ * them into someone, or move the face. The list shows each person's full name beside the one they go
+ * by, and their picture. On a card it is the box alone, and a click in it stays in it, so it does not
+ * open the card.
+ */
+export function QuickName({ named, onPick, onNew, onDone, onBusy, onConfirming, form = false, label = 'Who is this?', ...props }: Props) {
+  const [ownValue, setOwnValue] = useState('');
+  const value = props.value ?? ownValue;
+  const setValue = (next: string) => {
+    setOwnValue(next);
+    props.onValueChange?.(next);
+  };
+  const [busy, setBusy] = useState(false);
+  /** The new name waiting to be confirmed. */
+  const [confirming, setConfirmingName] = useState<string | null>(null);
+  /** The key being handled is Enter: an option it submits is saved, a clicked one only fills the box. */
+  const byEnter = useRef(false);
+  const byLabel = usePersonLines(named);
   const lines = useMemo(() => [...byLabel.keys()], [byLabel]);
-  const suggestedLines = useMemo(() => {
-    if (!suggested?.length) return [];
-    const lineOf = new Map([...byLabel].map(([line, person]) => [person.id, line]));
-    return suggested.map((person) => lineOf.get(person.id)).filter((line): line is string => line !== undefined);
-  }, [suggested, byLabel]);
   /**
    * As the finder matches people: every typed word in one of a person's names, so "Anna Andersson"
    * offers "Anna B Andersson" — the best match first, so the name typed out is not cut off below
    * everyone sharing a surname.
    */
   const filter: OptionsFilter = ({ options, search, limit }) => {
-    // The suggestions, as they come.
-    if (!search.trim()) return options.slice(0, limit);
+    if (!search.trim()) return [];
     const words = nameWords(search);
     const namesOf = (option: (typeof options)[number]) => {
       const person = 'value' in option ? byLabel.get(option.value) : undefined;
@@ -137,10 +143,9 @@ export function QuickName({ named, onPick, onNew, onDone, onBusy, suggested, onC
       placeholder={form ? 'A new name, or someone you already have' : 'Who is this?'}
       value={value}
       onChange={setValue}
-      // Nothing but the suggestions until something is typed: the dialog's box has the keyboard as it
-      // opens, and a list of eight unrelated names dropped over the faces and recordings would hide
-      // what it is for.
-      data={name ? lines : suggestedLines}
+      // Nothing until something is typed: the dialog's box has the keyboard as it opens, and a list of
+      // eight unrelated names dropped over the faces and recordings would hide what it is for.
+      data={name ? lines : []}
       limit={8}
       filter={filter}
       renderOption={({ option }) => {
@@ -213,7 +218,7 @@ export function QuickName({ named, onPick, onNew, onDone, onBusy, suggested, onC
   return (
     <Group align='flex-end' gap='xs' wrap='nowrap'>
       {box}
-      <Button onClick={() => submit()} loading={busy} disabled={!name} style={{ flexShrink: 0 }}>
+      <Button ref={props.buttonRef} onClick={() => submit()} loading={busy} disabled={!name} style={{ flexShrink: 0 }}>
         {existing ? `Add to ${existing.name}` : 'Name'}
       </Button>
       {question}

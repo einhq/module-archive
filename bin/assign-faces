@@ -27,7 +27,7 @@ const num = (flag: string | undefined, env: string | undefined, fallback: number
 
 const assignFaces = async (cmd: Command): CmdReturn => {
   const flags = parseArgs(cmd.args, {
-    string: ['vote-threshold', 'attach-threshold', 'margin', 'k', 'min-create-confidence', 'min-create-size'],
+    string: ['vote-threshold', 'attach-threshold', 'margin', 'min-share', 'auto-vote-weight', 'min-attach-size', 'k', 'min-create-confidence', 'min-create-size'],
     boolean: ['no-create', 'reassign', 'allow-duplicate-person', 'dry-run', 'verbose'],
     alias: { n: 'dry-run', v: 'verbose' },
   });
@@ -44,6 +44,9 @@ const assignFaces = async (cmd: Command): CmdReturn => {
     voteThreshold: num(flags['vote-threshold'], cmd.env.CFG_FACE_VOTE_THRESHOLD, DEFAULT_ASSIGN_OPTIONS.voteThreshold),
     attachThreshold: num(flags['attach-threshold'], cmd.env.CFG_FACE_ATTACH_THRESHOLD, DEFAULT_ASSIGN_OPTIONS.attachThreshold),
     margin: num(flags.margin, cmd.env.CFG_FACE_MARGIN, DEFAULT_ASSIGN_OPTIONS.margin),
+    minShare: num(flags['min-share'], cmd.env.CFG_FACE_MIN_SHARE, DEFAULT_ASSIGN_OPTIONS.minShare),
+    autoVoteWeight: num(flags['auto-vote-weight'], cmd.env.CFG_FACE_AUTO_VOTE_WEIGHT, DEFAULT_ASSIGN_OPTIONS.autoVoteWeight),
+    minAttachSize: num(flags['min-attach-size'], cmd.env.CFG_FACE_MIN_ATTACH_SIZE, DEFAULT_ASSIGN_OPTIONS.minAttachSize),
     k: num(flags.k, cmd.env.CFG_FACE_K, DEFAULT_ASSIGN_OPTIONS.k),
     create: !flags['no-create'],
     minCreateConfidence: num(flags['min-create-confidence'], cmd.env.CFG_FACE_MIN_CREATE_CONFIDENCE, DEFAULT_ASSIGN_OPTIONS.minCreateConfidence),
@@ -70,7 +73,8 @@ const assignFaces = async (cmd: Command): CmdReturn => {
 
   const attached = results.filter((r) => r.reason === 'attached').length;
   const created = results.filter((r) => r.reason === 'created').length;
-  const skipped = results.length - attached - created;
+  const unassigned = results.filter((r) => r.reason === 'unassigned').length;
+  const skipped = results.length - attached - created - unassigned;
 
   if (verbose) {
     for (const r of results) {
@@ -79,11 +83,11 @@ const assignFaces = async (cmd: Command): CmdReturn => {
   }
 
   if (cmd.json) {
-    await cmd.writeJSON({ file: path, faces: results.length, attached, created, skipped, dryRun: opts.dryRun, results });
+    await cmd.writeJSON({ file: path, faces: results.length, attached, created, unassigned, skipped, dryRun: opts.dryRun, results });
     return 0;
   }
   await cmd.writeLn(
-    `Faces ${results.length}: attached ${attached}, created ${created}, skipped ${skipped}${opts.dryRun ? ' (dry run)' : ''}`,
+    `Faces ${results.length}: attached ${attached}, created ${created}, unassigned ${unassigned}, skipped ${skipped}${opts.dryRun ? ' (dry run)' : ''}`,
   );
   return 0;
 };
@@ -97,13 +101,20 @@ assignFaces.spec = {
   ],
   flags: [
     { name: 'vote-threshold', type: 'string' as const, description: 'min cosine similarity for a neighbour vote (default 0.51)' },
-    { name: 'attach-threshold', type: 'string' as const, description: 'min winning vote weight to attach to a person (default 0.56)' },
+    { name: 'attach-threshold', type: 'string' as const, description: "min summed similarity of the winner's voters to attach to a person (default 0.56)" },
     { name: 'margin', type: 'string' as const, description: 'winner must beat runner-up by this factor (default 1.2)' },
+    { name: 'min-share', type: 'string' as const, description: 'min share of the whole weighted vote the winner must hold (default 0.7)' },
+    {
+      name: 'auto-vote-weight',
+      type: 'string' as const,
+      description: "what a face recognition tagged itself counts for in the vote, against 1 for a person's (default 0.25)",
+    },
+    { name: 'min-attach-size', type: 'string' as const, description: 'min face box side in px to join anyone (default 40)' },
     { name: 'k', type: 'string' as const, description: 'neighbours to consider per face (default 24)' },
     { name: 'min-create-confidence', type: 'string' as const, description: 'min detection confidence to seed a new person (default 0.7)' },
     { name: 'min-create-size', type: 'string' as const, description: 'min face box side in px to seed a new person (default 48)' },
     { name: 'no-create', type: 'bool' as const, description: 'attach only; never create an unnamed person' },
-    { name: 'reassign', type: 'bool' as const, description: 'also re-decide faces a previous automatic run assigned' },
+    { name: 'reassign', type: 'bool' as const, description: 'also re-decide faces a previous automatic run assigned; one that no longer wins anybody is left unidentified' },
     { name: 'allow-duplicate-person', type: 'bool' as const, description: 'permit one person on two faces of the same image' },
     { name: 'dry-run', dryRun: true, type: 'bool' as const, description: 'report without writing' },
     { name: 'verbose', type: 'bool' as const, description: 'print each face' },
@@ -112,7 +123,7 @@ assignFaces.spec = {
     'assign-faces /archive/albums/Exempelalbum_2019/files/IMG_0007.jpg',
     'assign-faces --dry-run --no-create /archive/albums/Exempelalbum_2019/files/IMG_0007.jpg',
   ],
-  returns: 'each detected face with the person it was matched to, the score, and whether a new unnamed person was created.',
+  returns: 'each detected face with the person it was matched to, the score, and whether a new unnamed person was created or the face was left unidentified.',
 };
 
 export default assignFaces;

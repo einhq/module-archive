@@ -95,7 +95,7 @@ export function VideoFaces({ mediaRef, faces, followed, pinned, hoveredKey, onHo
   onReviewUnknown: (personId: string) => void;
   /** The zoom the picture is scaled by (`FaceOverlay`'s `scale`). */
   scale?: number;
-} & Pick<ComponentProps<typeof FaceOverlay>, 'drawing' | 'saving' | 'onCreateFace' | 'onRemoveFace' | 'onChangePerson' | 'onDraftChange' | 'draftKeys'>) {
+} & Pick<ComponentProps<typeof FaceOverlay>, 'drawing' | 'saving' | 'onCreateFace' | 'onRemoveFace' | 'onChangePerson' | 'onNameFace' | 'onDraftChange' | 'draftKeys'>) {
   const tracks = useFaceTracks(useMemo(() => faces.filter((face) => face.tracked).map((face) => face.facePath), [faces]));
   const time = useVideoTime(mediaRef);
   const marks = useMemo(

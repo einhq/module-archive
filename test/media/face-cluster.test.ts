@@ -42,6 +42,37 @@ Deno.test('assigns when one person clears the runner-up by the margin', () => {
   assertEquals(assignments[0].personId, 'anna');
 });
 
+Deno.test('minShare refuses a winner that holds too little of the vote', () => {
+  // Anna clears Bob and Carl by the margin, but holds only half of the whole vote.
+  const labeled = new Map([['f1', 'anna'], ['f2', 'bob'], ['f3', 'carl']]);
+  const edges: FaceEdge[] = [
+    { a: 'f1', b: 'x', sim: 0.8 },
+    { a: 'f2', b: 'x', sim: 0.4 + 0.2 },
+    { a: 'f3', b: 'x', sim: 0.2 + 0.4 },
+  ];
+  assertEquals(propagateLabels(edges, labeled, opts).assignments[0].personId, 'anna');
+  assertEquals(propagateLabels(edges, labeled, { ...opts, minShare: 0.7 }).assignments, []);
+});
+
+Deno.test('voterWeight lets a few confirmed faces outvote many automatic ones', () => {
+  // Three faces recognition put on Anna against two a person put on Bob.
+  const labeled = new Map([['a1', 'anna'], ['a2', 'anna'], ['a3', 'anna'], ['b1', 'bob'], ['b2', 'bob']]);
+  const edges: FaceEdge[] = ['a1', 'a2', 'a3', 'b1', 'b2'].map((a) => ({ a, b: 'x', sim: 0.7 }));
+  assertEquals(propagateLabels(edges, labeled, opts).assignments[0].personId, 'anna');
+  const voterWeight = new Map([['a1', 0.25], ['a2', 0.25], ['a3', 0.25]]);
+  const { assignments } = propagateLabels(edges, labeled, { ...opts, voterWeight });
+  assertEquals(assignments[0].personId, 'bob');
+  assertEquals(Math.round(assignments[0].confidence * 100), 73);
+});
+
+Deno.test('the attach floor counts plain similarity, not the weighted vote', () => {
+  // One automatic face of a stranger still lets their second photo join them.
+  const labeled = new Map([['f1', 'stranger']]);
+  const edges: FaceEdge[] = [{ a: 'f1', b: 'x', sim: 0.7 }];
+  const { assignments } = propagateLabels(edges, labeled, { ...opts, minVotes: 0.56, voterWeight: new Map([['f1', 0.25]]) });
+  assertEquals(assignments[0].personId, 'stranger');
+});
+
 Deno.test('ignores votes below the similarity threshold', () => {
   const labeled = new Map([['f1', 'anna']]);
   const edges: FaceEdge[] = [{ a: 'f1', b: 'x', sim: 0.4 }]; // < 0.5

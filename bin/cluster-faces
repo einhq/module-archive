@@ -24,7 +24,8 @@
 import type { CmdReturn, Command } from '@ein/client';
 import { parseArgs } from '@ein/client';
 import { type FaceEdge, mutualEdges, propagateLabels } from '@archive/media/face-cluster';
-import { allRegions, FACE_EMBEDDING_TYPE } from '@archive/media/regions';
+import { DEFAULT_ASSIGN_OPTIONS } from '@archive/media/face-assign';
+import { allRegions, FACE_EMBEDDING_TYPE, MACHINE_SOURCES } from '@archive/media/regions';
 import { createUnnamedPerson } from '@archive/people/person';
 import { type BornAttrs, type TakenAttrs, takenBeforeBirth } from '@archive/people/before-birth';
 
@@ -44,7 +45,7 @@ const histogram = (sizes: number[]): Record<string, number> => {
 
 const clusterFaces = async (cmd: Command): CmdReturn => {
   const flags = parseArgs(cmd.args, {
-    string: ['threshold', 'margin', 'min-votes', 'k', 'min-cluster', 'cluster-threshold', 'max-cluster', 'max-people'],
+    string: ['threshold', 'margin', 'min-votes', 'min-share', 'auto-vote-weight', 'k', 'min-cluster', 'cluster-threshold', 'max-cluster', 'max-people'],
     boolean: ['dry-run', 'verbose', 'create-people', 'mutual', 'no-mutual'],
     alias: { n: 'dry-run', v: 'verbose' },
   });
@@ -52,6 +53,9 @@ const clusterFaces = async (cmd: Command): CmdReturn => {
   const threshold = flags.threshold ? Number(flags.threshold) : 0.51;
   const margin = flags.margin ? Number(flags.margin) : 1.2;
   const minVotes = flags['min-votes'] ? Number(flags['min-votes']) : 0.51;
+  // As face-assign's (EIN-2108): the winner holds most of the vote, and recognition's own tags count less.
+  const minShare = flags['min-share'] ? Number(flags['min-share']) : DEFAULT_ASSIGN_OPTIONS.minShare;
+  const autoVoteWeight = flags['auto-vote-weight'] ? Number(flags['auto-vote-weight']) : DEFAULT_ASSIGN_OPTIONS.autoVoteWeight;
   const k = flags.k ? Number(flags.k) : 8;
   const minCluster = flags['min-cluster'] ? Number(flags['min-cluster']) : 3;
   const clusterThreshold = flags['cluster-threshold'] ? Number(flags['cluster-threshold']) : 0.61;
@@ -69,6 +73,8 @@ const clusterFaces = async (cmd: Command): CmdReturn => {
       ['threshold', threshold],
       ['margin', margin],
       ['min-votes', minVotes],
+      ['min-share', minShare],
+      ['auto-vote-weight', autoVoteWeight],
       ['k', k],
       ['min-cluster', minCluster],
       ['cluster-threshold', clusterThreshold],
@@ -89,6 +95,7 @@ const clusterFaces = async (cmd: Command): CmdReturn => {
   // returns; the path is the region's, which is where the person is written.
   const { faces, tags } = await allRegions(vfs, access);
   const labeledPerson = new Map<string, string>();
+  const voterWeight = new Map<string, number>();
   const facePathById = new Map<string, string>();
   const regionIdByFace = new Map<string, string>();
   const fileIdByFace = new Map<string, string>();
@@ -99,8 +106,9 @@ const clusterFaces = async (cmd: Command): CmdReturn => {
     const id = f.embeddingId;
     facePathById.set(id, f.regionPath);
     regionIdByFace.set(id, f.regionId);
-    const attrs = f.attrs as { personId?: unknown; fileId?: unknown; confidence?: unknown; assignLocked?: unknown; rejectedPersonIds?: unknown };
+    const attrs = f.attrs as { personId?: unknown; personSource?: unknown; fileId?: unknown; confidence?: unknown; assignLocked?: unknown; rejectedPersonIds?: unknown };
     if (occ(attrs.personId)) labeledPerson.set(id, attrs.personId);
+    if (typeof attrs.personSource === 'string' && MACHINE_SOURCES.has(attrs.personSource)) voterWeight.set(id, autoVoteWeight);
     if (occ(attrs.fileId)) fileIdByFace.set(id, attrs.fileId);
     confidenceByFace.set(id, typeof attrs.confidence === 'number' ? attrs.confidence : 0);
     // A face a human has explicitly untagged must never be re-tagged.
@@ -124,7 +132,15 @@ const clusterFaces = async (cmd: Command): CmdReturn => {
   if (mutual) edges = mutualEdges(edges);
 
   // 3. Propagate.
-  const { assignments, clusters } = propagateLabels(edges, labeledPerson, { threshold, minMargin: margin, minVotes, clusterThreshold, rejected });
+  const { assignments, clusters } = propagateLabels(edges, labeledPerson, {
+    threshold,
+    minMargin: margin,
+    minVotes,
+    minShare,
+    voterWeight,
+    clusterThreshold,
+    rejected,
+  });
   const suggestions = clusters.filter((c) => c.size >= minCluster);
 
   const write = async (path: string, attrs: Record<string, unknown>): Promise<boolean> => {
@@ -328,7 +344,13 @@ clusterFaces.spec = {
   flags: [
     { name: 'threshold', type: 'string' as const, description: 'min cosine similarity for a neighbour vote (default 0.51)' },
     { name: 'margin', type: 'string' as const, description: 'winning person must beat runner-up by this factor (default 1.2)' },
-    { name: 'min-votes', type: 'string' as const, description: 'min winning vote weight to assign (default 0.51)' },
+    { name: 'min-votes', type: 'string' as const, description: "min summed similarity of the winner's voters to assign (default 0.51)" },
+    { name: 'min-share', type: 'string' as const, description: 'min share of the whole weighted vote the winner must hold (default 0.7)' },
+    {
+      name: 'auto-vote-weight',
+      type: 'string' as const,
+      description: "what a face recognition tagged itself counts for in the vote, against 1 for a person's (default 0.25)",
+    },
     { name: 'k', type: 'string' as const, description: 'nearest neighbours per face (default 8)' },
     { name: 'min-cluster', type: 'string' as const, description: 'min faces in a new-person cluster (default 3)' },
     { name: 'cluster-threshold', type: 'string' as const, description: 'stricter min similarity to group two untagged faces (default 0.61)' },

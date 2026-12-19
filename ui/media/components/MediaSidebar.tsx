@@ -375,6 +375,7 @@ export function MediaSidebar(
     onNavigate,
     onReviewUnknown,
     onChangePerson,
+    onNameFace,
     onShowFace,
     followedFace,
     canEdit,
@@ -396,6 +397,8 @@ export function MediaSidebar(
     onReviewUnknown: (personId: string) => void;
     /** Ask who a face with no person is, from its path. */
     onChangePerson?: (facePath: string) => void;
+    /** Ask who an unnamed face is, and whoever else its unidentified person is; the review opens without it. */
+    onNameFace?: (facePath: string) => void;
     /** On a video: follow a face, from the frame it was seen most clearly in; the same face again stops. */
     onShowFace?: (facePath: string) => void;
     /** The face being followed, whose button shows it. */
@@ -655,8 +658,9 @@ export function MediaSidebar(
                   hovering one lights up its box, exactly like a named person's row. */
             }
             {unknownFaces.map((face) => {
-              // A face with no person is asked about by its own path; one with a person, by theirs.
-              const ask = () => face.personId ? onReviewUnknown(face.personId) : onChangePerson?.(face.facePath);
+              // The face's own dialog, which names its whole person too; without it, a face with a
+              // person is asked about by theirs.
+              const ask = () => onNameFace ? onNameFace(face.facePath) : face.personId ? onReviewUnknown(face.personId) : onChangePerson?.(face.facePath);
               return (
                 <FaceRow
                   key={face.faceId}

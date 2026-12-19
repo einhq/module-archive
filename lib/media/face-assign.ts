@@ -25,7 +25,15 @@ import { type FaceEdge, propagateLabels } from '@archive/media/face-cluster';
 import { type Dims, displayDims, toPixels } from '@media/orientation';
 import { createUnnamedPerson, releasePerson } from '@archive/people/person';
 import { type TakenAttrs, unbornAt } from '@archive/people/before-birth';
-import { FACE_EMBEDDING_TYPE, faceEmbeddingPathOf, faceEmbeddingsOfRegions, type RegionAttrs, regionsOfEmbeddings, regionsPathOf } from '@archive/media/regions';
+import {
+  FACE_EMBEDDING_TYPE,
+  faceEmbeddingPathOf,
+  faceEmbeddingsOfRegions,
+  MACHINE_SOURCES,
+  type RegionAttrs,
+  regionsOfEmbeddings,
+  regionsPathOf,
+} from '@archive/media/regions';
 
 type Vfs = Command['sys']['vfs'];
 type Access = Command['access'];
@@ -35,10 +43,16 @@ type FaceAttrs = RegionAttrs;
 export type AssignOptions = {
   /** Min cosine similarity for a neighbour's vote to count. */
   voteThreshold: number;
-  /** Min winning vote weight to attach to an existing person. */
+  /** Min summed similarity of the winner's voters to attach to an existing person. */
   attachThreshold: number;
   /** Winner must beat the runner-up by this factor. */
   margin: number;
+  /** Min share of the whole weighted vote the winner must hold. */
+  minShare: number;
+  /** What the vote of a face recognition tagged itself counts for, against 1 for a person's decision. */
+  autoVoteWeight: number;
+  /** Shortest side of a face, in display-frame pixels, below which it joins nobody. */
+  minAttachSize: number;
   /** Neighbours to fetch per face. */
   k: number;
   /** Mint an unnamed person when nothing matches. */
@@ -47,7 +61,10 @@ export type AssignOptions = {
   minCreateConfidence: number;
   /** Shortest side of the face, in display-frame pixels. */
   minCreateSize: number;
-  /** Re-decide faces a previous automatic run assigned. */
+  /**
+   * Re-decide faces a previous automatic run assigned. One that no longer wins anybody loses its
+   * person and stays unidentified, unless it started that person itself.
+   */
   reassign: boolean;
   /** Allow one person on two faces of the same image (collages, mirrors). */
   allowDuplicatePerson: boolean;
@@ -58,11 +75,20 @@ export type AssignOptions = {
  * The thresholds are on the recogniser's scale (`FACE_MODEL`): for TransFace they let through the
  * same share of different-person pairs as 0.5 and 0.55 did for the recogniser before it, measured
  * on an archive's named faces (ein/core#887).
+ *
+ * The share, the weight of recognition's own tags and the size to join someone were measured on an
+ * archive of 264,000 faces, 46,000 of them tagged by people, each decided again without itself
+ * (EIN-2108): the margin and summed similarity alone put 1.9 % of the people-tagged faces they
+ * recognised on the wrong person, and gave the most-pictured person thousands of hands, backs of
+ * heads and strangers; with these 0.5 %, recognising 90 % of the faces instead of 95 %.
  */
 export const DEFAULT_ASSIGN_OPTIONS: AssignOptions = {
   voteThreshold: 0.51,
   attachThreshold: 0.56,
   margin: 1.2,
+  minShare: 0.7,
+  autoVoteWeight: 0.25,
+  minAttachSize: 40,
   k: 24,
   create: true,
   minCreateConfidence: 0.7,
@@ -75,6 +101,7 @@ export const DEFAULT_ASSIGN_OPTIONS: AssignOptions = {
 type AssignReason =
   | 'attached'
   | 'created'
+  | 'unassigned'
   | 'skipped-locked'
   | 'skipped-no-vector'
   | 'skipped-assigned'
@@ -147,7 +174,7 @@ const voteForPerson = async (
   access: Access,
   vector: Uint8Array,
   faceId: string,
-  opts: Pick<AssignOptions, 'k' | 'voteThreshold' | 'margin' | 'attachThreshold'>,
+  opts: Pick<AssignOptions, 'k' | 'voteThreshold' | 'margin' | 'attachThreshold' | 'minShare' | 'autoVoteWeight'>,
   counts: (neighbour: FaceAttrs & { personId: string }) => boolean,
   rejected?: string[],
   taken: TakenAttrs = {},
@@ -157,6 +184,7 @@ const voteForPerson = async (
   const regionIds = [...new Set(regionOf.values())];
   const neighbours = regionIds.length > 0 ? await vfs.getNodesByIds<FaceAttrs>(access, regionIds) : new Map();
   const labeled = new Map<string, string>();
+  const voterWeight = new Map<string, number>();
   const edges: FaceEdge[] = [];
   for (const m of matches) {
     const regionId = regionOf.get(m.id);
@@ -165,6 +193,7 @@ const voteForPerson = async (
     const personId = node.attrs.personId;
     if (!occ(personId) || !counts({ ...node.attrs, personId })) continue;
     labeled.set(m.id, personId);
+    if (MACHINE_SOURCES.has(node.attrs.personSource ?? '')) voterWeight.set(m.id, opts.autoVoteWeight);
     edges.push({ a: m.id, b: faceId, sim: m.similarity });
   }
   const refused = new Set([...(rejected ?? []), ...await unbornAt(vfs, access, taken, [...new Set(labeled.values())])]);
@@ -172,6 +201,8 @@ const voteForPerson = async (
     threshold: opts.voteThreshold,
     minMargin: opts.margin,
     minVotes: opts.attachThreshold,
+    minShare: opts.minShare,
+    voterWeight,
     rejected: refused.size > 0 ? new Map([[faceId, refused]]) : undefined,
   });
   const winner = assignments.find((a) => a.faceId === faceId);
@@ -197,6 +228,13 @@ const vanished = async (vfs: Vfs, access: Access, facePath: string, embeddingId:
 const together = (a: RegionAttrs['appearances'], b: RegionAttrs['appearances']): boolean =>
   Array.isArray(a) && Array.isArray(b) && a.some(([start, end]) => b.some(([otherStart, otherEnd]) => start < otherEnd && otherStart < end));
 
+/** The shortest side of a face in display-frame pixels; undefined when the frame or box is unknown. */
+const sideOf = (attrs: FaceAttrs, dims?: Dims): number | undefined => {
+  if (!attrs.faceBox || !dims) return undefined;
+  const pixels = toPixels(attrs.faceBox, dims);
+  return Math.min(pixels.width, pixels.height);
+};
+
 /**
  * Big and confident enough to be worth treating as a new identity.
  *
@@ -206,12 +244,7 @@ const together = (a: RegionAttrs['appearances'], b: RegionAttrs['appearances']):
  */
 const canSeedPerson = (attrs: FaceAttrs, opts: AssignOptions, dims?: Dims): boolean => {
   if ((attrs.confidence ?? 0) < opts.minCreateConfidence) return false;
-  const box = attrs.faceBox;
-  if (box && dims) {
-    const pixels = toPixels(box, dims);
-    if (Math.min(pixels.width, pixels.height) < opts.minCreateSize) return false;
-  }
-  return true;
+  return (sideOf(attrs, dims) ?? Infinity) >= opts.minCreateSize;
 };
 
 /**
@@ -298,7 +331,9 @@ export const assignFacesForFile = async (
 
       // Only neighbours that already belong to someone can vote, and only from other files:
       // two faces in one photo are different people, and a video's other faces are no evidence.
-      const winner = await voteForPerson(
+      // A face too small to tell anyone by joins nobody: its likeness to everyone is noise.
+      const side = sideOf(attrs, dims);
+      const winner = side !== undefined && side < opts.minAttachSize ? undefined : await voteForPerson(
         vfs,
         access,
         vector,
@@ -308,6 +343,12 @@ export const assignFacesForFile = async (
         Array.isArray(attrs.rejectedPersonIds) ? attrs.rejectedPersonIds : undefined,
         taken,
       );
+
+      // On a reassign, the person the face had: left behind when it goes to somebody else or nobody.
+      const had = occ(attrs.personId) ? attrs.personId : undefined;
+      const leave = async () => {
+        if (had && !opts.dryRun) await releasePerson(vfs, access, had, new Set([faceId]));
+      };
 
       if (winner) {
         if (!opts.dryRun) {
@@ -320,8 +361,23 @@ export const assignFacesForFile = async (
             },
           });
         }
+        if (winner.personId !== had) await leave();
         personOf.set(faceId, winner.personId);
         return { facePath, faceId, personId: winner.personId, created: false, confidence: winner.confidence, reason: 'attached' };
+      }
+
+      if (had) {
+        // A face that started its person (no confidence: nobody voted for it) stays theirs; one
+        // that only joined someone and no longer wins them stays unidentified, never seeds anew.
+        if (attrs.personConfidence === null || attrs.personConfidence === undefined) {
+          return { facePath, faceId, personId: had, created: false, confidence: 0, reason: 'skipped-assigned' };
+        }
+        if (!opts.dryRun) {
+          await vfs.update(access, facePath, { attrs: { personId: null, personSource: null, personConfidence: null, personAssignedAt: null } });
+          await leave();
+        }
+        personOf.set(faceId, undefined);
+        return { facePath, faceId, personId: null, created: false, confidence: 0, reason: 'unassigned' };
       }
 
       if (!opts.create) {
