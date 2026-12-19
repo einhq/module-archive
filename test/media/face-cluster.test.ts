@@ -73,6 +73,17 @@ Deno.test('the attach floor counts plain similarity, not the weighted vote', () 
   assertEquals(assignments[0].personId, 'stranger');
 });
 
+Deno.test('a barred person cannot win, and their votes still count against who would', () => {
+  // A blurry face like many people's: Carl is on another face of the photo.
+  const labeled = new Map([['a1', 'anna'], ['a2', 'anna'], ['c1', 'carl'], ['c2', 'carl']]);
+  const edges: FaceEdge[] = ['a1', 'a2', 'c1', 'c2'].map((a) => ({ a, b: 'x', sim: 0.75 }));
+  const barred = new Map([['x', new Set(['carl'])]]);
+  assertEquals(propagateLabels(edges, labeled, { ...opts, barred }).assignments, []);
+  // With Carl's votes thrown away instead, Anna would have taken it.
+  const rejected = barred;
+  assertEquals(propagateLabels(edges, labeled, { ...opts, rejected }).assignments[0].personId, 'anna');
+});
+
 Deno.test('ignores votes below the similarity threshold', () => {
   const labeled = new Map([['f1', 'anna']]);
   const edges: FaceEdge[] = [{ a: 'f1', b: 'x', sim: 0.4 }]; // < 0.5

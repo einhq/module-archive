@@ -48,6 +48,12 @@ type PropagateOptions = {
    * can land on anyone else, or seed somebody new, but never back on the person it left.
    */
   rejected?: ReadonlyMap<string, ReadonlySet<string>>;
+  /**
+   * faceId -> people who may not win this face, though their votes still count against whoever
+   * does: someone already on another face of the same photo. Their likeness says the face is
+   * ambiguous, and dropping it would hand a blurry face to whoever is left (EIN-2108).
+   */
+  barred?: ReadonlyMap<string, ReadonlySet<string>>;
 };
 
 type FaceAssignment = {
@@ -160,9 +166,12 @@ export const propagateLabels = (
     let top: { personId: string; weight: number; sum: number; count: number } | undefined;
     let secondWeight = 0;
     let total = 0;
+    const barred = opts.barred?.get(faceId);
     for (const [personId, v] of tally) {
       total += v.weight;
-      if (!top || v.weight > top.weight) {
+      if (barred?.has(personId)) {
+        secondWeight = Math.max(secondWeight, v.weight);
+      } else if (!top || v.weight > top.weight) {
         if (top) secondWeight = Math.max(secondWeight, top.weight);
         top = { personId, ...v };
       } else {

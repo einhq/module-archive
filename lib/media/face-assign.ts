@@ -165,7 +165,8 @@ const readVector = async (vfs: Vfs, access: Access, path: string): Promise<Uint8
  * The person a face's vector votes for: its `k` nearest stored faces that belong to someone, each
  * a vote as strong as their likeness, decided by the same rules as every assignment
  * (`propagateLabels`). `faceId` is the face's own embedding, never its own neighbour; `counts` says
- * which neighbours may vote, and nobody born after `taken` gets a vote: a look-alike older
+ * which neighbours may vote, `barred` who may not win though their votes count against whoever
+ * does, and nobody born after `taken` gets a vote: a look-alike older
  * sibling's faces would otherwise put a child on photos from before the child was born
  * (ein/core#1587). Undefined when no person wins clearly enough.
  */
@@ -178,6 +179,7 @@ const voteForPerson = async (
   counts: (neighbour: FaceAttrs & { personId: string }) => boolean,
   rejected?: string[],
   taken: TakenAttrs = {},
+  barred: ReadonlySet<string> = new Set(),
 ): Promise<{ personId: string; confidence: number } | undefined> => {
   const matches = (await vfs.findSimilar(access, FACE_EMBEDDING_TYPE, vector, opts.k, opts.voteThreshold)).filter((m) => m.id !== faceId);
   const regionOf = await regionsOfEmbeddings(vfs, access, matches.map((m) => m.id));
@@ -204,6 +206,7 @@ const voteForPerson = async (
     minShare: opts.minShare,
     voterWeight,
     rejected: refused.size > 0 ? new Map([[faceId, refused]]) : undefined,
+    barred: barred.size > 0 ? new Map([[faceId, barred]]) : undefined,
   });
   const winner = assignments.find((a) => a.faceId === faceId);
   return winner ? { personId: winner.personId, confidence: winner.confidence } : undefined;
@@ -329,8 +332,9 @@ export const assignFacesForFile = async (
         return { facePath, faceId, personId: null, created: false, confidence: 0, reason: 'skipped-no-vector' };
       }
 
-      // Only neighbours that already belong to someone can vote, and only from other files:
-      // two faces in one photo are different people, and a video's other faces are no evidence.
+      // Only neighbours that already belong to someone can vote, and only from other files: a
+      // video's other faces are no evidence. Two faces in one photo are different people, so
+      // whoever is on another face of it may not win this one, though their votes still count.
       // A face too small to tell anyone by joins nobody: its likeness to everyone is noise.
       const side = sideOf(attrs, dims);
       const winner = side !== undefined && side < opts.minAttachSize ? undefined : await voteForPerson(
@@ -339,9 +343,10 @@ export const assignFacesForFile = async (
         vector,
         embeddingId,
         opts,
-        (neighbour) => !(neighbour.fileId && neighbour.fileId === attrs.fileId) && (opts.allowDuplicatePerson || !takenPersonIds.has(neighbour.personId)),
+        (neighbour) => !(neighbour.fileId && neighbour.fileId === attrs.fileId),
         Array.isArray(attrs.rejectedPersonIds) ? attrs.rejectedPersonIds : undefined,
         taken,
+        opts.allowDuplicatePerson ? undefined : takenPersonIds,
       );
 
       // On a reassign, the person the face had: left behind when it goes to somebody else or nobody.
