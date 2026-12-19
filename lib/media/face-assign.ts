@@ -23,7 +23,7 @@ import { type Command, NodeNotFoundError } from '@ein/client';
 import { toText } from '@std/streams/to-text';
 import { type FaceEdge, propagateLabels } from '@archive/media/face-cluster';
 import { type Dims, displayDims, toPixels } from '@media/orientation';
-import { createUnnamedPerson, releasePerson } from '@archive/people/person';
+import { createUnnamedPerson, isUnnamed, type PersonNodeAttrs, releasePerson } from '@archive/people/person';
 import { type TakenAttrs, unbornAt } from '@archive/people/before-birth';
 import {
   FACE_EMBEDDING_TYPE,
@@ -168,7 +168,8 @@ const readVector = async (vfs: Vfs, access: Access, path: string): Promise<Uint8
  * which neighbours may vote, `barred` who may not win though their votes count against whoever
  * does, and nobody born after `taken` gets a vote: a look-alike older
  * sibling's faces would otherwise put a child on photos from before the child was born
- * (ein/core#1587). Undefined when no person wins clearly enough.
+ * (ein/core#1587). A person with a name wins only when one of their voters is a face a person
+ * decided. Undefined when no person wins clearly enough.
  */
 const voteForPerson = async (
   vfs: Vfs,
@@ -187,6 +188,7 @@ const voteForPerson = async (
   const neighbours = regionIds.length > 0 ? await vfs.getNodesByIds<FaceAttrs>(access, regionIds) : new Map();
   const labeled = new Map<string, string>();
   const voterWeight = new Map<string, number>();
+  const vouched = new Set<string>();
   const edges: FaceEdge[] = [];
   for (const m of matches) {
     const regionId = regionOf.get(m.id);
@@ -196,6 +198,7 @@ const voteForPerson = async (
     if (!occ(personId) || !counts({ ...node.attrs, personId })) continue;
     labeled.set(m.id, personId);
     if (MACHINE_SOURCES.has(node.attrs.personSource ?? '')) voterWeight.set(m.id, opts.autoVoteWeight);
+    else vouched.add(personId);
     edges.push({ a: m.id, b: faceId, sim: m.similarity });
   }
   const refused = new Set([...(rejected ?? []), ...await unbornAt(vfs, access, taken, [...new Set(labeled.values())])]);
@@ -209,7 +212,14 @@ const voteForPerson = async (
     barred: barred.size > 0 ? new Map([[faceId, barred]]) : undefined,
   });
   const winner = assignments.find((a) => a.faceId === faceId);
-  return winner ? { personId: winner.personId, confidence: winner.confidence } : undefined;
+  if (!winner) return undefined;
+  // Someone with a name has faces a person decided, and a face that is theirs lies near one of
+  // them: one only near faces recognition gave them, dark or blurred ones alike, is not (EIN-2108).
+  if (!vouched.has(winner.personId)) {
+    const person = (await vfs.getNodesByIds<PersonNodeAttrs>(access, [winner.personId])).get(winner.personId);
+    if (person && !isUnnamed(person.attrs)) return undefined;
+  }
+  return { personId: winner.personId, confidence: winner.confidence };
 };
 
 /**

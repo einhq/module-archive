@@ -220,6 +220,26 @@ Deno.test({
       assertEquals((await attrsOf('/img/tiny.jpg/regions/face-0')).personId ?? null, null);
     });
 
+    await t.step('a named person is joined only near a face a person gave them', async () => {
+      // Erik has a name, and the faces near this one are only ones recognition gave him.
+      await client.exec(`person-create ${PEOPLE_ROOT}/erik --name Erik`);
+      const erik = await vfs.get(ADMIN_ACCESS, `${PEOPLE_ROOT}/erik`);
+      for (const n of [1, 2]) {
+        await makeImage(`/img/erik-${n}.jpg`);
+        const face = await addFace(`/img/erik-${n}.jpg`, 'face-0', near(DORA.map((v, i) => (i % 2 ? v : -v)), n));
+        await vfs.update(ADMIN_ACCESS, face, { attrs: { personId: erik.id, personSource: 'auto', personConfidence: 0.9 } });
+      }
+      await makeImage('/img/erik-3.jpg');
+      const face = await addFace('/img/erik-3.jpg', 'face-0', near(DORA.map((v, i) => (i % 2 ? v : -v)), 3));
+      await client.execJson<Summary>('assign-faces --no-create /img/erik-3.jpg');
+      assertEquals((await attrsOf(face)).personId ?? null, null);
+
+      // Once a person has said one of them is Erik, the face joins him.
+      await vfs.update(ADMIN_ACCESS, '/img/erik-1.jpg/regions/face-0', { attrs: { personSource: 'manual' } });
+      await client.execJson<Summary>('assign-faces --no-create /img/erik-3.jpg');
+      assertEquals((await attrsOf(face)).personId, erik.id);
+    });
+
     await t.step('--reassign leaves a face that no longer wins its person unidentified', async () => {
       // A face an older run put on Anna that looks like nobody: it loses her and starts nobody.
       await makeImage('/img/re-1.jpg');
