@@ -19,10 +19,12 @@
  * picture, so a double tap or double click that lands on a face zooms instead of opening a person
  * by accident. The lightbox's gestures leave alone what is marked `data-face-link`.
  *
- * A name, and the editor's buttons under a selected box, go under the box, or above it for a face
+ * A name, and the editor's toolbar under a selected box, go under the box, or above it for a face
  * along the bottom edge, and stay inside the picture across (`placeBesideBox`).
  *
- * In edit mode the selected box takes the keys: Enter is Done (or confirms a remove), Delete
+ * In edit mode the selected box has a small toolbar in the style of the lightbox's: a green check
+ * (Done) only once the box has changed, × (Cancel), a red bin (Remove, which asks once more), and
+ * past a divider who the face is. It takes the keys: Enter is Done (or confirms a remove), Delete
  * removes (and again confirms it), Escape cancels. While a face is selected, every other box
  * offers "Merge into this" in its middle: two boxes of the same face, such as an import's and a
  * detection, become the one chosen, and the selected one goes (`face-merge`). In the middle, not
@@ -31,7 +33,7 @@
  */
 
 import { TablerIcon } from '@ein/ui/components';
-import { ActionIcon, Box, type BoxProps, Button, Group } from '@mantine/core';
+import { ActionIcon, Box, type BoxProps, Button, Divider, Group } from '@mantine/core';
 import {
   type CSSProperties,
   type HTMLAttributes,
@@ -255,6 +257,8 @@ export function FaceOverlay(
   const px = (value: number) => value / scale;
   const draftBox = pendingDraft?.box ?? (drag?.edit === 'draw' ? faceBoxFromDrag(drag.start, drag.current, rect, 0) : null);
   const draftAdjustable = pendingDraft !== null && !(fixedBoxes && pendingDraft.face);
+  // Done is offered only for something to save: a new box, or one moved or resized.
+  const draftChanged = pendingDraft !== null && (!pendingDraft.face || !sameFaceBox(pendingDraft.box, pendingDraft.face.box));
   // The selected face as it is now, so a change of person shows while it stays selected.
   const draftFace = pendingDraft?.face && (faces.find((face) => face.facePath === pendingDraft.face!.facePath) ?? pendingDraft.face);
 
@@ -615,36 +619,54 @@ export function FaceOverlay(
               style={() => ({ zIndex: 1 })}
               onPointerDown={(event) => event.stopPropagation()}
             >
-              <Group gap={4} wrap='nowrap'>
-                <Button size='compact-xs' leftSection={<TablerIcon name='check' size={13} />} title='Enter' loading={saving} onClick={() => void saveDraft()}>
-                  Done
-                </Button>
-                <Button size='compact-xs' variant='default' leftSection={<TablerIcon name='x' size={13} />} title='Esc' disabled={saving} onClick={cancelDraft}>
-                  Cancel
-                </Button>
-                {draftFace && onChangePerson && (
-                  <Button
-                    size='compact-xs'
-                    variant='default'
-                    leftSection={<TablerIcon name='user-edit' size={13} />}
-                    title='Change who this is'
-                    disabled={saving}
-                    onClick={() => onChangePerson(draftFace.facePath)}
-                  >
-                    {draftFace.label}
-                  </Button>
+              <Group
+                data-face-toolbar
+                gap={2}
+                wrap='nowrap'
+                p={3}
+                style={{ borderRadius: 'var(--mantine-radius-md)', background: 'rgba(0, 0, 0, 0.55)', backdropFilter: 'blur(4px)' }}
+              >
+                {draftChanged && (
+                  <ActionIcon variant='subtle' color='gray' size='md' title='Done (Enter)' aria-label='Done' loading={saving} onClick={() => void saveDraft()}>
+                    <TablerIcon name='check' size={17} color='var(--mantine-color-green-5)' />
+                  </ActionIcon>
                 )}
-                {pendingDraft.face && (
-                  <Button
-                    size='compact-xs'
-                    variant={removeArmed ? 'filled' : 'light'}
-                    color='red'
-                    title={removeArmed ? 'Delete or Enter' : 'Delete'}
-                    disabled={saving}
-                    onClick={() => void removeDraft()}
-                  >
-                    {removeArmed ? 'Confirm remove' : 'Remove'}
-                  </Button>
+                <ActionIcon variant='subtle' color='gray' size='md' title='Cancel (Esc)' aria-label='Cancel' disabled={saving} onClick={cancelDraft}>
+                  <TablerIcon name='x' size={17} color='white' />
+                </ActionIcon>
+                {pendingDraft.face && (removeArmed
+                  ? (
+                    <Button
+                      size='compact-sm'
+                      color='red'
+                      leftSection={<TablerIcon name='trash' size={15} />}
+                      title='Confirm remove (Delete or Enter)'
+                      disabled={saving}
+                      onClick={() => void removeDraft()}
+                    >
+                      Remove?
+                    </Button>
+                  )
+                  : (
+                    <ActionIcon variant='subtle' color='gray' size='md' title='Remove (Delete)' aria-label='Remove' disabled={saving} onClick={() => void removeDraft()}>
+                      <TablerIcon name='trash' size={17} color='var(--mantine-color-red-5)' />
+                    </ActionIcon>
+                  ))}
+                {draftFace && onChangePerson && (
+                  <>
+                    <Divider orientation='vertical' mx={2} color='rgba(255, 255, 255, 0.35)' />
+                    <Button
+                      size='compact-sm'
+                      variant='subtle'
+                      color='gray'
+                      title='Change who this is'
+                      disabled={saving}
+                      styles={{ label: { color: draftFace.named ? 'white' : 'var(--mantine-color-dimmed)', fontWeight: 500 } }}
+                      onClick={() => onChangePerson(draftFace.facePath)}
+                    >
+                      {draftFace.label}
+                    </Button>
+                  </>
                 )}
               </Group>
             </Beside>
