@@ -24,12 +24,14 @@
  *
  * In edit mode the selected box takes the keys: Enter is Done (or confirms a remove), Delete
  * removes (and again confirms it), Escape cancels. While a face is selected, every other box
- * offers "Merge into this": two boxes of the same face, such as an import's and a detection, become
- * the one chosen, and the selected one goes (`face-merge`).
+ * offers "Merge into this" in its middle: two boxes of the same face, such as an import's and a
+ * detection, become the one chosen, and the selected one goes (`face-merge`). In the middle, not
+ * beside the box as the rest: the boxes merged are close, often with their bottom edges in line,
+ * and beside them it would lie on the selected box's own buttons. Pointing at it lights its box.
  */
 
 import { TablerIcon } from '@ein/ui/components';
-import { Box, type BoxProps, Button, Group, Stack } from '@mantine/core';
+import { ActionIcon, Box, type BoxProps, Button, Group } from '@mantine/core';
 import {
   type CSSProperties,
   type HTMLAttributes,
@@ -371,6 +373,44 @@ export function FaceOverlay(
     }
   };
 
+  /** "Merge into this", in the middle of the box it merges into; just its icon when the box is too narrow for the words. */
+  const mergeButton = (face: FaceMark) => {
+    const title = `Keep this box and remove the selected one (${draftFace?.label}); a name given by hand comes along`;
+    const common = {
+      'data-face-draft-action': true,
+      'data-face-merge': face.facePath,
+      title,
+      disabled: saving,
+      onPointerDown: (event: ReactPointerEvent) => event.stopPropagation(),
+      onClick: () => void mergeInto(face.facePath),
+    };
+    // On screen, whatever the zoom: the button is drawn at 1/scale.
+    const wide = face.box.width * rect.width * scale >= 120;
+    return (
+      <Box
+        style={{
+          position: 'absolute',
+          left: '50%',
+          top: '50%',
+          transform: `translate(-50%, -50%) scale(${1 / scale})`,
+          whiteSpace: 'nowrap',
+        }}
+      >
+        {wide
+          ? (
+            <Button {...common} size='compact-xs' variant='default' leftSection={<TablerIcon name='arrow-merge' size={13} />}>
+              Merge into this
+            </Button>
+          )
+          : (
+            <ActionIcon {...common} size='md' variant='default' aria-label='Merge into this'>
+              <TablerIcon name='arrow-merge' size={15} />
+            </ActionIcon>
+          )}
+      </Box>
+    );
+  };
+
   draftKeyRef.current = (key) => {
     if (!pendingDraft || drag) return false;
     if (key === 'Escape') {
@@ -446,38 +486,21 @@ export function FaceOverlay(
               cursor: nameLink ? 'pointer' : undefined,
             })}
           >
-            <Stack gap={4} align='flex-start'>
-              <Box
-                style={{
-                  padding: '1px 6px',
-                  borderRadius: 4,
-                  whiteSpace: 'nowrap',
-                  fontSize: 12,
-                  lineHeight: 1.5,
-                  background: 'var(--mrx-scrim)',
-                  color: face.named ? 'white' : 'var(--mantine-color-dimmed)',
-                  opacity: !shown ? 0 : active ? 1 : labelsOnly ? 0.85 : 0.55,
-                  transition: 'opacity 120ms',
-                }}
-              >
-                {face.label}
-              </Box>
-              {mergeTarget && (
-                <Button
-                  data-face-draft-action
-                  data-face-merge={face.facePath}
-                  size='compact-xs'
-                  variant='default'
-                  leftSection={<TablerIcon name='arrow-merge' size={13} />}
-                  title={`Keep this box and remove the selected one (${draftFace!.label}); a name given by hand comes along`}
-                  disabled={saving}
-                  onPointerDown={(event) => event.stopPropagation()}
-                  onClick={() => void mergeInto(face.facePath)}
-                >
-                  Merge into this
-                </Button>
-              )}
-            </Stack>
+            <Box
+              style={{
+                padding: '1px 6px',
+                borderRadius: 4,
+                whiteSpace: 'nowrap',
+                fontSize: 12,
+                lineHeight: 1.5,
+                background: 'var(--mrx-scrim)',
+                color: face.named ? 'white' : 'var(--mantine-color-dimmed)',
+                opacity: !shown ? 0 : active ? 1 : labelsOnly ? 0.85 : 0.55,
+                transition: 'opacity 120ms',
+              }}
+            >
+              {face.label}
+            </Box>
           </Beside>
         );
 
@@ -522,6 +545,7 @@ export function FaceOverlay(
             onClick={linked && opens ? () => openFace(face) : undefined}
           >
             {label}
+            {mergeTarget && mergeButton(face)}
           </Box>
         );
       })}
