@@ -4,7 +4,7 @@ import { SetCoverAction } from '../../media/components/SetCoverAction.tsx';
 import { SetTimeAction } from '../../media/components/SetTimeAction.tsx';
 import { SplitPersonModal } from '../components/SplitPersonModal.tsx';
 import { TimelineFeed } from '../../components/TimelineFeed.tsx';
-import { FamilyTree, PageLoader, TablerIcon } from '@ein/ui/components';
+import { FamilyTree, FillWindow, PageLoader, TablerIcon } from '@ein/ui/components';
 import { Anchor, Container, Stack, Tabs, Text } from '@mantine/core';
 import { PersonFacesTab } from '../components/PersonFacesTab.tsx';
 import { PersonVoices } from '../components/PersonVoices.tsx';
@@ -186,23 +186,6 @@ export default function PersonDetailPage() {
             />
           </Tabs.Panel>
 
-          <Tabs.Panel value='family'>
-            <FamilyTree
-              graph={graph}
-              loading={graphLoading}
-              expanded={expanded}
-              expanding={expanding}
-              onExpand={expand}
-              onCollapse={collapse}
-              editable={isAdmin}
-              onAddRelation={(path, kind) => setAdding({ subject: { path, name: graph?.nodes[path]?.name ?? path }, kind })}
-              onRemoveRelation={setRemoving}
-              emptyMessage={isAdmin
-                ? `No family recorded for ${person.name} yet. Use the menu on their card to add a parent, partner or child.`
-                : `No family recorded for ${person.name} yet.`}
-            />
-          </Tabs.Panel>
-
           <Tabs.Panel value='homes'>
             <PersonHomesTab
               person={person}
@@ -257,6 +240,29 @@ export default function PersonDetailPage() {
           }}
         />
       </Container>
+
+      {/* The tree takes the window below the header, edge to edge, outside the body's padding, as a map does. */}
+      <Tabs.Panel value='family'>
+        <FillWindow>
+          <Stack h='100%' gap={0}>
+            <FamilyTree
+              graph={graph}
+              loading={graphLoading}
+              expanded={expanded}
+              expanding={expanding}
+              onExpand={expand}
+              onCollapse={collapse}
+              editable={isAdmin}
+              onAddRelation={(path, kind) => setAdding({ subject: { path, name: graph?.nodes[path]?.name ?? path }, kind })}
+              onRemoveRelation={setRemoving}
+              emptyMessage={isAdmin
+                ? `No family recorded for ${person.name} yet. Use the menu on their card to add a parent, partner or child.`
+                : `No family recorded for ${person.name} yet.`}
+              fill
+            />
+          </Stack>
+        </FillWindow>
+      </Tabs.Panel>
     </Tabs>
   );
 }

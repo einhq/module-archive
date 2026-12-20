@@ -413,6 +413,20 @@ export type FaceSetBoxResult = {
   cropError?: string;
 };
 
+/** `face-merge`: two regions of one face made one. */
+export type FaceMergeResult = {
+  /** The region that stays. */
+  facePath: string;
+  /** The region that went. */
+  removedPath: string;
+  /** The kept region's person now, if any. */
+  personId: string | null;
+  /** The kept region took the removed one's person. */
+  personMoved: boolean;
+  /** Unnamed people the merge left with nothing, and so removed. */
+  removedPeople: string[];
+};
+
 /** `album add`: which files became members, as links in the album or moved into it, and which already were. */
 export type AlbumAddResult = {
   album: string;

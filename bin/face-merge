@@ -1,0 +1,120 @@
+#!ts
+/**
+ * Merge two regions of the same file that are the same face: `--into` stays, with its box, its
+ * vector and its crop, and the other goes.
+ *
+ * What the merge is for: an import's hand-drawn box and a detection of the same face, too unlike
+ * to have been matched by their overlap. The person goes with the decision: the kept region takes
+ * the removed one's person when it has none, or only a machine's guess while the removed one's
+ * was a person's own (or an import's). Otherwise it keeps its own. A person it takes is no longer
+ * a face it was told it is not, and the doubt it carried for another person goes with that.
+ *
+ * The people the two regions leave behind are tidied up as `face-remove` does: an unnamed one
+ * left holding nothing is deleted, and a representative face that went is replaced, by the kept
+ * region when the person moved with the merge.
+ */
+import type { CmdReturn, Command } from '@ein/client';
+import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
+import { dirname, resolve } from '@std/path';
+import { releasePerson } from '@archive/people/person';
+import { imageOfRegion, MACHINE_SOURCES, REGION_TYPE, type RegionAttrs } from '@archive/media/regions';
+import type { FaceMergeResult } from '@archive/media/api';
+
+const nowIso = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+
+/** A person a human gave, or an import carried: not a machine's guess. */
+const decided = (attrs: RegionAttrs) => !!attrs.personId && !MACHINE_SOURCES.has(attrs.personSource ?? '');
+
+const faceMerge = async (cmd: Command): CmdReturn => {
+  const unknown: string[] = [];
+  const flags = parseArgs(cmd.args, { string: ['into'], unknown: collectUnknownFlags(unknown) });
+  if (await reportUnknownFlags(cmd, unknown)) return 1;
+
+  const fromPath = flags._.length > 0 ? resolve(cmd.cwd, String(flags._[0])) : '';
+  const intoPath = flags.into ? resolve(cmd.cwd, flags.into) : '';
+  if (!fromPath || !intoPath) {
+    await cmd.writeError('face-merge: usage: face-merge <face> --into <face>\n');
+    return 1;
+  }
+  const file = imageOfRegion(fromPath);
+  if (!file || !imageOfRegion(intoPath)) {
+    await cmd.writeError('face-merge: expected region paths directly below a file regions directory\n');
+    return 1;
+  }
+  if (imageOfRegion(intoPath) !== file) {
+    await cmd.writeError('face-merge: the two faces must be on the same file\n');
+    return 1;
+  }
+  if (fromPath === intoPath) {
+    await cmd.writeError('face-merge: a face cannot be merged into itself\n');
+    return 1;
+  }
+
+  const vfs = cmd.sys.vfs;
+  const access = cmd.access;
+  const [from, into] = await Promise.all([fromPath, intoPath].map((path) => vfs.get<RegionAttrs>(access, path, { follow: false }).catch(() => undefined)));
+  for (const [path, node] of [[fromPath, from], [intoPath, into]] as const) {
+    if (!node || node.type !== REGION_TYPE) {
+      await cmd.writeError(`face-merge: ${path}: not a region\n`);
+      return 1;
+    }
+  }
+
+  const fromPerson = from!.attrs.personId ?? undefined;
+  const intoPerson = into!.attrs.personId ?? undefined;
+  const takes = !!fromPerson && fromPerson !== intoPerson && (!intoPerson || (decided(from!.attrs) && !decided(into!.attrs)));
+
+  if (takes) {
+    const rejected = (into!.attrs.rejectedPersonIds ?? []).filter((id) => id !== fromPerson);
+    await vfs.update(access, intoPath, {
+      follow: false,
+      attrs: {
+        personId: fromPerson,
+        personSource: from!.attrs.personSource ?? 'transfer',
+        personConfidence: from!.attrs.personConfidence ?? null,
+        personAssignedAt: nowIso(),
+        assignLocked: from!.attrs.assignLocked ? true : null,
+        rejectedPersonIds: rejected.length > 0 ? rejected : null,
+        doubt: null,
+      },
+    });
+  }
+  await vfs.unlink(access, fromPath, dirname(fromPath), { recursive: true });
+
+  const removedPeople: string[] = [];
+  if (fromPerson) {
+    const released = await releasePerson(vfs, access, fromPerson, new Set([from!.id]));
+    if (released.personRemoved && released.personPath) removedPeople.push(released.personPath);
+    // The face the person now has on this photo is the kept one: it stands for them where the removed one did.
+    if (takes && released.representativeChanged && released.personPath) {
+      await vfs.update(access, released.personPath, { attrs: { representativeFaceId: into!.id } });
+    }
+  }
+  if (takes && intoPerson) {
+    const released = await releasePerson(vfs, access, intoPerson, new Set([into!.id]));
+    if (released.personRemoved && released.personPath) removedPeople.push(released.personPath);
+  }
+
+  const personId = takes ? fromPerson! : intoPerson ?? null;
+  const result: FaceMergeResult = { facePath: intoPath, removedPath: fromPath, personId, personMoved: takes, removedPeople };
+  if (cmd.json) await cmd.writeJSON(result);
+  else {
+    await cmd.writeLn(`Merged ${fromPath} into ${intoPath}${takes ? ', which takes its person' : ''}`);
+    for (const path of removedPeople) await cmd.writeLn(`Removed empty unnamed person ${path}`);
+  }
+  return 0;
+};
+
+faceMerge.spec = {
+  name: 'face-merge',
+  effect: 'write' as const,
+  description: 'Merge two faces of one file that are the same face: keep one box, remove the other, and keep the person a human decided',
+  args: [{ name: 'face', type: 'path' as const, description: 'VFS path to the region that goes' }],
+  flags: [{ name: 'into', type: 'path' as const, description: 'VFS path to the region that stays, on the same file' }],
+  examples: [
+    'face-merge /archive/albums/Exempelalbum_2019/files/IMG_0007.jpg/regions/manual-1 --into /archive/albums/Exempelalbum_2019/files/IMG_0007.jpg/regions/face-2',
+  ],
+  returns: 'the kept region, the removed one, its person, whether the person moved with the merge, and any unnamed person left empty and removed.',
+};
+
+export default faceMerge;

@@ -83,19 +83,24 @@ const boxNow = (face: MediaFace, track: TrackPoint[] | undefined, time: number):
  * selected to change who it is or to remove it. Its box stays where it is: it holds at its own
  * second and along its track, not on whatever frame is paused on.
  */
-export function VideoFaces({ mediaRef, faces, followed, pinned, hoveredKey, onHover, onOpenPerson, onReviewUnknown, scale, ...editing }: {
-  mediaRef: RefObject<HTMLImageElement | HTMLVideoElement | null>;
-  faces: MediaFace[];
-  /** The face the sidebar follows, by path. */
-  followed: string | null;
-  pinned: boolean;
-  hoveredKey: string | null;
-  onHover: (key: string | null) => void;
-  onOpenPerson: (route: string) => void;
-  onReviewUnknown: (personId: string) => void;
-  /** The zoom the picture is scaled by (`FaceOverlay`'s `scale`). */
-  scale?: number;
-} & Pick<ComponentProps<typeof FaceOverlay>, 'drawing' | 'saving' | 'onCreateFace' | 'onRemoveFace' | 'onChangePerson' | 'onNameFace' | 'onDraftChange' | 'draftKeys'>) {
+export function VideoFaces({ mediaRef, faces, followed, pinned, hoveredKey, onHover, onOpenPerson, onReviewUnknown, scale, ...editing }:
+  & {
+    mediaRef: RefObject<HTMLImageElement | HTMLVideoElement | null>;
+    faces: MediaFace[];
+    /** The face the sidebar follows, by path. */
+    followed: string | null;
+    pinned: boolean;
+    hoveredKey: string | null;
+    onHover: (key: string | null) => void;
+    onOpenPerson: (route: string) => void;
+    onReviewUnknown: (personId: string) => void;
+    /** The zoom the picture is scaled by (`FaceOverlay`'s `scale`). */
+    scale?: number;
+  }
+  & Pick<
+    ComponentProps<typeof FaceOverlay>,
+    'drawing' | 'saving' | 'onCreateFace' | 'onRemoveFace' | 'onMergeFace' | 'onChangePerson' | 'onNameFace' | 'onDraftChange' | 'draftKeys'
+  >) {
   const tracks = useFaceTracks(useMemo(() => faces.filter((face) => face.tracked).map((face) => face.facePath), [faces]));
   const time = useVideoTime(mediaRef);
   const marks = useMemo(

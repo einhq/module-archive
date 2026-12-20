@@ -23,11 +23,13 @@
  * along the bottom edge, and stay inside the picture across (`placeBesideBox`).
  *
  * In edit mode the selected box takes the keys: Enter is Done (or confirms a remove), Delete
- * removes (and again confirms it), Escape cancels.
+ * removes (and again confirms it), Escape cancels. While a face is selected, every other box
+ * offers "Merge into this": two boxes of the same face, such as an import's and a detection, become
+ * the one chosen, and the selected one goes (`face-merge`).
  */
 
 import { TablerIcon } from '@ein/ui/components';
-import { Box, type BoxProps, Button, Group } from '@mantine/core';
+import { Box, type BoxProps, Button, Group, Stack } from '@mantine/core';
 import {
   type CSSProperties,
   type HTMLAttributes,
@@ -142,6 +144,8 @@ type FaceOverlayProps = {
   onCreateFace?: (box: FaceBox) => Promise<void>;
   onUpdateFace?: (facePath: string, box: FaceBox) => Promise<void>;
   onRemoveFace?: (facePath: string) => Promise<void>;
+  /** Merge the selected face into another of the file's: `into` stays, the selected one goes. */
+  onMergeFace?: (facePath: string, into: string) => Promise<void>;
   /** Ask who a face is, from its path: what edit mode's selected face does, and a face with no person at all is opened with. */
   onChangePerson?: (facePath: string) => void;
   /** Ask who an unnamed face is, and whoever else its unidentified person is: what its name opens, when given. */
@@ -187,6 +191,7 @@ export function FaceOverlay(
     onCreateFace,
     onUpdateFace,
     onRemoveFace,
+    onMergeFace,
     onChangePerson,
     onNameFace,
     onDraftChange,
@@ -353,6 +358,18 @@ export function FaceOverlay(
       // The owner renders the command error; keep the face selected for a retry.
     }
   };
+  const mergeInto = async (into: string) => {
+    const facePath = pendingDraft?.face?.facePath;
+    if (!facePath || !onMergeFace) return;
+    try {
+      await onMergeFace(facePath, into);
+      setPendingDraft(null);
+      setRemoveArmed(false);
+      onDraftChange?.(false);
+    } catch {
+      // The owner renders the command error; keep the face selected for a retry.
+    }
+  };
 
   draftKeyRef.current = (key) => {
     if (!pendingDraft || drag) return false;
@@ -412,6 +429,8 @@ export function FaceOverlay(
         const opens = !drawing && !labelsOnly && (face.named ? Boolean(face.personPath) : Boolean(face.personId) || Boolean(onNameFace) || Boolean(onChangePerson));
         // Only a name on show is a link: a hidden one under a finger, which hovers nothing, is not.
         const nameLink = opens && shown && !linked;
+        // Another face while one is selected: the box it may be merged into.
+        const mergeTarget = drawing && !selected && Boolean(draftFace) && Boolean(onMergeFace);
         const label = (
           <Beside
             box={face.box}
@@ -427,21 +446,38 @@ export function FaceOverlay(
               cursor: nameLink ? 'pointer' : undefined,
             })}
           >
-            <Box
-              style={{
-                padding: '1px 6px',
-                borderRadius: 4,
-                whiteSpace: 'nowrap',
-                fontSize: 12,
-                lineHeight: 1.5,
-                background: 'var(--mrx-scrim)',
-                color: face.named ? 'white' : 'var(--mantine-color-dimmed)',
-                opacity: !shown ? 0 : active ? 1 : labelsOnly ? 0.85 : 0.55,
-                transition: 'opacity 120ms',
-              }}
-            >
-              {face.label}
-            </Box>
+            <Stack gap={4} align='flex-start'>
+              <Box
+                style={{
+                  padding: '1px 6px',
+                  borderRadius: 4,
+                  whiteSpace: 'nowrap',
+                  fontSize: 12,
+                  lineHeight: 1.5,
+                  background: 'var(--mrx-scrim)',
+                  color: face.named ? 'white' : 'var(--mantine-color-dimmed)',
+                  opacity: !shown ? 0 : active ? 1 : labelsOnly ? 0.85 : 0.55,
+                  transition: 'opacity 120ms',
+                }}
+              >
+                {face.label}
+              </Box>
+              {mergeTarget && (
+                <Button
+                  data-face-draft-action
+                  data-face-merge={face.facePath}
+                  size='compact-xs'
+                  variant='default'
+                  leftSection={<TablerIcon name='arrow-merge' size={13} />}
+                  title={`Keep this box and remove the selected one (${draftFace!.label}); a name given by hand comes along`}
+                  disabled={saving}
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onClick={() => void mergeInto(face.facePath)}
+                >
+                  Merge into this
+                </Button>
+              )}
+            </Stack>
           </Beside>
         );
 
@@ -461,6 +497,9 @@ export function FaceOverlay(
           pointerEvents: labelsOnly ? 'none' : 'auto',
           cursor: drawing ? (fixedBoxes ? 'pointer' : 'move') : linked && opens ? 'pointer' : undefined,
           visibility: selected ? 'hidden' : undefined,
+          // Above the selected box, which is drawn after the faces and often holds this one: an
+          // import's loose box around a detection's tight one.
+          zIndex: mergeTarget ? 1 : undefined,
           // Entering slideshow must drop the boxes immediately; carrying the normal
           // border transition over would leave a brief outline around each label.
           transition: labelsOnly ? 'none' : 'border-color 120ms, box-shadow 120ms',

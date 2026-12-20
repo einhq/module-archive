@@ -1133,7 +1133,11 @@ frame. `face-set-box` updates stored geometry, regenerates its crop and, on a de
 embedding: the vector described the box the detector drew, so a moved face keeps its person and
 stops voting. `face-remove` recursively deletes one region and deletes its person only when
 that person is still unnamed and has neither another region nor a voice; if other regions remain,
-a removed representative advances to one of them. Only the detected kind is reproducible, so
+a removed representative advances to one of them. `face-merge <face> --into <face>` makes two
+regions of one file that are the same face, such as an import's box and a detection too unlike it to
+be matched, one: the `--into` region stays with its box, vector and crop, and takes the other's
+person when it has none, or only a machine's guess against a person's or an import's decision;
+the other goes, tidied up as `face-remove` does. Only the detected kind is reproducible, so
 the prefixes are load-bearing: `detect-faces -f` finds the faces again and leaves `manual-*` alone.
 Each new face continues the `face-*` region it is the same face as (the same box, on a video at
 the same second; `@archive/media/face-redetect`), so the region keeps its name, its person and

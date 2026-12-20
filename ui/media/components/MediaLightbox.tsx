@@ -1,7 +1,7 @@
 import { UnknownPersonModal } from '../../people/components/UnknownPersonModal.tsx';
 import { DrawerButtons, DrawerMenuItems, TablerIcon } from '@ein/ui/components';
 import { PEOPLE_ROOT } from '@archive/paths';
-import type { FaceAddResult } from '@archive/media/api';
+import type { FaceAddResult, FaceMergeResult } from '@archive/media/api';
 import type { ScreenMessage, ScreenState } from '@ein/api';
 import { ActionIcon, Box, Divider, Group, Kbd, Menu, Stack, Text, Tooltip } from '@mantine/core';
 import { useHotkeys, useMediaQuery } from '@mantine/hooks';
@@ -1267,6 +1267,21 @@ export function MediaLightbox() {
     setFaceMessage(null);
     try {
       await execCommand(`face-remove ${shq(facePath)}`);
+      await refetch();
+    } catch (error) {
+      setFaceMessage({ color: 'red', text: error instanceof Error ? error.message : String(error) });
+      throw error;
+    } finally {
+      setSavingFace(false);
+    }
+  }, [refetch]);
+
+  /** Two boxes of one face made one: `into` stays, and takes the person a human gave the other. */
+  const mergeFace = useCallback(async (facePath: string, into: string) => {
+    setSavingFace(true);
+    setFaceMessage(null);
+    try {
+      await execCommand<FaceMergeResult>(`face-merge ${shq(facePath)} --into ${shq(into)}`);
       await refetch();
     } catch (error) {
       setFaceMessage({ color: 'red', text: error instanceof Error ? error.message : String(error) });
@@ -3111,6 +3126,7 @@ export function MediaLightbox() {
                         saving={savingFace}
                         onCreateFace={createFace}
                         onRemoveFace={removeFace}
+                        onMergeFace={mergeFace}
                         onChangePerson={canEdit ? correctFace : undefined}
                         onNameFace={canEdit ? nameFace : undefined}
                         onDraftChange={setFaceDraftReady}
@@ -3221,6 +3237,7 @@ export function MediaLightbox() {
                   onCreateFace={createFace}
                   onUpdateFace={updateFace}
                   onRemoveFace={removeFace}
+                  onMergeFace={mergeFace}
                   onChangePerson={canEdit ? correctFace : undefined}
                   onNameFace={canEdit ? nameFace : undefined}
                   onDraftChange={setFaceDraftReady}
@@ -3384,7 +3401,7 @@ export function MediaLightbox() {
             {addingFace && (
               <Group data-lightbox-face-draw-hint gap='xs' wrap='nowrap'>
                 <Text size='md' c='inherit'>
-                  {savingFace ? 'Saving face…' : faceDraftReady ? 'Adjust the box, change who it is, or remove it' : 'Draw a new box or select a face'}
+                  {savingFace ? 'Saving face…' : faceDraftReady ? 'Adjust the box, change who it is, remove it, or merge it into another' : 'Draw a new box or select a face'}
                 </Text>
                 <ActionIcon
                   variant='subtle'
