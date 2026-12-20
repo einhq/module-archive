@@ -114,7 +114,11 @@ assignFaces.spec = {
     { name: 'min-create-confidence', type: 'string' as const, description: 'min detection confidence to seed a new person (default 0.7)' },
     { name: 'min-create-size', type: 'string' as const, description: 'min face box side in px to seed a new person (default 48)' },
     { name: 'no-create', type: 'bool' as const, description: 'attach only; never create an unnamed person' },
-    { name: 'reassign', type: 'bool' as const, description: 'also re-decide faces a previous automatic run assigned; one that no longer wins anybody is left unidentified' },
+    {
+      name: 'reassign',
+      type: 'bool' as const,
+      description: 'also re-decide faces a previous automatic run assigned; one that no longer wins anybody is left unidentified, and nobody new is started',
+    },
     { name: 'allow-duplicate-person', type: 'bool' as const, description: 'permit one person on two faces of the same image' },
     { name: 'dry-run', dryRun: true, type: 'bool' as const, description: 'report without writing' },
     { name: 'verbose', type: 'bool' as const, description: 'print each face' },

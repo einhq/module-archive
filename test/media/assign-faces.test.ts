@@ -261,6 +261,12 @@ Deno.test({
       assertEquals(kept.results[0].reason, 'skipped-assigned');
       assertEquals((await attrsOf(seed)).personId, seeded);
       assertEquals((await unknownPeople()).length, before);
+
+      // Re-decided again, the face it left stays unidentified rather than start somebody.
+      const again = await client.execJson<Summary>('assign-faces --reassign /img/re-1.jpg');
+      assertEquals([again.created, again.results[0].reason], [0, 'skipped-no-match']);
+      assertEquals((await attrsOf(stray)).personId ?? null, null);
+      assertEquals((await unknownPeople()).length, before);
     });
 
     await t.step('the size gate reads the box against the rotated frame', async () => {

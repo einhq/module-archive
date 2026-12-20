@@ -63,7 +63,7 @@ export type AssignOptions = {
   minCreateSize: number;
   /**
    * Re-decide faces a previous automatic run assigned. One that no longer wins anybody loses its
-   * person and stays unidentified, unless it started that person itself.
+   * person and stays unidentified, unless it started that person itself; nothing starts a new one.
    */
   reassign: boolean;
   /** Allow one person on two faces of the same image (collages, mirrors). */
@@ -395,7 +395,9 @@ export const assignFacesForFile = async (
         return { facePath, faceId, personId: null, created: false, confidence: 0, reason: 'unassigned' };
       }
 
-      if (!opts.create) {
+      // Starting someone is for a face just detected: a re-decision leaves an unmatched face as it
+      // is, or every face an earlier pass took off somebody would become a person of its own.
+      if (!opts.create || opts.reassign) {
         return { facePath, faceId, personId: null, created: false, confidence: 0, reason: 'skipped-no-match' };
       }
       if (!canSeedPerson(attrs, opts, dims)) {
