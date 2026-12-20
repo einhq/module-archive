@@ -22,10 +22,13 @@
  * A name, and the editor's toolbar under a selected box, go under the box, or above it for a face
  * along the bottom edge, and stay inside the picture across (`placeBesideBox`).
  *
- * In edit mode the selected box has a small toolbar in the style of the lightbox's: a green check
- * (Done) only once the box has changed, × (Cancel), a red bin (Remove, which asks once more), and
- * past a divider who the face is. It takes the keys: Enter is Done (or confirms a remove), Delete
- * removes (and again confirms it), Escape cancels. While a face is selected, every other box
+ * In edit mode every box is framed blue instead of white. A tag (a dashed box) keeps a move or
+ * resize as soon as the drag ends. A new box, and a detection moved or resized, which costs it its
+ * vector, wait for Done or Cancel. The selected box has a small toolbar in the style of the
+ * lightbox's: for what waits, a green check (Done) and × (Cancel), then a red bin (Remove, which
+ * asks once more), and past a divider who the face is. It takes the keys: Enter is Done (or
+ * confirms a remove), Delete removes (and again confirms it), Escape cancels or lets a selected face
+ * go, as a click beside it does when nothing waits. While a face is selected, every other box
  * offers "Merge into this" in its middle: two boxes of the same face, such as an import's and a
  * detection, become the one chosen, and the selected one goes (`face-merge`). In the middle, not
  * beside the box as the rest: the boxes merged are close, often with their bottom edges in line,
@@ -110,6 +113,9 @@ function Beside({ box, frame, scale, border, gap = 0, style, children, ...props 
     </Box>
   );
 }
+
+/** A box's frame in Edit faces: blue rather than the viewer's white, so the mode shows on the picture itself. */
+const EDIT_FRAME = 'rgba(77, 171, 247, 0.9)';
 
 /** What a dashed box is, for its tooltip. */
 const TAG_TITLE = 'Tag: a box with a name, not used to recognise faces';
@@ -257,8 +263,10 @@ export function FaceOverlay(
   const px = (value: number) => value / scale;
   const draftBox = pendingDraft?.box ?? (drag?.edit === 'draw' ? faceBoxFromDrag(drag.start, drag.current, rect, 0) : null);
   const draftAdjustable = pendingDraft !== null && !(fixedBoxes && pendingDraft.face);
-  // Done is offered only for something to save: a new box, or one moved or resized.
-  const draftChanged = pendingDraft !== null && (!pendingDraft.face || !sameFaceBox(pendingDraft.box, pendingDraft.face.box));
+  // What waits for Done or Cancel: a new box, or a detection moved or resized, which would lose its
+  // vector. A tag's move is kept at once.
+  const draftPending = pendingDraft !== null &&
+    (!pendingDraft.face || (pendingDraft.face.hasFace && !sameFaceBox(pendingDraft.box, pendingDraft.face.box)));
   // The selected face as it is now, so a change of person shows while it stays selected.
   const draftFace = pendingDraft?.face && (faces.find((face) => face.facePath === pendingDraft.face!.facePath) ?? pendingDraft.face);
 
@@ -274,7 +282,11 @@ export function FaceOverlay(
     const selectedFace = facePath ? faces.find((face) => face.facePath === facePath) : undefined;
     const initialBox = handle || onDraft ? pendingDraft?.box : selectedFace?.box;
     const edit = initialBox ? handle ?? 'move' : 'draw';
-    if (pendingDraft && edit === 'draw') return;
+    if (pendingDraft && edit === 'draw') {
+      // Beside a selected face, a click lets it go; what waits for Done or Cancel stays.
+      if (!draftPending) cancelDraft();
+      return;
+    }
     if (selectedFace && selectedFace.facePath) {
       setPendingDraft({ box: selectedFace.box, face: selectedFace });
       setRemoveArmed(false);
@@ -311,6 +323,9 @@ export function FaceOverlay(
     if (current.edit !== 'draw' && current.initialBox) {
       const box = editFaceBox(current.initialBox, current.start, point, rect, current.edit);
       setPendingDraft((draft) => draft ? { ...draft, box } : draft);
+      // A tag keeps a move or resize at once; a detection, whose vector it costs, waits for Done.
+      const face = pendingDraft?.face;
+      if (face && !face.hasFace && !sameFaceBox(box, face.box)) void saveMoved(face, box);
       return;
     }
     const box = faceBoxFromDrag(current.start, point, rect);
@@ -337,6 +352,19 @@ export function FaceOverlay(
       onDraftChange?.(false);
     } catch {
       // The owner renders the command error; keep the editable draft available for a retry.
+    }
+  };
+  /** Store a saved face's new box, and keep it selected with that box; back to the stored one when it fails. */
+  const saveMoved = async (face: FaceMark, box: FaceBox) => {
+    if (!onUpdateFace) return;
+    const keep = (to: FaceBox, stored: FaceBox) =>
+      setPendingDraft((draft) => draft?.face?.facePath === face.facePath ? { box: to, face: { ...draft.face, box: stored } } : draft);
+    try {
+      await onUpdateFace(face.facePath, box);
+      keep(box, box);
+    } catch {
+      // The owner renders the command error.
+      keep(face.box, face.box);
     }
   };
   const cancelDraft = () => {
@@ -518,7 +546,7 @@ export function FaceOverlay(
           // an unmarked photo reveal its faces when the pointer wanders over one.
           border: labelsOnly
             ? `${px(2)}px solid transparent`
-            : `${px(2)}px ${face.hasFace ? 'solid' : 'dashed'} ${!shown ? 'transparent' : active ? 'var(--mrx-accent)' : 'rgba(255,255,255,0.7)'}`,
+            : `${px(2)}px ${face.hasFace ? 'solid' : 'dashed'} ${!shown ? 'transparent' : active ? 'var(--mrx-accent)' : drawing ? EDIT_FRAME : 'rgba(255,255,255,0.7)'}`,
           borderRadius: px(3),
           boxShadow: !labelsOnly && active ? '0 0 0 9999px rgba(0,0,0,0.25)' : undefined,
           pointerEvents: labelsOnly ? 'none' : 'auto',
@@ -604,6 +632,8 @@ export function FaceOverlay(
                   background: 'white',
                   transform: 'translate(-50%, -50%)',
                   cursor: cursors[handle],
+                  // Above the boxes it may be merged into, which are raised above the selected box.
+                  zIndex: 2,
                 }}
               />
             );
@@ -616,7 +646,7 @@ export function FaceOverlay(
               border={border}
               gap={px(8)}
               data-face-draft-action
-              style={() => ({ zIndex: 1 })}
+              style={() => ({ zIndex: 2 })}
               onPointerDown={(event) => event.stopPropagation()}
             >
               <Group
@@ -626,14 +656,24 @@ export function FaceOverlay(
                 p={3}
                 style={{ borderRadius: 'var(--mantine-radius-md)', background: 'rgba(0, 0, 0, 0.55)', backdropFilter: 'blur(4px)' }}
               >
-                {draftChanged && (
-                  <ActionIcon variant='subtle' color='gray' size='md' title='Done (Enter)' aria-label='Done' loading={saving} onClick={() => void saveDraft()}>
+                {draftPending && (
+                  <ActionIcon
+                    variant='subtle'
+                    color='gray'
+                    size='md'
+                    title={pendingDraft.face ? 'Done (Enter): the moved face becomes a tag and no longer helps recognition' : 'Done (Enter)'}
+                    aria-label='Done'
+                    loading={saving}
+                    onClick={() => void saveDraft()}
+                  >
                     <TablerIcon name='check' size={17} color='var(--mantine-color-green-5)' />
                   </ActionIcon>
                 )}
-                <ActionIcon variant='subtle' color='gray' size='md' title='Cancel (Esc)' aria-label='Cancel' disabled={saving} onClick={cancelDraft}>
-                  <TablerIcon name='x' size={17} color='white' />
-                </ActionIcon>
+                {draftPending && (
+                  <ActionIcon variant='subtle' color='gray' size='md' title='Cancel (Esc)' aria-label='Cancel' disabled={saving} onClick={cancelDraft}>
+                    <TablerIcon name='x' size={17} color='white' />
+                  </ActionIcon>
+                )}
                 {pendingDraft.face && (removeArmed
                   ? (
                     <Button
