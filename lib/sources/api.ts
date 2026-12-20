@@ -18,3 +18,9 @@ export type SourceFile = {
   /** The record of a GEDCOM file the node came from, such as `@I12@`. */
   xref?: string;
 };
+
+/** `source-add`: where the file is kept, the link to it in the node's `sources/`, and whether the same bytes were kept already. */
+export type SourceAddAnswer = { ok: true; path: string; link: string; reused: boolean };
+
+/** `source-rm`: the link taken away, and the kept file removed with it when nothing else linked it. */
+export type SourceRemoveAnswer = { ok: true; link: string; removed?: string };

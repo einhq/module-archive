@@ -2,7 +2,7 @@
  * `album-cover`: the random cover an album without one gets. Covers the two
  * album layouts, softlink members, the image-over-video preference, a stack
  * front over its folded members, a dangling link, an explicit cover left
- * alone, private media never picked and a cover on it picked again, and
+ * alone, hidden media never picked and a cover on it picked again, and
  * `--all`, which leaves the staging suggestions out.
  */
 
@@ -156,13 +156,12 @@ Deno.test({
       assertEquals(await coverOf(`${ALBUMS_ROOT}/linked`), `${ALBUMS_ROOT}/flat/a.jpg`);
     });
 
-    await t.step('private media is never the cover, and a cover set on it is picked again', async () => {
+    await t.step('hidden media is never the cover, and a cover set on it is picked again', async () => {
       const album = `${ALBUMS_ROOT}/sailing`;
       await mkalbum('sailing');
       await mkmedia(`${album}/sailboat.jpg`);
       await mkmedia(`${album}/harbour.jpg`);
-      await cmd.shouldSucceed('group-create hidden --private');
-      await cmd.shouldSucceed(`access-set ${album}/sailboat.jpg --group hidden --mode 0070 -b --drop-links --pin`);
+      await cmd.shouldSucceed(`access-set ${album}/sailboat.jpg --mode 0700 --hide -b --drop-links --pin`);
 
       await cmd.shouldSucceed(`album-cover ${album}`);
       // Two members and twenty draws: the odds of never drawing the private one, were it a candidate, are (1/2)^20.

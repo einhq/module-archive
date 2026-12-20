@@ -246,7 +246,7 @@ const readableIds = async (cmd: Command, ids: string[]): Promise<{ readable: Set
  * them: its children and those of its `files/` that are neither the cover, a series link, a dot
  * name nor `files/` itself, from two batched child-edge reads, counting only those the reader may
  * read and, of a link, only one whose target the reader may read too — a link is open to everyone,
- * the private media it may point at is not. Only the links are read, to find their targets. So a
+ * the hidden media it may point at is not. Only the links are read, to find their targets. So a
  * document or a folder an album holds counts as well, which the card's own count
  * (`useAlbumCover`) leaves out.
  */
@@ -332,7 +332,7 @@ const albumInfo = async (cmd: Command, paths: string[]): Promise<number> => {
           }
           if (!NODE_TYPES_LISTED.includes(node.type)) throw new Error(`${path}: not an album (is ${node.type})`);
           const cover = await readLink(cmd, path, COVER_LINK_NAME);
-          // The link is open to everyone; where it points (private media, say) need not be.
+          // The link is open to everyone; where it points (hidden media, say) need not be.
           const coverShown = cover !== undefined && await cmd.sys.vfs.get(cmd.access, cover).then(() => true, () => false);
           return {
             path,
@@ -530,7 +530,7 @@ const albumAdd = async (cmd: Command, path: string, files: string[], flags: Reco
     });
     result.added.push({ path: target, link: join(containerPath, name) });
   }
-  // A member link to private media is listed and counted only for whoever may read it.
+  // A member link to hidden media is listed and counted only for whoever may read it.
   await matchLinkAccess(cmd.sys.vfs, result.added.map((added) => added.path));
   // The staged ones in one go, each under a name free beside the links just made.
   if (staged.length > 0) {

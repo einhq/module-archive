@@ -8,6 +8,7 @@ import { canWrite, fileUrl, paramsFromFilters, shq, thumbnailUrl } from '@ein/ui
 import { type StatNode, useAccessIds } from '@ein/ui/hooks';
 import { execCommand } from '@ein/ui/signals';
 import { UserText } from './UserText.tsx';
+import { Citations } from './Citations.tsx';
 import { deviceRoute } from '../location/lib/device-route.ts';
 import './timeline-entry-card.css';
 
@@ -243,6 +244,8 @@ export function TimelineEntryCard({ entry, subject, onEditEvent }: TimelineEntry
             <UserText text={entry.description} />
           </Text>
         )}
+
+        {entry.citations?.length ? <Citations citations={entry.citations} /> : null}
       </Stack>
 
       {editable && (

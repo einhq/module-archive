@@ -137,14 +137,13 @@ export function useFileActions(options: FileActionsOptions): FileActions {
   if (canEdit) {
     actions.push({ key: 'edit', icon: 'pencil', label: 'Edit', disabled: !details, onClick: () => setEditing(true) });
     actions.push({ key: 'access', icon: 'lock-access', label: 'Access', onClick: () => openAccessModal(media.path) });
-    // Private media shows only while its private group is on; made private with it off, the viewer closes.
     if (isOwnPrivateMedia(details?.ownership ?? media.ownership)) {
-      actions.push({ key: 'private', icon: 'eye', label: 'Make not private', onClick: () => void makeNotPrivate([media.path]).then(() => result.refetch()) });
+      actions.push({ key: 'private', icon: 'lock-open', label: 'Make not private', onClick: () => void makeNotPrivate([media.path]).then(() => result.refetch()) });
     } else if (mayMakePrivate()) {
       const noun = `this ${media.type === 'photo' || media.type === 'video' ? media.type : 'file'}`;
       actions.push({
         key: 'private',
-        icon: 'eye-off',
+        icon: 'lock',
         label: 'Make private',
         onClick: () => openMakePrivate({ paths: [media.path], noun, onDone: () => void result.refetch() }),
       });

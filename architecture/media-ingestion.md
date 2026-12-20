@@ -520,8 +520,8 @@ waits for rather than by a shared DAG:
 
    The versioned `attrs.mediaStacks` manifest is authoritative. It stores detector settings, an
    input signature, excluded file ids, ordered groups of file ids, and each group's selected front
-   id; it stores no paths. It is read with the album by everyone, so private media
-   (`isPrivateMediaMode`) is no member to it: never stacked, never a front, its id nowhere in it. For browsing, each group is also materialized as managed softlinks under
+   id; it stores no paths. It is read with the album by everyone, so hidden media
+   (`isHiddenMode`) is no member to it: never stacked, never a front, its id nowhere in it. For browsing, each group is also materialized as managed softlinks under
    `<front>/stack/<album-id>/`. A marker on that directory is the ownership boundary: reconciliation
    replaces and removes only marked directories and refuses to overwrite unmanaged content. It
    writes only what differs: a group whose directory already links its members is left as it is,

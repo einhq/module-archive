@@ -1,6 +1,6 @@
 /**
  * The organizer: a category's suggested groups (`staging organize`), in which every indexed staged
- * medium of the category ends in exactly one group, but private media (`isMedia`), which is in
+ * medium of the category ends in exactly one group, but hidden media (`isMedia`), which is in
  * none. A run holds the category's lock throughout.
  *
  * A **full build** plans the whole category:
@@ -50,7 +50,7 @@
 import type { AutoAlbumHome, ClusterGroupReport, GroupKind, OrganizeFullReason, OrganizeResult, OrganizerSummary, StagingEdit, StagingQueued } from '@archive/staging/api';
 import type { AuditRecord } from '@ein/api';
 import type { Command, NodeChildEntry } from '@ein/client';
-import { accessOfUser, isAdmin, isPrivateMediaMode } from '@ein/client';
+import { accessOfUser, isAdmin, isHiddenMode } from '@ein/client';
 import { USERS_PATH } from '@ein/paths';
 import { basename, dirname } from '@std/path';
 import { getChildren, getPartners, makeCtx } from '@archive/people/genealogy';
@@ -247,11 +247,11 @@ const batched = async <V>(ids: string[], read: (page: string[]) => Promise<Map<s
 };
 
 /**
- * Whether a staged file is media a group may hold, read or not: not private media
- * (`isPrivateMediaMode`), which no group links, counts or shows as its cover, as a group is there
+ * Whether a staged file is media a group may hold, read or not: not hidden media
+ * (`isHiddenMode`), which no group links, counts or shows as its cover, as a group is there
  * for everyone who reads it.
  */
-const isMedia = (row: FileRow): boolean => MEDIA.test(row.attrs.mimetype ?? '') && !isPrivateMediaMode(row.mode);
+const isMedia = (row: FileRow): boolean => MEDIA.test(row.attrs.mimetype ?? '') && !isHiddenMode(row.mode);
 
 /**
  * The indexed media of `rows` as planning items (`isMedia`), with their folders (depth counted

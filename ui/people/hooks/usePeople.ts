@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { execCommand, onOutsideEdit } from '@ein/ui/signals';
 import { NodeChildEntry, shq } from '@ein/ui/lib';
 import type { PersonInfo as PersonInfoAnswer } from '@archive/people/api';
-export type { PersonContact, PersonHome } from '@archive/people/api';
+export type { PersonContact, PersonDetail, PersonHome } from '@archive/people/api';
 
 /** What `person-info` answers, with the route id the page asked for it by. */
 export type PersonInfo = PersonInfoAnswer & { id: string };

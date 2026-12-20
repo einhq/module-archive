@@ -15,8 +15,8 @@
  * (`person-faces`) does not show it; it counts again once the file is restored.
  *
  * A person is listed only with at least one face or recording the reader sees. Recognition runs
- * for everyone and makes people from private media too, whose faces only the private group's
- * members see while it is on; to anyone else such a person is not there.
+ * for everyone and makes people from hidden media too, whose faces only a sign-in showing hidden
+ * things sees; to anyone else such a person is not there.
  */
 import type { Access, AttrCondition, CmdReturn, Command, NodeAggregateQuery, NodeVFS } from '@ein/client';
 import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';

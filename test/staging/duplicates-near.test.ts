@@ -16,6 +16,7 @@ import { ALBUMS_ROOT } from '@archive/paths';
 import { CHROMAPRINT_MIMETYPE, encodeChromaprint } from '@media/chromaprint';
 import type { DuplicateCounts, DuplicateFinding, DuplicatePage, DuplicateResolveResult, DuplicateSeparateResult } from '@archive/media/api';
 import { assert, assertEquals } from '@std/assert';
+import { MODE_HIDDEN } from '@ein/client';
 import { ADMIN_ACCESS, createTestContext, testCommands } from '@ein/testing';
 import { startStubEms } from '@ems/testing';
 import { makeGroup } from './decisions-fixture.ts';
@@ -139,7 +140,8 @@ Deno.test({ name: 'staged near findings', sanitizeResources: false, sanitizeOps:
   const peersOf = async (path: string) => (await finding(path))?.peers?.map((peer) => peer.id) ?? [];
 
   try {
-    await cmd.shouldSucceed('staging init');
+    // Recording runs as the pipeline does, seeing hidden media, to leave it out.
+    await cmd.shouldSucceed('hidden on --password=admin && staging init');
     await cmd.shouldSucceed(`mkdir -p ${ALBUMS_ROOT} && mknode -t album ${LAKE} --as name=Lake && chmod 755 ${ALBUMS_ROOT} ${LAKE}`);
 
     const lake = scene();
@@ -181,14 +183,14 @@ Deno.test({ name: 'staged near findings', sanitizeResources: false, sanitizeOps:
     });
 
     await t.step('a look-alike made private is listed by none: staged or in the library, until it is not', async () => {
-      await vfs.update(ADMIN_ACCESS, b, { props: { mode: 0o070 } });
+      await vfs.update(ADMIN_ACCESS, b, { props: { mode: 0o700 | MODE_HIDDEN } });
       await record(b);
       assertEquals(await peersOf(a), [], 'checked again with the one made private');
       await vfs.update(ADMIN_ACCESS, b, { props: { mode: 0o640 } });
       await record(b);
       assertEquals(await peersOf(a), [await idOf(b)]);
 
-      await vfs.update(ADMIN_ACCESS, library, { props: { mode: 0o070 } });
+      await vfs.update(ADMIN_ACCESS, library, { props: { mode: 0o700 | MODE_HIDDEN } });
       await record(library);
       assertEquals((await finding(smaller))?.kind, undefined);
       await vfs.update(ADMIN_ACCESS, library, { props: { mode: 0o644 } });

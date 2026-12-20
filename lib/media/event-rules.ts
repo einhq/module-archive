@@ -719,7 +719,7 @@ export async function deriveEvents(
         : [];
 
       // Who reads a member (its mode, owner, group or access list) decides whether what an album
-      // works out for everyone, its stacks and span among them, may draw on it: private media may not.
+      // works out for everyone, its stacks and span among them, may draw on it: hidden media may not.
       const reshared = event.type === 'updated' && (event.changedProps ?? []).length > 0 ? await deriveForMemberChange(event.path, file, 'member-access', ctx, now) : [];
 
       return [

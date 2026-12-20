@@ -1,7 +1,7 @@
 #!ts
 /**
  * person-update — change what a person's profile says: names, dates, gender, allergies,
- * description and contact details.
+ * description, contact details and details (an occupation, a title).
  *
  * The profile editor used to write these with raw `attrs`, which put the person schema — which
  * fields exist, what a date looks like, what a gender may be — in a page. The rules live here now,
@@ -14,7 +14,7 @@ import type { CmdReturn, Command } from '@ein/client';
 import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
 import { resolve } from '@std/path';
 import { validDate } from '@archive/people/genealogy';
-import { PERSON_GENDERS, type PersonContact } from '@archive/people/types';
+import { PERSON_GENDERS, type PersonContact, type PersonDetail } from '@archive/people/types';
 import { DATE_QUALIFIERS, isDateQualifier, QUALIFIER_ATTRS } from '@archive/people/date-qualifier';
 
 const TEXT_FIELDS = ['name', 'fullname', 'birthname', 'allergies', 'description'] as const;
@@ -26,7 +26,7 @@ const flagOf = (attr: string): string => attr.replace(/[A-Z]/g, (letter) => `-${
 const personUpdate = async (cmd: Command): CmdReturn => {
   const unknown: string[] = [];
   const flags = parseArgs(cmd.args, {
-    string: [...TEXT_FIELDS, ...DATE_FIELDS, ...DATE_FIELDS.map((field) => QUALIFIER_ATTRS[field]).map(flagOf), 'gender', 'contact'],
+    string: [...TEXT_FIELDS, ...DATE_FIELDS, ...DATE_FIELDS.map((field) => QUALIFIER_ATTRS[field]).map(flagOf), 'gender', 'contact', 'details'],
     unknown: collectUnknownFlags(unknown),
   });
   if (await reportUnknownFlags(cmd, unknown)) return 1;
@@ -84,6 +84,20 @@ const personUpdate = async (cmd: Command): CmdReturn => {
     }
     attrs.contact = contacts.length ? contacts.map((c) => ({ type: c.type.trim(), data: c.data.trim() })) : null;
   }
+  if (flags.details !== undefined) {
+    const raw = String(flags.details).trim();
+    let details: PersonDetail[] = [];
+    if (raw) {
+      try {
+        details = JSON.parse(raw);
+      } catch {
+        return await fail('--details must be a JSON list of { "key", "value" }');
+      }
+      const valid = Array.isArray(details) && details.every((d) => typeof d?.key === 'string' && d.key.trim() && typeof d?.value === 'string' && d.value.trim());
+      if (!valid) return await fail('--details: each detail needs both a key and a value');
+    }
+    attrs.details = details.length ? details.map((d) => ({ key: d.key.trim(), value: d.value.trim() })) : null;
+  }
   if (Object.keys(attrs).length === 0) return await fail('nothing to change; give at least one field');
 
   try {
@@ -106,7 +120,7 @@ const personUpdate = async (cmd: Command): CmdReturn => {
 personUpdate.spec = {
   name: 'person-update',
   effect: 'write' as const,
-  description: "Change a person's profile: names, birth and death dates, gender, allergies, description, contact details. An empty value clears the field",
+  description: "Change a person's profile: names, birth and death dates, gender, allergies, description, contact details, details. An empty value clears the field",
   args: [
     { name: 'person', type: 'path' as const, description: 'the person' },
   ],
@@ -122,6 +136,7 @@ personUpdate.spec = {
     { name: 'allergies', type: 'string' as const, description: 'allergy notes' },
     { name: 'description', type: 'string' as const, description: 'a few words about the person' },
     { name: 'contact', type: 'string' as const, description: 'contact details as a JSON list of { "type", "data" }' },
+    { name: 'details', type: 'string' as const, description: 'facts that are not events, such as an occupation, as a JSON list of { "key", "value" }' },
   ],
   examples: [
     "person-update /archive/people/Anna_Andersson --born=1970-01-01 --died=''",

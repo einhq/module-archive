@@ -580,11 +580,10 @@ Med hela familjen."`);
     // On a person, whose entry nothing rewrites when a link is added: an album's would set off the
     // album's own upkeep, which works its span out from its members again.
     await t.step('an entry shows a cover only to a reader who may read the picture it points at', async () => {
-      await cmd.shouldSucceed('group-create hidden --private');
-      await cmd.shouldSucceed('user-create elsa && user-passwd elsa --new-password hunter2 && group-add-member hidden elsa');
+      await cmd.shouldSucceed('hidden on --password=admin && user-create elsa && user-passwd elsa --new-password hunter2');
       await cmd.shouldSucceed('mkdir -p /pictures && chmod 0755 /pictures');
       await cmd.shouldSucceed('echo sailboat > /pictures/sailboat.jpg && echo harbour > /pictures/harbour.jpg && chmod 0644 /pictures/harbour.jpg');
-      await cmd.shouldSucceed('access-set /pictures/sailboat.jpg --group hidden --mode 0070 -b --drop-links --pin');
+      await cmd.shouldSucceed('access-set /pictures/sailboat.jpg --mode 0700 --hide -b --drop-links --pin');
       const hanna = `${PEOPLE_ROOT}/hanna`;
       await mklink(hanna, 'coverPhoto', '/pictures/sailboat.jpg');
       const cover = async (shell: typeof client) =>

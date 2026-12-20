@@ -375,6 +375,8 @@ export type FaceView = {
   personSource?: string;
   /** Why the face's person is in question; `person-faces` fills it for a page. */
   doubt?: FaceDoubtView;
+  /** The day, or as much of it as is known, the photo was taken; `person-faces` fills it when it sorts by time. */
+  date?: string;
 };
 
 type FracBox = { x: number; y: number; width: number; height: number };

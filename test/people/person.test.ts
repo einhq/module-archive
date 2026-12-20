@@ -82,6 +82,9 @@ Deno.test({
       await cmd.shouldSucceed(`person-set-parent --kind step ${PEOPLE_ROOT}/john ${PEOPLE_ROOT}/sten`);
       const link = await client.execJson<{ relation: { kind: string } }>(`attrs -L ${PEOPLE_ROOT}/john/parents/sten`);
       assertEquals(link.relation.kind, 'step');
+      // The tree reads it too, for the non-blood parent only.
+      const graph = await client.execJson<{ nodes: Record<string, { parentKinds?: Record<string, string> }> }>(`person-graph ${PEOPLE_ROOT}/john --up 1 --down 0`);
+      assertEquals(graph.nodes[`${PEOPLE_ROOT}/john`].parentKinds, { [`${PEOPLE_ROOT}/sten`]: 'step' });
       await cmd.shouldSucceed(`person-remove ${PEOPLE_ROOT}/john ${PEOPLE_ROOT}/sten`);
     });
 

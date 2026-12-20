@@ -1,7 +1,7 @@
 /**
  * Album command tests: create, info (of one album and of several), list (its paging, and what it
  * says of a suggested album), set (its series links too), add and move, and the layout of a suggested album's members.
- * For a reader who may not see private media an album holds: the count and the cover leave it
+ * For a reader who may not see hidden media an album holds: the count and the cover leave it
  * out, and add and move name what they make around it.
  */
 
@@ -364,15 +364,16 @@ Deno.test({
       await cmd.shouldFailWith(`album move ${ALBUMS_ROOT}/nowhere /picks/one.txt`, 'album');
     });
 
-    await t.step('add and move pick a name free of private media the caller does not see', async () => {
-      await cmd.shouldSucceed('group-create family && group-create hidden --private');
+    await t.step('add and move pick a name free of hidden media the caller does not see', async () => {
+      // The administrator here sees hidden media, as the system's own work does.
+      await cmd.shouldSucceed('hidden on --password=admin && group-create family');
       await cmd.shouldSucceed('user-create anna && user-passwd anna --new-password hunter2');
-      await cmd.shouldSucceed('group-add-member family anna && group-add-member hidden anna');
+      await cmd.shouldSucceed('group-add-member family anna');
       await cmd.shouldSucceed('mkdir -p /veiled/picks /veiled/mine && chmod 0755 /veiled /veiled/picks');
       await cmd.shouldSucceed('chown anna:family /veiled/mine && chmod 0770 /veiled/mine');
       await cmd.shouldSucceed('album create /veiled/trip --name "Trip" && chown anna:family /veiled/trip && chmod 0775 /veiled/trip');
       await cmd.shouldSucceed('echo private > /veiled/trip/IMG.jpg && chown anna:family /veiled/trip/IMG.jpg');
-      await cmd.shouldSucceed('access-set /veiled/trip/IMG.jpg --group hidden --mode 0070 -b --drop-links --pin');
+      await cmd.shouldSucceed('access-set /veiled/trip/IMG.jpg --mode 0700 --hide -b --drop-links --pin');
       await cmd.shouldSucceed('echo picked > /veiled/picks/IMG.jpg && chmod 0644 /veiled/picks/IMG.jpg');
       await cmd.shouldSucceed('echo mine > /veiled/mine/IMG.jpg && chown anna:family /veiled/mine/IMG.jpg');
 

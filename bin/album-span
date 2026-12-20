@@ -7,7 +7,7 @@
  * timeline: ordering albums by time would need a child listing per album before
  * the first row could be emitted. So the span is written back as top-level
  * attrs — `timeStart`, `timeEnd`, `mediaCount` — where `vfs.query` can order and
- * page on it. They are written for everyone who reads the album, so private media
+ * page on it. They are written for everyone who reads the album, so hidden media
  * is left out of them.
  *
  * This command is the one writer of those attrs, for curated and auto albums

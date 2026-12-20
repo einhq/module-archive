@@ -2,6 +2,7 @@
 
 import { ALBUMS_ROOT } from '@archive/paths';
 import { assert, assertEquals, assertStringIncludes } from '@std/assert';
+import { MODE_HIDDEN } from '@ein/client';
 import { ADMIN_ACCESS, createTestContext, testCommands } from '@ein/testing';
 import type { AlbumMediaStacks } from '@archive/media/media-stacks';
 
@@ -265,7 +266,9 @@ Deno.test({
       assertEquals(manifest?.groups.length, 1);
     });
 
-    await t.step('private media is left out of the manifest: no stack, front or id of it', async () => {
+    await t.step('hidden media is left out of the manifest: no stack, front or id of it', async () => {
+      // The administrator here sees hidden media, as the album-metadata service does.
+      await cmd.shouldSucceed('hidden on --password=admin');
       const kept = await album('kept');
       const dir = `${ALBUMS_ROOT}/kept`;
       const p1 = await photo(`${dir}/p1.jpg`, '2020-05-01T12:00:00Z', A);
@@ -279,7 +282,7 @@ Deno.test({
       await cmd.shouldSucceed(`album-stack stack ${dir} ${dir}/p1.jpg ${dir}/p2.jpg ${dir}/p3.jpg`);
 
       // The front made private: the stack goes on from the next photo, and nothing names the first.
-      await vfs.update(ADMIN_ACCESS, `${dir}/p1.jpg`, { props: { mode: 0o070 } });
+      await vfs.update(ADMIN_ACCESS, `${dir}/p1.jpg`, { props: { mode: 0o700 | MODE_HIDDEN } });
       const refreshed = await client.execJson<{ changed: number }>(`album-stack refresh ${dir}`);
       assertEquals(refreshed.changed, 1);
       manifest = (await vfs.get(ADMIN_ACCESS, dir)).attrs.mediaStacks as AlbumMediaStacks;
@@ -291,7 +294,7 @@ Deno.test({
       // It is not made a front, nor stacked, while it is private.
       const front = await client.exec(`album-stack front ${dir} ${dir}/p1.jpg`);
       assertEquals(front.success, false);
-      assertStringIncludes(String(front.error), 'private media is not stacked');
+      assertStringIncludes(String(front.error), 'hidden media is not stacked');
       await cmd.shouldFail(`album-stack stack ${dir} ${dir}/p1.jpg ${dir}/p2.jpg`);
 
       // Not private again, it is a member again; the hand-made stack it left stays as it is.

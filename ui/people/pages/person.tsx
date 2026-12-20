@@ -63,7 +63,7 @@ export default function PersonDetailPage() {
 
   // Family changes affect the graph, header and feed, so all three are
   // re-read after an edit.
-  const { graph, loading: graphLoading, expand, collapse, expanded, expanding, refetch: refetchGraph } = usePersonGraph(
+  const { graph, loading: graphLoading, expand, collapse, expandAll, collapseAll, expanded, expanding, refetch: refetchGraph } = usePersonGraph(
     tab === 'family' ? person?.path ?? null : null,
   );
   const [adding, setAdding] = useState<{ subject: { path: string; name: string }; kind: RelationKind } | null>(null);
@@ -153,7 +153,15 @@ export default function PersonDetailPage() {
           </Tabs.Panel>
 
           <Tabs.Panel value='info'>
-            <PersonInfoTab person={person} editable={editable} media={facets ? { total: facets.total, range: facets.range } : undefined} />
+            <PersonInfoTab
+              person={person}
+              editable={editable}
+              media={facets ? { total: facets.total, range: facets.range } : undefined}
+              onSourcesChanged={() => {
+                refetch();
+                refetchFeed();
+              }}
+            />
           </Tabs.Panel>
 
           <Tabs.Panel value='media'>
@@ -252,6 +260,8 @@ export default function PersonDetailPage() {
               expanding={expanding}
               onExpand={expand}
               onCollapse={collapse}
+              onExpandAll={expandAll}
+              onCollapseAll={collapseAll}
               editable={isAdmin}
               onAddRelation={(path, kind) => setAdding({ subject: { path, name: graph?.nodes[path]?.name ?? path }, kind })}
               onRemoveRelation={setRemoving}

@@ -62,7 +62,7 @@ export const nameOf = (cmd: Command, cache: Cache, path: string) =>
  * The `coverPhoto` softlink of an album or a person, and whether it has
  * derivatives — so the UI can ask for a thumbnail rather than the original.
  * None when the reader may not read where it points: the link is open to
- * everyone, its target (private media, say) need not be.
+ * everyone, its target (hidden media, say) need not be.
  */
 const coverOf = async (cmd: Command, cache: Cache, path: string): Promise<TimelineCover | undefined> => {
   const children = await childrenOf(cmd, cache, path);

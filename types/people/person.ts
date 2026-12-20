@@ -6,6 +6,12 @@ export type PersonContact = {
   data: string;
 };
 
+/** A fact about a person that is not an event, as a key and its value: `Occupation`, `Farmer`. */
+export type PersonDetail = {
+  key: string;
+  value: string;
+};
+
 export type PersonAttrs = {
   name: string;
   fullname?: string | null;
@@ -20,6 +26,8 @@ export type PersonAttrs = {
   bornQualifier?: 'about' | 'before' | 'after' | null;
   diedQualifier?: 'about' | 'before' | 'after' | null;
   contact?: PersonContact[] | null;
+  /** Facts that are not events, such as an occupation or a title, in the order given. */
+  details?: PersonDetail[] | null;
   /** free-text allergy notes */
   allergies?: string | null;
 };

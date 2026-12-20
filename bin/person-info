@@ -6,6 +6,7 @@ import { toText } from '@std/streams/to-text';
 import type { PersonAttrs, PersonGender } from '@archive/people/types';
 import type { PersonInfo } from '@archive/people/api';
 import { sourceFiles } from '@archive/sources';
+import { readCitations } from '@archive/people/events';
 import { EVENT_QUALIFIER_ATTR, isDateQualifier, lifeQualifiers, qualifiedDate } from '@archive/people/date-qualifier';
 
 type RelationInfo = { role: string; path: string; name?: string; kind?: string; from?: string; to?: string };
@@ -113,6 +114,8 @@ const personInfo = async (cmd: Command): CmdReturn => {
     if (ea.date && isDateQualifier(ea[EVENT_QUALIFIER_ATTR])) ev.dateQualifier = ea[EVENT_QUALIFIER_ATTR];
     // geo lives in a child `position` node (mirrors files), not an attr
     if (await cmd.sys.vfs.exists(cmd.access, `${path}/position`)) ev.position = 'geo';
+    const citations = readCitations(node.attrs);
+    if (citations.length) ev.citations = citations;
     // The body is the story. `size` gates the read: most events have no body at all.
     if (Number(ea.size) > 0) {
       const body = await readBody(cmd, path);
@@ -136,6 +139,7 @@ const personInfo = async (cmd: Command): CmdReturn => {
     ...lifeQualifiers(attrs),
     ...(age ? { age } : {}),
     ...(attrs.contact?.length ? { contact: attrs.contact } : {}),
+    ...(attrs.details?.length ? { details: attrs.details } : {}),
     ...(attrs.allergies ? { allergies: attrs.allergies } : {}),
     ...(attrs.description ? { description: attrs.description } : {}),
     relations,
@@ -157,6 +161,7 @@ const personInfo = async (cmd: Command): CmdReturn => {
     if (info.allergies) await cmd.writeLn(`Allergies: ${info.allergies}`);
     if (info.description) await cmd.writeLn(`Description: ${info.description}`);
     for (const c of info.contact ?? []) await cmd.writeLn(`${c.type}: ${c.data}`);
+    for (const d of info.details ?? []) await cmd.writeLn(`${d.key}: ${d.value}`);
     if (relations.length > 0) {
       await cmd.writeLn('\nRelations:');
       for (const rel of relations) {

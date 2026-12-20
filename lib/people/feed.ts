@@ -35,7 +35,7 @@ export const nameOf = async (cmd: Command, path: string): Promise<string> => ((a
 /**
  * The `coverPhoto` softlink and whether derivatives exist, as the core feed
  * reports it. None when the reader may not read where it points: the link is
- * open to everyone, its target (private media, say) need not be.
+ * open to everyone, its target (hidden media, say) need not be.
  *
  * The link is fetched by name rather than found in a listing of the owner: every
  * album is asked once, and listing an album to find one child means aggregating

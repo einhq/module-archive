@@ -13,17 +13,17 @@
  * The pick is a **random** visible member, not the first: the first file of an
  * album is the first frame of the first morning, and a corpus of covers chosen
  * that way is a corpus of car parks and airports. Images are preferred over
- * videos and recordings, which only have a cover once transcoded. Private media
- * (`isPrivateMediaMode`) is never picked: the cover stands for the album to
+ * videos and recordings, which only have a cover once transcoded. Hidden media
+ * (`isHiddenMode`) is never picked: the cover stands for the album to
  * everyone who reads it.
  *
  * An explicit cover is never replaced, unless its target no longer resolves —
  * the UI would fall through to the first file anyway, and a link to nothing is
- * not a choice anyone made — or is private media, which no cover may show.
+ * not a choice anyone made — or is hidden media, which no cover may show.
  */
 
 import { resolve } from '@std/path';
-import { type CmdReturn, type Command, isPrivateMediaMode, parseArgs, setCover } from '@ein/client';
+import { type CmdReturn, type Command, isHiddenMode, parseArgs, setCover } from '@ein/client';
 import { COVER_LINK_NAME, NODE_TYPE_ALBUM } from '@archive/media/types';
 import { albumMembers, visibleMembers, withoutPrivateMedia } from '@archive/media/album-members';
 import { AUTO_ORIGIN } from '@archive/staging/auto-album';
@@ -36,7 +36,7 @@ type AlbumCoverResult = {
   cover: string;
 };
 
-/** The media the current cover link points at, or undefined when there is no usable cover: none, a dangling one, or one of private media. */
+/** The media the current cover link points at, or undefined when there is no usable cover: none, a dangling one, or one of hidden media. */
 const currentCover = async (cmd: Command, albumPath: string): Promise<string | undefined> => {
   const linkPath = `${albumPath}/${COVER_LINK_NAME}`;
   let target: string | undefined;
@@ -49,7 +49,7 @@ const currentCover = async (cmd: Command, albumPath: string): Promise<string | u
   if (!target) return undefined;
   try {
     const node = await cmd.sys.vfs.get(cmd.access, target);
-    return node.type === 'file' && !isPrivateMediaMode(node.props.mode) ? target : undefined;
+    return node.type === 'file' && !isHiddenMode(node.props.mode) ? target : undefined;
   } catch {
     // Dangling: the media was moved or never imported.
     return undefined;
@@ -64,7 +64,7 @@ const coverRank = (mimetype: string): number => mimetype.startsWith('image/') ? 
  *
  * Drawn from the visible members — a stack's front rather than one of the
  * near-duplicates folded under it — so the cover is a picture that can be found
- * in the grid, and never from private media.
+ * in the grid, and never from hidden media.
  */
 const pickCover = async (cmd: Command, albumPath: string, random: () => number = Math.random): Promise<string | undefined> => {
   const shown = visibleMembers(withoutPrivateMedia((await albumMembers(cmd, albumPath)).members));

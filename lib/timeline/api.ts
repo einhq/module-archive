@@ -62,8 +62,17 @@ export type TimelineEntry = {
   /** Which occurrence this is: the age, or the years a couple has been together. */
   years?: number;
   eventType?: string;
+  /** Where the event was read, for an event file that names its sources. */
+  citations?: EventCitation[];
   cover?: TimelineCover;
 };
+
+/**
+ * Where an event was read: the source's title (a church book, an archive's image id, a note of
+ * one's own), where in it (`page`), and what the citation itself says (`note`). `file` is the
+ * kept file it names, one of the person's sources, as `person-timeline` finds it.
+ */
+export type EventCitation = { title: string; page?: string; note?: string; file?: string };
 
 /**
  * `anniversaries`: a birthday, a memorial or a wedding anniversary falling around a day, as

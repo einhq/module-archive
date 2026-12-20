@@ -7,7 +7,7 @@
  * original or changing any path-based relationship.
  */
 
-import { type CmdReturn, collectUnknownFlags, type Command, isPrivateMediaMode, parseArgs, reportUnknownFlags } from '@ein/client';
+import { type CmdReturn, collectUnknownFlags, type Command, isHiddenMode, parseArgs, reportUnknownFlags } from '@ein/client';
 import { albumMembers } from '@archive/media/album-members';
 import { type AlbumMediaStacks, MEDIA_STACKS_ATTR, MEDIA_STACKS_VERSION, type MediaStackGroup, parseAlbumMediaStacks } from '@archive/media/media-stacks';
 import { basename, dirname, resolve } from '@std/path';
@@ -85,7 +85,7 @@ const captureTime = (node: NodeLike): { takenAt?: string; takenAtUtc?: string } 
 /**
  * Every album member, stacked or not, in stable chronological order, retaining both target and
  * member identities. Who is a member is `@archive/media/album-members`, the rule `search --under` uses.
- * Private media (`isPrivateMediaMode`) is no member here: the manifest is read with the album by
+ * Hidden media (`isHiddenMode`) is no member here: the manifest is read with the album by
  * everyone, so it never names a private photo, nor stacks one or shows it as a front; its paths are
  * in `hidden`.
  */
@@ -93,7 +93,7 @@ async function readAlbumMembers(cmd: Command, albumPath: string): Promise<{ albu
   const { album, members: all } = await albumMembers(cmd, albumPath);
   const hidden = new Set<string>();
   const listed = all.filter((member) => {
-    if (!isPrivateMediaMode(member.node.props.mode)) return true;
+    if (!isHiddenMode(member.node.props.mode)) return true;
     hidden.add(member.path);
     if (member.memberPath) hidden.add(member.memberPath);
     return false;
@@ -584,7 +584,7 @@ async function mutateMember(
     const { album: freshAlbum, members, hidden } = await readAlbumMembers(cmd, albumPath);
     const selected = filePaths.map((filePath) => {
       const member = members.find((entry) => entry.path === filePath || entry.memberPath === filePath);
-      if (!member && hidden.has(filePath)) throw new Error(`${filePath}: private media is not stacked`);
+      if (!member && hidden.has(filePath)) throw new Error(`${filePath}: hidden media is not stacked`);
       if (!member) throw new Error(`${filePath}: not a member of ${albumPath}`);
       return member;
     });

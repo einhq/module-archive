@@ -6,7 +6,7 @@
  * type-only files, so a browser can import it without type-checking the module.
  */
 
-import type { TimelineEntry } from '@archive/timeline/api';
+import type { EventCitation, TimelineEntry } from '@archive/timeline/api';
 import type { NodeOwnership } from '@ein/api';
 import type { SourceFile } from '@archive/sources/api';
 import type { DateQualifier } from '@archive/people/date-qualifier';
@@ -21,6 +21,8 @@ export type PersonFace = {
   filePath?: string;
   fileId?: string;
   takenAt?: string;
+  /** The date `takenAt` falls on, in a list sorted by time: `YYYY-MM-DD`, or less where less is known. */
+  date?: string;
   /** The photo's type and stored size, for opening it in the lightbox. */
   mimetype?: string;
   width?: number;
@@ -59,6 +61,13 @@ export type FacePerson = {
   faceCount: number;
 };
 
+/** How many faces of a list each year, month and day holds. */
+export type FaceDates = {
+  years: { year: number; count: number }[];
+  months: { key: string; count: number }[];
+  days: { key: string; count: number }[];
+};
+
 export type FaceListResult = {
   person: FacePerson;
   /** Faces in the list asked for: all of the person's, or only the doubtful ones. */
@@ -66,6 +75,8 @@ export type FaceListResult = {
   /** The person's faces that carry a doubt, whichever list was asked for. */
   doubtful: number;
   offset: number;
+  /** With `--sort newest`: the whole list's dates. */
+  dates?: FaceDates;
   /** Where the next page starts; absent on the last one. */
   nextOffset?: number;
   faces: PersonFace[];
@@ -143,6 +154,9 @@ export type DiscardResult = {
 /** One way of reaching a person — an address, a phone number, a handle. */
 export type PersonContact = { type: string; data: string };
 
+/** A fact about a person that is not an event, as a key and its value: `Occupation`, `Farmer`. */
+export type PersonDetail = { key: string; value: string };
+
 /**
  * Completed years, and whether that is the age they reached.
  *
@@ -158,7 +172,7 @@ type PersonRelation = { role: string; path: string; name?: string; kind?: string
 /** A location they lived, and when. An open `to` is where they live now. */
 export type PersonHome = { path: string; name?: string; from?: string; to?: string };
 
-type PersonEvent = { name: string; eventType: string; date?: string; dateQualifier?: DateQualifier; position?: string; description?: string };
+type PersonEvent = { name: string; eventType: string; date?: string; dateQualifier?: DateQualifier; position?: string; description?: string; citations?: EventCitation[] };
 
 /** `person-add-event`: the event file it wrote, under a name it chose when given none. */
 export type PersonAddEventAnswer = { ok: true; path: string };
@@ -194,6 +208,7 @@ export type PersonInfo = {
   diedQualifier?: DateQualifier;
   age?: PersonAge;
   contact?: PersonContact[];
+  details?: PersonDetail[];
   allergies?: string;
   description?: string;
   relations: PersonRelation[];
@@ -217,6 +232,8 @@ export type FamilyNode = {
   diedQualifier?: DateQualifier;
   /** Drawn parents — always a subset of `parentCount`. */
   parents: string[];
+  /** The drawn parents who are not blood parents, by path: `foster`, `adoptive` or `step`. */
+  parentKinds?: Record<string, string>;
   children: string[];
   partners: FamilyPartner[];
   /** Every parent, including the ones outside the slice. */
@@ -340,5 +357,7 @@ export type GedcomImportResult = {
   /** Events written on people, and residences made homes. */
   events: number;
   homes: number;
+  /** Citations added to events the archive had already. */
+  citations: number;
   dryRun: boolean;
 };

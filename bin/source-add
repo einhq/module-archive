@@ -1,0 +1,83 @@
+#!ts
+/**
+ * source-add — keep a file as a source of a node: a scanned church record, a page saved from a
+ * genealogy site or a letter, as one of the files that describe a person. The file is moved to
+ * `/archive/sources/documents/` (copied with `--copy`, and kept once when the same bytes are
+ * there already, under its own name or `--name`) and linked from the node's `sources/`, where
+ * `source-list` and the person's Info tab list it. Adding the same file to another person links
+ * the kept one.
+ *
+ *   source-add <node> <file> [--copy] [--name <name>]
+ */
+import type { CmdReturn, Command } from '@ein/client';
+import { collectUnknownFlags, parseArgs, reportUnknownFlags, verifyAccess } from '@ein/client';
+import { basename, resolve } from '@std/path';
+import { toArrayBuffer } from '@std/streams/to-array-buffer';
+import { DOCUMENT_SOURCES } from '@archive/paths';
+import { fileSource, linkSource, sha256Hex } from '@archive/sources';
+import type { SourceAddAnswer } from '@archive/sources/api';
+
+const USAGE = 'source-add <node> <file> [--copy] [--name <name>]';
+
+const sourceAdd = async (cmd: Command): CmdReturn => {
+  const unknown: string[] = [];
+  const flags = parseArgs(cmd.args, { boolean: ['copy'], string: ['name'], unknown: collectUnknownFlags(unknown) });
+  if (await reportUnknownFlags(cmd, unknown)) return 1;
+
+  const [nodeArg, fileArg] = flags._ as string[];
+  if (!nodeArg || !fileArg) {
+    await cmd.writeError(`source-add: usage: ${USAGE}\n`);
+    return 1;
+  }
+  const vfs = cmd.sys.vfs;
+  const node = resolve(cmd.cwd, nodeArg);
+  const from = resolve(cmd.cwd, fileArg);
+  const name = typeof flags.name === 'string' && flags.name.trim() ? basename(flags.name.trim()) : undefined;
+
+  try {
+    const target = await vfs.get(cmd.access, node);
+    if (!verifyAccess(cmd.access, target.props, 'w')) throw new Error(`may not change ${node}`);
+    const file = await vfs.get(cmd.access, from);
+    if (file.type !== 'file') throw new Error(`${from} is not a file`);
+    const handle = await vfs.open(cmd.access, from, { mode: 'r' });
+    let bytes: Uint8Array;
+    try {
+      bytes = new Uint8Array(await toArrayBuffer(handle.readable));
+    } finally {
+      await handle.close();
+    }
+    const kept = await fileSource(vfs, cmd.access, from, DOCUMENT_SOURCES, { sha256: await sha256Hex(bytes), copy: Boolean(flags.copy), ...(name ? { name } : {}) });
+    const link = await linkSource(vfs, cmd.access, node, kept.path);
+
+    if (cmd.json) {
+      await cmd.writeJSON({ ok: true, path: kept.path, link, reused: kept.reused } satisfies SourceAddAnswer);
+    } else {
+      await cmd.writeLn(`${kept.path}${kept.reused ? ' (kept already)' : ''} → ${link}`);
+    }
+  } catch (error) {
+    await cmd.writeError(`source-add: ${error instanceof Error ? error.message : String(error)}\n`);
+    return 1;
+  }
+  return 0;
+};
+
+sourceAdd.spec = {
+  name: 'source-add',
+  effect: 'write' as const,
+  description: "Keep a file as a source of a node, such as a scanned record of a person: moved to /archive/sources/documents, kept once, and linked from the node's sources/",
+  args: [
+    { name: 'node', type: 'path' as const, description: 'the node it describes, such as /archive/people/<slug>' },
+    { name: 'file', type: 'path' as const, description: 'the file to keep' },
+  ],
+  flags: [
+    { name: 'copy', type: 'bool' as const, description: 'copy the file and leave it where it is, instead of moving it' },
+    { name: 'name', type: 'string' as const, description: 'the name to keep it under, instead of its own' },
+  ],
+  examples: [
+    'source-add /archive/people/ruby-wrenfield /tmp/upload-3f2a.pdf --name baptism-1962.pdf',
+    'source-add /archive/people/harold-wrenfield /archive/sources/documents/baptism-1962.pdf',
+  ],
+  returns: "where the file is kept, the link made in the node's sources/, and whether the same bytes were kept already.",
+};
+
+export default sourceAdd;

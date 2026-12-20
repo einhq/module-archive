@@ -4,6 +4,8 @@
  * individuals and families the import uses. Pure: no VFS, so the tests read files directly.
  */
 import type { DateQualifier } from '@archive/people/date-qualifier';
+import type { EventCitation } from '@archive/timeline/api';
+import type { PersonDetail } from '@archive/people/types';
 
 /** One line of a GEDCOM file with the lines under it: `1 BIRT` holding `2 DATE 1 JAN 1900`. */
 type GedcomLine = { tag: string; xref?: string; value: string; children: GedcomLine[] };
@@ -241,9 +243,9 @@ export const parseGedcomDate = (value: string): GedcomDate | undefined => {
 /**
  * An event or a fact of an individual or a family (`BIRT`, `OCCU`, `MARR`, `EVEN`, …): its tag,
  * what it says (`OCCU Farmer`; a bare `Y` says nothing), its `TYPE`, when, where (`PLAC`, else
- * `ADDR`), the cause given (`CAUS`) and its notes.
+ * `ADDR`), the cause given (`CAUS`), its notes and the sources it cites (`SOUR`).
  */
-export type GedcomEvent = { tag: string; value?: string; type?: string; date?: GedcomDate; place?: string; cause?: string; notes: string[] };
+export type GedcomEvent = { tag: string; value?: string; type?: string; date?: GedcomDate; place?: string; cause?: string; notes: string[]; citations: EventCitation[] };
 
 /** A parent tie in a GEDCOM file as EiN names it: `blood`, `adoptive` or `foster`. */
 type GedcomParentKind = 'blood' | 'adoptive' | 'foster';
@@ -270,8 +272,10 @@ export type GedcomIndividual = {
   /** The families they are a child (`FAMC`) and a partner (`FAMS`) in. */
   childOf: { family: string; kind: GedcomParentKind }[];
   partnerIn: string[];
-  /** Their events and facts, in the file's order. */
+  /** Their events, in the file's order. */
   events: GedcomEvent[];
+  /** Their facts that are not events (`OCCU`, `TITL`, …), as details, in the file's order. */
+  details: PersonDetail[];
   /** Their own notes, a shared note's text in place of the pointer to it. */
   notes: string[];
 };
@@ -323,7 +327,13 @@ const eventDate = (line: GedcomLine, tag: string): GedcomDate | undefined => {
   return undefined;
 };
 
-/** The tags of an individual's events and facts the import reads; numbers and identifiers (`SSN`, `NCHI`, …) are left out. */
+/**
+ * The facts of an individual that are not events, and the key each is a detail under. Numbers and
+ * identifiers (`SSN`, `NCHI`, …) are left out.
+ */
+const INDIVIDUAL_DETAILS: Record<string, string> = { OCCU: 'Occupation', TITL: 'Title', RELI: 'Religion', EDUC: 'Education', NATI: 'Nationality' };
+
+/** The tags of an individual's events the import reads. */
 const INDIVIDUAL_EVENTS = new Set([
   'BIRT',
   'CHR',
@@ -335,12 +345,7 @@ const INDIVIDUAL_EVENTS = new Set([
   'ADOP',
   'ORDN',
   'GRAD',
-  'EDUC',
-  'OCCU',
   'RETI',
-  'RELI',
-  'TITL',
-  'NATI',
   'NATU',
   'EMIG',
   'IMMI',
@@ -369,7 +374,32 @@ const noteReader = (records: GedcomLine[]): NoteReader => {
       .filter(Boolean);
 };
 
-const readEvents = (record: GedcomLine, tags: Set<string>, notes: NoteReader): GedcomEvent[] =>
+/** The sources a line cites (`SOUR`): a source record's title, or 5.5's source written in place. */
+type CitationReader = (line: GedcomLine) => EventCitation[];
+
+/** Text with its runs of spaces and line breaks as single spaces, so two files' ways of spacing one title compare equal. */
+const oneLine = (text: string | undefined): string => (text ?? '').replace(/\s+/g, ' ').trim();
+
+const citationReader = (records: GedcomLine[], notes: NoteReader): CitationReader => {
+  const titles = new Map(records.filter((r) => r.tag === 'SOUR' && r.xref).map((r) => [r.xref!, oneLine(child(r, 'TITL')?.value || child(r, 'ABBR')?.value)]));
+  return (line) =>
+    line.children.filter((c) => c.tag === 'SOUR').flatMap((cite): EventCitation[] => {
+      const pointer = /^@[^@]+@$/.test(cite.value.trim());
+      const title = pointer ? titles.get(cite.value.trim()) : oneLine(cite.value);
+      if (!title) return [];
+      const page = oneLine(child(cite, 'PAGE')?.value);
+      const data = child(cite, 'DATA');
+      const note = [
+        ...(pointer ? [] : childrenOf(cite, 'TEXT').map((t) => t.value.trim())),
+        ...(data ? childrenOf(data, 'TEXT').map((t) => t.value.trim()) : []),
+        ...notes(cite),
+      ]
+        .filter(Boolean).join('\n\n');
+      return [{ title, ...(page ? { page } : {}), ...(note ? { note } : {}) }];
+    });
+};
+
+const readEvents = (record: GedcomLine, tags: Set<string>, notes: NoteReader, citations: CitationReader): GedcomEvent[] =>
   record.children.filter((line) => tags.has(line.tag)).map((line) => {
     const value = line.value.trim();
     const date = child(line, 'DATE') && parseGedcomDate(child(line, 'DATE')!.value);
@@ -385,12 +415,34 @@ const readEvents = (record: GedcomLine, tags: Set<string>, notes: NoteReader): G
       ...(place ? { place } : {}),
       ...(cause ? { cause } : {}),
       notes: notes(line),
+      citations: citations(line),
     };
+  });
+
+/** When a fact held, as a detail writes it: `1950`, `1950–1975`, `about 1910`. */
+const heldWhen = (date: GedcomDate): string => {
+  if (date.since || date.until) return `${date.since ?? ''}–${date.until ?? ''}`;
+  if (date.date) return date.date;
+  return date.approx ? `${date.approx.qualifier} ${date.approx.date}` : '';
+};
+
+/**
+ * An individual's facts as details: `OCCU Farmer` is Occupation: Farmer, with when and where the
+ * file says it held after it, `Farmer (1950–1975, Sundsvall)`. A fact that says nothing is left out.
+ */
+const readDetails = (record: GedcomLine): PersonDetail[] =>
+  record.children.filter((line) => INDIVIDUAL_DETAILS[line.tag]).flatMap((line) => {
+    const value = line.value.trim() || child(line, 'TYPE')?.value.trim();
+    if (!value || value.toUpperCase() === 'Y') return [];
+    const date = child(line, 'DATE') && parseGedcomDate(child(line, 'DATE')!.value);
+    const place = child(line, 'PLAC')?.value.trim();
+    const when = [date ? heldWhen(date) : '', place].filter(Boolean).join(', ');
+    return [{ key: INDIVIDUAL_DETAILS[line.tag], value: when ? `${value} (${when})` : value }];
   });
 
 const SEX: Record<string, GedcomIndividual['gender']> = { M: 'male', F: 'female', X: 'other', U: 'unknown' };
 
-const readIndividual = (record: GedcomLine, notes: NoteReader): GedcomIndividual => {
+const readIndividual = (record: GedcomLine, notes: NoteReader, citations: CitationReader): GedcomIndividual => {
   const names = childrenOf(record, 'NAME').map(readName);
   const birthName = names.find((name) => name.type === 'birth') ?? names.find((name) => name.type !== 'married') ?? names[0];
   const married = names.find((name) => name !== birthName && name.type === 'married' && name.surname);
@@ -411,12 +463,13 @@ const readIndividual = (record: GedcomLine, notes: NoteReader): GedcomIndividual
     uids: [...childrenOf(record, '_UID'), ...childrenOf(record, 'UID')].map((line) => line.value.trim()).filter(Boolean),
     childOf: childrenOf(record, 'FAMC').map((line) => ({ family: line.value.trim(), kind: PEDIGREE[child(line, 'PEDI')?.value.trim().toUpperCase() ?? 'BIRTH'] ?? 'blood' })),
     partnerIn: childrenOf(record, 'FAMS').map((line) => line.value.trim()),
-    events: readEvents(record, INDIVIDUAL_EVENTS, notes),
+    events: readEvents(record, INDIVIDUAL_EVENTS, notes, citations),
+    details: readDetails(record),
     notes: notes(record),
   };
 };
 
-const readFamily = (record: GedcomLine, notes: NoteReader): GedcomFamily => {
+const readFamily = (record: GedcomLine, notes: NoteReader, citations: CitationReader): GedcomFamily => {
   const marriage = childrenOf(record, 'MARR')[0];
   const marriedOn = marriage && child(marriage, 'DATE') ? parseGedcomDate(child(marriage, 'DATE')!.value)?.date : undefined;
   const divorcedOn = eventDate(record, 'DIV')?.date;
@@ -427,7 +480,7 @@ const readFamily = (record: GedcomLine, notes: NoteReader): GedcomFamily => {
     married: Boolean(marriage),
     ...(marriedOn ? { marriedOn } : {}),
     ...(divorcedOn ? { divorcedOn } : {}),
-    events: readEvents(record, FAMILY_EVENTS, notes),
+    events: readEvents(record, FAMILY_EVENTS, notes, citations),
   };
 };
 
@@ -435,8 +488,9 @@ const readFamily = (record: GedcomLine, notes: NoteReader): GedcomFamily => {
 export const readGedcom = (bytes: Uint8Array): Gedcom => {
   const records = parseGedcomLines(decodeGedcom(bytes));
   const notes = noteReader(records);
+  const citations = citationReader(records, notes);
   return {
-    individuals: records.filter((r) => r.tag === 'INDI' && r.xref).map((r) => readIndividual(r, notes)),
-    families: records.filter((r) => r.tag === 'FAM' && r.xref).map((r) => readFamily(r, notes)),
+    individuals: records.filter((r) => r.tag === 'INDI' && r.xref).map((r) => readIndividual(r, notes, citations)),
+    families: records.filter((r) => r.tag === 'FAM' && r.xref).map((r) => readFamily(r, notes, citations)),
   };
 };

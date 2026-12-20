@@ -26,6 +26,7 @@ import { deriveFileEvents } from '@media/file-rules';
 import { assert, assertEquals } from '@std/assert';
 import type { NodeEvent } from '@ein/client';
 import type { SearchResponse } from '@ein/api';
+import { MODE_HIDDEN } from '@ein/client';
 import { ADMIN_ACCESS, createTestContext, testCommands } from '@ein/testing';
 import { startStubEms } from '@ems/testing';
 import type { ExifExtractAnswer } from '@media/api';
@@ -358,12 +359,14 @@ Deno.test({ name: 'staged duplicate findings', sanitizeResources: false, sanitiz
       assertEquals(timeless(await finding(staged)), { inbox: 'anna', sha256: hash('3') });
     });
 
-    await t.step('private media is no original of a twin that is not, staged or in the library', async () => {
+    await t.step('hidden media is no original of a twin that is not, staged or in the library', async () => {
+      // Recording runs as the pipeline does, seeing hidden media, to leave it out.
+      await cmd.shouldSucceed('hidden on --password=admin');
       // Staged: the original made private hands over to its copy, and takes it back once it is not.
       const [original, copy] = await twins(`${ADMIN_INBOX}/hidden`, hash('c'), ['o.jpg', 'c.jpg']);
       const [originalId, copyId] = [await idOf(original), await idOf(copy)];
       assertEquals(timeless(await finding(copy)), { inbox: 'admin', sha256: hash('c'), kind: 'exact', where: 'inbox', of: originalId });
-      await vfs.update(ADMIN_ACCESS, original, { props: { mode: 0o070 } });
+      await vfs.update(ADMIN_ACCESS, original, { props: { mode: 0o700 | MODE_HIDDEN } });
       await cmd.shouldSucceed(`duplicates --record ${original}`);
       assertEquals(timeless(await finding(copy)), { inbox: 'admin', sha256: hash('c') });
       assertEquals(timeless(await finding(original)), { inbox: 'admin', sha256: hash('c'), kind: 'exact', where: 'inbox', of: copyId });
@@ -376,12 +379,12 @@ Deno.test({ name: 'staged duplicate findings', sanitizeResources: false, sanitiz
       const library = await put(`${LAKE}/hidden.jpg`, hash('d'), { uid: 0, gid: 0 }, 0o644);
       await cmd.shouldSucceed(`duplicates --record ${library}`);
       assertEquals(timeless(await finding(staged)), { inbox: 'admin', sha256: hash('d'), kind: 'exact', where: 'library', of: await idOf(library) });
-      await vfs.update(ADMIN_ACCESS, library, { props: { mode: 0o070 } });
+      await vfs.update(ADMIN_ACCESS, library, { props: { mode: 0o700 | MODE_HIDDEN } });
       await cmd.shouldSucceed(`duplicates --record ${library}`);
       assertEquals(timeless(await finding(staged)), { inbox: 'admin', sha256: hash('d') });
 
       // The hourly repair finds a copy of what was made private without a word to the bridge.
-      await vfs.update(ADMIN_ACCESS, original, { props: { mode: 0o070 } });
+      await vfs.update(ADMIN_ACCESS, original, { props: { mode: 0o700 | MODE_HIDDEN } });
       await admin.execJson<DuplicateRepairResult>('staging duplicates --repair');
       assertEquals(timeless(await finding(copy)), { inbox: 'admin', sha256: hash('c') });
       await vfs.update(ADMIN_ACCESS, original, { props: { mode: 0o640 } });

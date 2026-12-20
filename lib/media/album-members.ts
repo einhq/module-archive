@@ -17,7 +17,7 @@
  */
 
 import { basename, dirname, resolve } from '@std/path';
-import { type Command, type ContainerListing, isOriginalMedia, isPrivateMediaMode } from '@ein/client';
+import { type Command, type ContainerListing, isHiddenMode, isOriginalMedia } from '@ein/client';
 import { NODE_TYPE_ALBUM, NON_MEMBER_LINK_NAMES } from '@archive/media/types';
 import { indexAlbumMediaStacks, MEDIA_STACKS_ATTR, parseAlbumMediaStacks } from '@archive/media/media-stacks';
 
@@ -155,11 +155,11 @@ export const visibleMembers = (members: AlbumMember[]): AlbumMember[] => members
 
 /**
  * The members what is worked out for everyone (a cover, a span, a count) is drawn from: private
- * media (`isPrivateMediaMode`) left out, and a photo folded under a private front shown, as it is
+ * media (`isHiddenMode`) left out, and a photo folded under a private front shown, as it is
  * to whoever may not read the front.
  */
 export const withoutPrivateMedia = (members: AlbumMember[]): AlbumMember[] => {
-  const hidden = new Set(members.filter((member) => isPrivateMediaMode(member.node.props.mode)).map((member) => member.path));
+  const hidden = new Set(members.filter((member) => isHiddenMode(member.node.props.mode)).map((member) => member.path));
   return members.flatMap((member) => {
     if (hidden.has(member.path)) return [];
     if (!member.front || !hidden.has(member.front)) return [member];

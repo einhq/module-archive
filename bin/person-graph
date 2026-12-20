@@ -54,6 +54,8 @@ type GraphNode = {
   diedQualifier?: DateQualifier;
   /** Drawn parents — a subset of the real ones, see `parentCount`. */
   parents: string[];
+  /** The drawn parents who are not blood parents, by path: `foster`, `adoptive` or `step`. */
+  parentKinds?: Record<string, string>;
   children: string[];
   partners: PartnerRef[];
   /** Every parent, including those outside the slice. */
@@ -93,6 +95,12 @@ async function personAttrs(cmd: Command, path: string): Promise<PersonAttrs | nu
 }
 
 const targets = (entries: RelationEntry[]): string[] => entries.map((e) => e.target).filter(Boolean);
+
+/** `parentKinds` for the parents who are not blood parents, or nothing when all are. */
+const nonBlood = (parents: RelationEntry[]): { parentKinds?: Record<string, string> } => {
+  const kinds = parents.filter((e) => e.target && e.kind && e.kind !== 'blood').map((e) => [e.target, e.kind!]);
+  return kinds.length ? { parentKinds: Object.fromEntries(kinds) } : {};
+};
 
 const clampDepth = (raw: string | undefined, fallback: number): number => {
   const value = raw === undefined ? fallback : parseInt(raw, 10);
@@ -185,6 +193,7 @@ const personGraph = async (cmd: Command): CmdReturn => {
         ...(attrs.died ? { died: attrs.died } : {}),
         ...lifeQualifiers(attrs),
         parents: targets(relations.parents),
+        ...nonBlood(relations.parents),
         children: targets(relations.children),
         partners: relations.partners.filter((e) => e.target).map((e) => ({
           path: e.target,
@@ -202,6 +211,11 @@ const personGraph = async (cmd: Command): CmdReturn => {
     const drawn = (path: string): boolean => nodes[path] !== undefined;
     for (const node of Object.values(nodes)) {
       node.parents = node.parents.filter(drawn);
+      if (node.parentKinds) {
+        const kinds = Object.entries(node.parentKinds).filter(([path]) => drawn(path));
+        if (kinds.length) node.parentKinds = Object.fromEntries(kinds);
+        else delete node.parentKinds;
+      }
       node.children = node.children.filter(drawn);
       node.partners = node.partners.filter((partner) => drawn(partner.path));
     }

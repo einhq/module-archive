@@ -14,10 +14,13 @@ export const LOCATIONS_ROOT = `${ARCHIVE_PATH}/locations`;
 export const CAMERAS_ROOT = `${ARCHIVE_PATH}/cameras`;
 /**
  * Source files no single node owns, one folder per kind: a GEDCOM file, which describes many
- * people, is kept in `GENEALOGY_SOURCES`. A source with an owner is kept under it instead.
+ * people, is kept in `GENEALOGY_SOURCES`, and a document added as a source of someone, such as a
+ * scanned church record that may name others too, in `DOCUMENT_SOURCES`. A source with an owner
+ * is kept under it instead.
  */
 export const SOURCES_ROOT = `${ARCHIVE_PATH}/sources`;
 export const GENEALOGY_SOURCES = `${SOURCES_ROOT}/genealogy`;
+export const DOCUMENT_SOURCES = `${SOURCES_ROOT}/documents`;
 
 /**
  * Whether `path` lies in the library: under `ALBUMS_ROOT`. A copy of a staged file is "already in

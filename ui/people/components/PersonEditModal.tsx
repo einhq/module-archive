@@ -1,7 +1,7 @@
 import { Dialog, DialogActions, MarkdownEditor, TablerIcon } from '@ein/ui/components';
 import { Alert, Button, Group, Select, SimpleGrid, Stack, Text, TextInput } from '@mantine/core';
 import { useEffect, useState } from 'react';
-import type { PersonContact, PersonInfo } from '../hooks/usePeople.ts';
+import type { PersonContact, PersonDetail, PersonInfo } from '../hooks/usePeople.ts';
 import { shq } from '@ein/ui/lib';
 import { execCommand } from '@ein/ui/signals';
 import { LabelsField, useLabelsDraft } from '../../components/NodeLabels.tsx';
@@ -26,6 +26,7 @@ type ProfileDraft = {
   died: string;
   diedQualifier: DateQualifier | null;
   contacts: PersonContact[];
+  details: PersonDetail[];
   allergies: string;
   description: string;
 };
@@ -40,6 +41,7 @@ const draftFor = (person: PersonInfo): ProfileDraft => ({
   died: person.died ?? '',
   diedQualifier: person.diedQualifier ?? null,
   contacts: person.contact ?? [],
+  details: person.details ?? [],
   allergies: person.allergies ?? '',
   description: person.description ?? '',
 });
@@ -79,6 +81,13 @@ export function PersonEditModal({ opened, onClose, person, onApplied }: PersonEd
     }));
   };
 
+  const setDetail = (index: number, key: keyof PersonDetail, value: string) => {
+    setDraft((current) => ({
+      ...current,
+      details: current.details.map((detail, detailIndex) => detailIndex === index ? { ...detail, [key]: value } : detail),
+    }));
+  };
+
   const save = async () => {
     const name = draft.name.trim();
     if (!name) {
@@ -91,6 +100,14 @@ export function PersonEditModal({ opened, onClose, person, onApplied }: PersonEd
       .filter((contact) => contact.type || contact.data);
     if (contacts.some((contact) => !contact.type || !contact.data)) {
       setError('each contact needs both a type and details');
+      return;
+    }
+
+    const details = draft.details
+      .map((detail) => ({ key: detail.key.trim(), value: detail.value.trim() }))
+      .filter((detail) => detail.key || detail.value);
+    if (details.some((detail) => !detail.key || !detail.value)) {
+      setError('each detail needs both a name and a value');
       return;
     }
 
@@ -111,6 +128,7 @@ export function PersonEditModal({ opened, onClose, person, onApplied }: PersonEd
         ['description', draft.description.trim()],
         ['gender', draft.gender ?? ''],
         ['contact', contacts.length ? JSON.stringify(contacts) : ''],
+        ['details', details.length ? JSON.stringify(details) : ''],
       ];
       await execCommand(`person-update ${shq(person.path)} ${fields.map(([key, value]) => `--${key}=${shq(value)}`).join(' ')}`);
       await labels.save();
@@ -186,6 +204,47 @@ export function PersonEditModal({ opened, onClose, person, onApplied }: PersonEd
             </Group>
           ))}
           {draft.contacts.length === 0 && <Text c='dimmed' size='sm'>No contact information recorded.</Text>}
+        </Stack>
+
+        <Stack gap='xs'>
+          <Group justify='space-between'>
+            <Text fw={500} size='sm'>Details</Text>
+            <Button
+              size='compact-xs'
+              variant='light'
+              leftSection={<TablerIcon name='plus' size={14} />}
+              onClick={() => set('details', [...draft.details, { key: '', value: '' }])}
+            >
+              Add detail
+            </Button>
+          </Group>
+          {draft.details.map((detail, index) => (
+            <Group key={index} align='end' wrap='nowrap'>
+              <TextInput
+                label={index === 0 ? 'Name' : undefined}
+                placeholder='Occupation, title, religion…'
+                value={detail.key}
+                onChange={(event) => setDetail(index, 'key', event.currentTarget.value)}
+                style={{ flex: 1 }}
+              />
+              <TextInput
+                label={index === 0 ? 'Value' : undefined}
+                value={detail.value}
+                onChange={(event) => setDetail(index, 'value', event.currentTarget.value)}
+                style={{ flex: 2 }}
+              />
+              <Button
+                variant='subtle'
+                color='red'
+                px={8}
+                aria-label='Remove detail'
+                onClick={() => set('details', draft.details.filter((_, detailIndex) => detailIndex !== index))}
+              >
+                <TablerIcon name='trash' size={16} />
+              </Button>
+            </Group>
+          ))}
+          {draft.details.length === 0 && <Text c='dimmed' size='sm'>No details recorded.</Text>}
         </Stack>
 
         <TextInput label='Allergies' value={draft.allergies} onChange={(event) => set('allergies', event.currentTarget.value)} />

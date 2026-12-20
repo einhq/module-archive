@@ -5,6 +5,7 @@
 
 import { PEOPLE_ROOT } from '@archive/paths';
 import type { TrashPutResult, TrashRestoreResult } from '@ein/api';
+import type { FaceListResult } from '@archive/people/api';
 import { assertEquals } from '@std/assert';
 import { ADMIN_ACCESS } from '@ein/testing';
 import { captureTime, createTestContext } from '@ein/testing';
@@ -219,6 +220,29 @@ Deno.test({
       assertEquals(second.faces.map((face) => face.filePath), ['/img/aaa-0.jpg']);
       assertEquals(second.faces[0].takenAt, '2003-05-01T10:00:00Z');
       assertEquals(second.nextOffset, 2);
+    });
+
+    await t.step('person-faces lists newest first, counts the dates and starts at one', async () => {
+      const newest = await client.execJson<FaceListResult>('person-faces aaa --sort newest');
+      assertEquals(newest.faces.map((face) => face.filePath), ['/img/aaa-0.jpg', '/img/aaa-1.jpg', '/img/aaa-2.jpg']);
+      assertEquals(newest.faces.map((face) => face.date), ['2003-05-01', '1999-01-02', undefined]);
+      assertEquals(newest.dates, {
+        years: [{ year: 2003, count: 1 }, { year: 1999, count: 1 }],
+        months: [{ key: '2003-05', count: 1 }, { key: '1999-01', count: 1 }],
+        days: [{ key: '2003-05-01', count: 1 }, { key: '1999-01-02', count: 1 }],
+      });
+
+      for (const [at, offset] of [['2003', 0], ['2003-05-01', 0], ['2003-04', 1], ['1999-01', 1], ['1998', 2]] as const) {
+        const res = await client.execJson<FaceListResult>(`person-faces aaa --sort newest --at ${at}`);
+        assertEquals([at, res.offset, res.faces.length], [at, offset, 3 - offset]);
+      }
+      // Listed by the date where it was taken: a later instant on an earlier local day comes after.
+      await vfs.update(ADMIN_ACCESS, '/img/aaa-2.jpg', { attrs: { takenAt: '2003-04-30T23:00:00-05:00', takenAtUtc: '2003-05-01T04:00:00Z' } });
+      await vfs.update(ADMIN_ACCESS, '/img/aaa-1.jpg', { attrs: { takenAt: '2003-05-01T01:00:00+02:00', takenAtUtc: '2003-04-30T23:00:00Z' } });
+      const zoned = await client.execJson<FaceListResult>('person-faces aaa --sort newest');
+      assertEquals(zoned.faces.map((face) => face.date), ['2003-05-01', '2003-05-01', '2003-04-30']);
+      assertEquals((await client.exec('person-faces aaa --sort date --at 2003')).success, false);
+      assertEquals((await client.exec('person-faces aaa --sort newest --at may')).success, false);
     });
 
     await t.step('person-faces refuses a person that is not there', async () => {

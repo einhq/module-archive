@@ -152,11 +152,12 @@ type Cached = { index: ProfileIndex; loadedAt: number; seenUpTo: string };
 const caches = new WeakMap<object, Map<string, Cached>>();
 
 /**
- * What a reader's profile index depends on: who it is, its groups, whether it is an administrator
- * and the group it shows things as. The same account with a private group on and with it off reads
- * different albums.
+ * What a reader's profile index depends on: who it is, its groups, whether it is an administrator,
+ * the group it shows things as and whether it sees hidden nodes. The same account showing hidden
+ * things and not reads different albums.
  */
-const readerKey = (access: Access): string => `${access.uid}|${[...new Set(access.gids)].sort((a, b) => a - b).join(',')}|${isAdmin(access) ? 1 : 0}|${access.showAs ?? ''}`;
+const readerKey = (access: Access): string =>
+  `${access.uid}|${[...new Set(access.gids)].sort((a, b) => a - b).join(',')}|${isAdmin(access) ? 1 : 0}|${access.showAs ?? ''}|${access.seesHidden === true ? 1 : 0}`;
 
 const push = <K, V>(map: Map<K, V[]>, key: K, value: V): void => {
   const list = map.get(key);

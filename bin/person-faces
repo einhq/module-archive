@@ -11,7 +11,7 @@
  *
  * Three VFS calls, whatever the face count: one `get` for the person, one query
  * for the regions, one batched child lookup for which of the page's are faces. A page with
- * an audit's doubts adds two batched reads for who they look like and where they are. Chronological order adds one batched node read for the source
+ * an audit's doubts adds two batched reads for who they look like and where they are. Both chronological orders add one batched node read for the source
  * photos' capture times — and, from the same read, their type and size, which is
  * what opening one in the lightbox needs; it never becomes one read per face.
  *
@@ -24,12 +24,15 @@
  * `--doubtful` lists only the faces in question — somebody asked (`face-doubt`), or an audit
  * found them looking like somebody else — and `--sort doubt` puts the ones a person asked
  * about first, then the audit's clearest cases; every answer says how many there are.
+ *
+ * `--sort newest` also answers how many faces each day holds, which a time rail is drawn from, and
+ * takes `--at <date>` to start the page at the newest face of that year, month or day, or older.
  */
 import type { CmdReturn, Command } from '@ein/client';
 import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
 import { faceCropSize, faceEmbeddingsOf, type FaceView, faceView, type PersonNodeAttrs, personPathOf, regionsOf } from '@archive/people/person';
 import { type AuditDoubt, type FaceDoubt, isMarkedDoubt, liveDoubt, type RegionAttrs } from '@archive/media/regions';
-import type { FaceListResult } from '@archive/people/api';
+import type { FaceDates, FaceListResult } from '@archive/people/api';
 
 /** Faces per JSON page when the caller names no `--limit`. */
 const DEFAULT_JSON_LIMIT = 500;
@@ -40,7 +43,7 @@ const MAX_JSON_BYTES = 2 * 1024 * 1024;
 const personFaces = async (cmd: Command): CmdReturn => {
   const unknown: string[] = [];
   const flags = parseArgs(cmd.args, {
-    string: ['limit', 'offset', 'sort'],
+    string: ['at', 'limit', 'offset', 'sort'],
     boolean: ['doubtful'],
     alias: { l: 'limit' },
     unknown: collectUnknownFlags(unknown),
@@ -55,7 +58,7 @@ const personFaces = async (cmd: Command): CmdReturn => {
   }
   const personPath = personPathOf(personArg, cmd.cwd);
 
-  const offset = flags.offset ? Number(flags.offset) : 0;
+  let offset = flags.offset ? Number(flags.offset) : 0;
   // Text lists them all; JSON pages, since its reader is a UI behind a capture cap.
   const limit = flags.limit === undefined ? (cmd.json ? DEFAULT_JSON_LIMIT : undefined) : Number(flags.limit);
   const sort = flags.sort ?? 'confidence';
@@ -66,8 +69,13 @@ const personFaces = async (cmd: Command): CmdReturn => {
       return 1;
     }
   }
-  if (sort !== 'confidence' && sort !== 'file' && sort !== 'date' && sort !== 'doubt') {
-    await cmd.writeError("person-faces: --sort must be 'confidence', 'file', 'date' or 'doubt'\n");
+  if (sort !== 'confidence' && sort !== 'file' && sort !== 'date' && sort !== 'newest' && sort !== 'doubt') {
+    await cmd.writeError("person-faces: --sort must be 'confidence', 'file', 'date', 'newest' or 'doubt'\n");
+    return 1;
+  }
+  const at = flags.at;
+  if (at !== undefined && (sort !== 'newest' || !/^\d{4}(-\d{2}(-\d{2})?)?$/.test(at))) {
+    await cmd.writeError('person-faces: --at takes YYYY, YYYY-MM or YYYY-MM-DD, with --sort newest\n');
     return 1;
   }
 
@@ -87,11 +95,16 @@ const personFaces = async (cmd: Command): CmdReturn => {
     const faces: FaceView[] = rows.map((row) => faceView(row, false));
     const boxes = new Map(rows.map((row, index) => [faces[index], (row.node.attrs as { faceBox?: FaceBox }).faceBox]));
     const regionIds = new Map(rows.map((row, index) => [faces[index], row.id]));
-    const files = sort === 'date' ? await sourceFiles(cmd, faces) : undefined;
+    const files = sort === 'date' || sort === 'newest' ? await sourceFiles(cmd, faces) : undefined;
     if (files) {
       for (const face of faces) {
         const takenAtUtc = face.fileId ? files.get(face.fileId)?.attrs?.takenAtUtc : undefined;
-        if (typeof takenAtUtc === 'string') face.takenAtUtc = takenAtUtc;
+        if (typeof takenAtUtc !== 'string') continue;
+        face.takenAtUtc = takenAtUtc;
+        // The day it is listed under is the one on the clock where it was taken.
+        const takenAt = files.get(face.fileId!)?.attrs?.takenAt;
+        const date = DATE_KEY.exec(typeof takenAt === 'string' ? takenAt : takenAtUtc)?.[0];
+        if (date) face.date = date;
       }
     }
 
@@ -106,11 +119,21 @@ const personFaces = async (cmd: Command): CmdReturn => {
       if (sort === 'confidence') return b.confidence - a.confidence || a.facePath.localeCompare(b.facePath);
       // On the instant, not the wall clock: a set of faces spanning a holiday abroad would
       // otherwise interleave with the ones taken at home.
+      // Newest first goes by the listed date before the instant: a month abroad would otherwise
+      // be cut in two, and `--at` needs the dates in order.
+      const byDate = sort === 'newest' ? (b.date ?? '').localeCompare(a.date ?? '') : 0;
+      if (byDate !== 0) return byDate;
       if (a.takenAtUtc === b.takenAtUtc) return a.facePath.localeCompare(b.facePath);
       if (!a.takenAtUtc) return 1;
       if (!b.takenAtUtc) return -1;
-      return a.takenAtUtc.localeCompare(b.takenAtUtc);
+      return sort === 'newest' ? b.takenAtUtc.localeCompare(a.takenAtUtc) : a.takenAtUtc.localeCompare(b.takenAtUtc);
     });
+
+    if (at !== undefined) {
+      const found = faces.findIndex((face) => !face.date || face.date.slice(0, at.length) <= at);
+      offset = found < 0 ? faces.length : found;
+    }
+    const dates = sort === 'newest' ? dateCounts(faces) : undefined;
 
     let page = limit === undefined ? faces.slice(offset) : faces.slice(offset, offset + limit);
     const embeddings = await faceEmbeddingsOf(cmd.sys.vfs, cmd.access, page.map((face) => regionIds.get(face)!));
@@ -170,6 +193,7 @@ const personFaces = async (cmd: Command): CmdReturn => {
         total: faces.length,
         doubtful: doubtOf.size,
         offset,
+        ...(dates ? { dates } : {}),
         ...(end < faces.length ? { nextOffset: end } : {}),
         faces: faces_,
       };
@@ -200,6 +224,23 @@ const personFaces = async (cmd: Command): CmdReturn => {
   }
 };
 
+/** A capture time's date, as far as it is known. */
+const DATE_KEY = /^\d{4}(-\d{2}(-\d{2})?)?/;
+
+/** How many faces each year, month and day holds: the shape `search --facets` answers in. */
+const dateCounts = (faces: FaceView[]): FaceDates => {
+  const years = new Map<number, number>(), months = new Map<string, number>(), days = new Map<string, number>();
+  const add = <K>(counts: Map<K, number>, key: K) => counts.set(key, (counts.get(key) ?? 0) + 1);
+  for (const { date } of faces) {
+    if (!date) continue;
+    add(years, Number(date.slice(0, 4)));
+    add(months, date.slice(0, 7));
+    if (date.length === 10) add(days, date);
+  }
+  const buckets = (counts: Map<string, number>) => [...counts].map(([key, count]) => ({ key, count }));
+  return { years: [...years].map(([year, count]) => ({ year, count })), months: buckets(months), days: buckets(days) };
+};
+
 type FaceBox = { x: number; y: number; width: number; height: number };
 
 /** The source photos of the faces, in one batched read. */
@@ -219,13 +260,15 @@ personFaces.spec = {
     {
       name: 'sort',
       type: 'string' as const,
-      description: "'confidence' (default), 'file', chronological 'date', or 'doubt' (the ones a person asked about, then the clearest)",
+      description: "'confidence' (default), 'file', chronological 'date', 'newest' first, or 'doubt' (the ones a person asked about, then the clearest)",
     },
+    { name: 'at', type: 'string' as const, description: 'with --sort newest: start at this year, month or day, in place of --offset' },
     { name: 'doubtful', type: 'bool' as const, description: 'only the faces in question: questioned by somebody, or found looking like somebody else' },
   ],
   examples: [
     'person-faces /archive/people/anna-exempel',
     'person-faces --limit 20 --sort date /archive/people/anna-exempel',
+    'person-faces --sort newest --at 2012-06 /archive/people/anna-exempel',
     'person-faces --doubtful --sort doubt /archive/people/anna-exempel',
   ],
   returns: 'the faces assigned to the person, with the photo each came from; JSON pages, and nextOffset starts the next page.',

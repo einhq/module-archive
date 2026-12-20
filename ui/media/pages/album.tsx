@@ -21,6 +21,7 @@ import {
   HeaderChoices,
   HeaderDescription,
   HeaderFilterBar,
+  HiddenSelectionAction,
   type PillKind,
   PrivateSelectionAction,
   SearchInput,
@@ -154,16 +155,15 @@ export default function AlbumDetailPage() {
   const [addingEvent, setAddingEvent] = useState(false);
   const [eventReload, setEventReload] = useState(0);
 
-  // An album made private hides what it holds with it; with its private group off it is gone, and
-  // so is this page.
+  // An album made private is its owner's alone, and nobody else gets to what it holds.
   const privateItems = suggested || !editable
     ? []
     : isOwnPrivateMedia(info.ownership)
-    ? [{ label: 'Make not private', icon: 'eye', onClick: () => void makeNotPrivate([albumPath], { container: true }) }]
+    ? [{ label: 'Make not private', icon: 'lock-open', onClick: () => void makeNotPrivate([albumPath], { container: true }) }]
     : mayMakePrivate()
     ? [{
       label: 'Make private…',
-      icon: 'eye-off',
+      icon: 'lock',
       onClick: () =>
         openMakePrivate({
           paths: [albumPath],
@@ -474,6 +474,7 @@ export default function AlbumDetailPage() {
                   {info.type === 'album' && editable && <SetCoverAction selection={selection} items={items} owner={albumPath} />}
                   {info.type === 'album' && editable && <AccessSelectionAction selection={selection} items={items} album={{ path: albumPath, title: info.title }} />}
                   {editable && !suggested && <PrivateSelectionAction selection={selection} items={items} />}
+                  {editable && !suggested && <HiddenSelectionAction selection={selection} items={items} />}
                 </>
               )}
             />

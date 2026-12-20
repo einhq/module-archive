@@ -13,6 +13,13 @@ type UsePersonGraphResult = {
   expand: (path: string, direction: FamilyDirection) => void;
   /** Take an expand back off: the people it brought in and everything grown from them. */
   collapse: (path: string, direction: FamilyDirection) => void;
+  /**
+   * Expand the person's own line as far as it goes: up from them and their ancestors, down from them
+   * and their descendants, round after round, and never sideways into another branch.
+   */
+  expandAll: () => void;
+  /** Take every expand back off: the tree as it opened, parents and children round the person. */
+  collapseAll: () => void;
   /** Paths each direction has been expanded from — a card offers to collapse those, not to expand them again. */
   expanded: Readonly<Record<FamilyDirection, ReadonlySet<string>>>;
   /** Currently fetching from this path that way, so its card can say so. */
@@ -28,6 +35,24 @@ const NOTHING: Held = { nodes: {}, expansions: [] };
 /** What the opening view shows: enough to recognise the shape, little enough to read. */
 const INITIAL_UP = 2;
 const INITIAL_DOWN = 2;
+/** Where expanding everything stops: a tree this big is past reading, and every round is an exec per card. */
+const EXPAND_ALL_PEOPLE = 500;
+/** How many cards' slices expanding everything asks for at once. */
+const EXPAND_ALL_BATCH = 8;
+
+/** `root` and everyone reached from them by `edge` alone, among the people held. */
+const lineOf = (nodes: Record<string, FamilyNode>, root: string, edge: 'parents' | 'children'): Set<string> => {
+  const line = new Set([root]);
+  const queue = [root];
+  while (queue.length > 0) {
+    for (const next of nodes[queue.pop()!]?.[edge] ?? []) {
+      if (line.has(next) || !nodes[next]) continue;
+      line.add(next);
+      queue.push(next);
+    }
+  }
+  return line;
+};
 
 /** One generation from `path` the way it is expanded. */
 const sliceCommand = (path: string, direction: FamilyDirection): string =>
@@ -56,6 +81,11 @@ export function usePersonGraph(rootPath: string | null): UsePersonGraphResult {
   // The expands a refetch replays; a new root starts from the opening slice alone.
   const replay = useRef<{ root: string | null; expansions: FamilyExpansion[] }>({ root: null, expansions: [] });
   replay.current = { root: replay.current.root, expansions: held.expansions };
+  // What the rounds of expanding everything read and fold into between renders.
+  const heldNow = useRef<Held>(held);
+  heldNow.current = held;
+  /** The opening slice the tree was last read from, which collapsing everything goes back to. */
+  const opening = useRef<Record<string, FamilyNode>>({});
 
   useEffect(() => {
     if (!rootPath) {
@@ -75,6 +105,7 @@ export function usePersonGraph(rootPath: string | null): UsePersonGraphResult {
           ...expansions.map((expansion) => execCommand<GraphResponse>(sliceCommand(expansion.path, expansion.direction))),
         ]);
         if (cancelled) return;
+        opening.current = answer.nodes ?? {};
         setHeld(replayFamilyExpansions(answer.nodes ?? {}, expansions, slices.map((slice) => slice.nodes ?? {})));
       } catch (err) {
         if (cancelled) return;
@@ -111,6 +142,54 @@ export function usePersonGraph(rootPath: string | null): UsePersonGraphResult {
     setHeld((current) => collapseFamilyNodes(rootPath, current.nodes, current.expansions, path, direction));
   }, [rootPath]);
 
+  const expandAll = useCallback(async () => {
+    const root = replay.current.root;
+    setLoading(true);
+    try {
+      while (Object.keys(heldNow.current.nodes).length < EXPAND_ALL_PEOPLE) {
+        const current = heldNow.current;
+        const done = (direction: FamilyDirection) => new Set(current.expansions.filter((expansion) => expansion.direction === direction).map((expansion) => expansion.path));
+        const up = done('up');
+        const down = done('down');
+        if (!root || !current.nodes[root]) break;
+        // Up only from the person's ancestors, down only from their descendants, where a card's
+        // bulge offers more: never down from an ancestor into an aunt's family, nor up from a
+        // grandchild's partner into theirs.
+        const ancestors = lineOf(current.nodes, root, 'parents');
+        const descendants = lineOf(current.nodes, root, 'children');
+        const wanted = [
+          ...[...ancestors].filter((path) => !up.has(path) && current.nodes[path].parentCount > current.nodes[path].parents.length)
+            .map((path) => ({ path, direction: 'up' as const })),
+          ...[...descendants].filter((path) => !down.has(path) && current.nodes[path].childCount > current.nodes[path].children.length)
+            .map((path) => ({ path, direction: 'down' as const })),
+        ];
+        if (wanted.length === 0) break;
+        const answers: GraphResponse[] = [];
+        for (let i = 0; i < wanted.length; i += EXPAND_ALL_BATCH) {
+          answers.push(...await Promise.all(wanted.slice(i, i + EXPAND_ALL_BATCH).map((w) => execCommand<GraphResponse>(sliceCommand(w.path, w.direction)))));
+        }
+        // Another person opened meanwhile: this round's answers are theirs no longer.
+        if (replay.current.root !== root) return;
+        let next = heldNow.current;
+        answers.forEach((answer, index) => {
+          const incoming = answer.nodes ?? {};
+          next = {
+            nodes: mergeFamilyNodes(next.nodes, incoming),
+            expansions: [...next.expansions, { ...wanted[index], added: Object.keys(incoming).filter((key) => !next.nodes[key]) }],
+          };
+        });
+        heldNow.current = next;
+        setHeld(next);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const collapseAll = useCallback(() => setHeld({ nodes: opening.current, expansions: [] }), []);
+
   const refetch = useCallback(() => setReloadKey((key) => key + 1), []);
 
   const expanded = useMemo(() => ({
@@ -129,6 +208,8 @@ export function usePersonGraph(rootPath: string | null): UsePersonGraphResult {
     error,
     expand: useCallback((path: string, direction: FamilyDirection) => void expand(path, direction), [expand]),
     collapse,
+    expandAll: useCallback(() => void expandAll(), [expandAll]),
+    collapseAll,
     expanded,
     expanding,
     refetch,

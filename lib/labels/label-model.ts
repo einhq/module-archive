@@ -18,12 +18,12 @@
  *   `VOCABULARY_FLOOR`. Such a model may sit on a tag directory that links nothing yet, which is
  *   not a label until something carries it.
  *
- * A model is kept for everyone who reads the label, so private media (`isPrivateMediaMode`) is no
+ * A model is kept for everyone who reads the label, so hidden media (`isHiddenMode`) is no
  * positive, negative or match of it, and no count it keeps counts it.
  */
 import { dirname } from '@std/path';
 import type { Command, StepPhase } from '@ein/client';
-import { isPrivateMediaMode } from '@ein/client';
+import { isHiddenMode } from '@ein/client';
 import { TAGS_ROOT } from '@ein/paths';
 import { albumMembers, albumsHolding, withoutPrivateMedia } from '@archive/media/album-members';
 import { nodesAt } from '@archive/staging/nodes-at';
@@ -114,7 +114,7 @@ const fingerprint = (parts: string[]): string => {
 /** What a label is on: the link targets in its tag directory, split by what they are. */
 type Carriers = { files: { path: string; id: string }[]; albums: { path: string; id: string }[]; targets: string[] };
 
-/** The label's carriers; with `shared`, the files but private media, as a model is trained on. */
+/** The label's carriers; with `shared`, the files but hidden media, as a model is trained on. */
 const carriersOf = async (cmd: Command, tagDir: string, { shared = false } = {}): Promise<Carriers> => {
   const targets = (await cmd.sys.vfs.children(cmd.access, tagDir))
     .map((entry) => entry.node.props.softlink)
@@ -126,7 +126,7 @@ const carriersOf = async (cmd: Command, tagDir: string, { shared = false } = {})
     for (const found of nodes) {
       if (!found) continue;
       if (found.node.type === 'album') carriers.albums.push({ path: found.path, id: found.node.id });
-      else if (found.node.type === 'file' && isPicture(found.node.attrs) && !(shared && isPrivateMediaMode(found.node.props.mode))) {
+      else if (found.node.type === 'file' && isPicture(found.node.attrs) && !(shared && isHiddenMode(found.node.props.mode))) {
         carriers.files.push({ path: found.path, id: found.node.id });
       }
     }
@@ -186,7 +186,7 @@ const typeOf = async (cmd: Command, vectorIds: string[]): Promise<string | undef
 };
 
 /**
- * `count` picture files at random, none of `exclude` (file ids) nor private media. A file's `sha256` is uniform, so
+ * `count` picture files at random, none of `exclude` (file ids) nor hidden media. A file's `sha256` is uniform, so
  * the files just after a random hash value, in the index on it, are a uniform draw; each cursor
  * reads `PER_CURSOR` of them. Node ids would not do: they follow when a node was made, and a
  * backfill makes most vectors in a few days.
@@ -207,14 +207,14 @@ const sampleFiles = async (cmd: Command, count: number, exclude: ReadonlySet<str
         limit: PER_CURSOR,
       })));
     const before = ids.size;
-    for (const entry of pages.flat()) if (isPicture(entry.node.attrs) && !isPrivateMediaMode(entry.node.props.mode) && !exclude.has(entry.id)) ids.add(entry.id);
+    for (const entry of pages.flat()) if (isPicture(entry.node.attrs) && !isHiddenMode(entry.node.props.mode) && !exclude.has(entry.id)) ids.add(entry.id);
     // An archive with fewer pictures than the sample wants soon has all of them.
     idle = ids.size === before ? idle + 1 : 0;
   }
   return [...ids].slice(0, count);
 };
 
-/** The picture files an album holds, by id, but private media. */
+/** The picture files an album holds, by id, but hidden media. */
 const albumPictures = async (cmd: Command, path: string): Promise<{ path: string; id: string }[]> => {
   try {
     const members = withoutPrivateMedia((await albumMembers(cmd, path)).members);
@@ -282,7 +282,7 @@ export const readLabelModel = async (cmd: Command, label: string): Promise<{ mod
 /** The vector as the embedding store reads one. */
 const vectorBytes = (weights: ArrayLike<number>): Uint8Array => new TextEncoder().encode(JSON.stringify(Array.from(weights)));
 
-/** The files above a floor in a direction, by path, with their best score; private media is none of them. */
+/** The files above a floor in a direction, by path, with their best score; hidden media is none of them. */
 const filesAbove = async (cmd: Command, type: string, weights: ArrayLike<number>, floor: number, limit: number): Promise<{ files: Map<string, number>; capped: boolean }> => {
   const hits = await cmd.sys.vfs.findSimilar(cmd.access, type, vectorBytes(weights), limit, floor);
   const paths = hits.length === 0 ? new Map<string, string[]>() : await cmd.sys.vfs.resolveIdPaths(cmd.access, hits.map((hit) => hit.id));
@@ -293,7 +293,7 @@ const filesAbove = async (cmd: Command, type: string, weights: ArrayLike<number>
       if (file && hit.similarity > (files.get(file) ?? -Infinity)) files.set(file, hit.similarity);
     }
   }
-  for (const [file, node] of await nodesAt(cmd.sys.vfs, cmd.access, [...files.keys()])) if (isPrivateMediaMode(node.props.mode)) files.delete(file);
+  for (const [file, node] of await nodesAt(cmd.sys.vfs, cmd.access, [...files.keys()])) if (isHiddenMode(node.props.mode)) files.delete(file);
   return { files, capped: hits.length >= limit };
 };
 
@@ -328,7 +328,7 @@ export const trainLabel = async (
     const path = rejectedPaths.get(id)?.[0];
     if (!path) continue;
     if (rejectedNode.type === 'album') rejectedAlbums.push({ path, id });
-    else if (rejectedNode.type === 'file' && isPicture(rejectedNode.attrs) && !isPrivateMediaMode(rejectedNode.props.mode)) rejectedFiles.push({ path, id });
+    else if (rejectedNode.type === 'file' && isPicture(rejectedNode.attrs) && !isHiddenMode(rejectedNode.props.mode)) rejectedFiles.push({ path, id });
   }
   const positiveIds = new Set(positives.map((file) => file.id));
   const rejectedWeighed = (await weighCarriers(cmd, rejectedFiles, rejectedAlbums)).filter((file) => !positiveIds.has(file.id));

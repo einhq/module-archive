@@ -1,0 +1,60 @@
+#!ts
+/**
+ * source-rm — take a source away from a node: the link in its `sources/` to a file, named by the
+ * file's path or the link's name. A file kept in `/archive/sources/documents/` that you added and
+ * nothing else links is removed with it; a GEDCOM file and any other kept file stay.
+ *
+ *   source-rm <node> <file>
+ */
+import type { CmdReturn, Command } from '@ein/client';
+import { collectUnknownFlags, parseArgs, reportUnknownFlags, verifyAccess } from '@ein/client';
+import { resolve } from '@std/path';
+import { DOCUMENT_SOURCES } from '@archive/paths';
+import { unlinkSource } from '@archive/sources';
+import type { SourceRemoveAnswer } from '@archive/sources/api';
+
+const sourceRm = async (cmd: Command): CmdReturn => {
+  const unknown: string[] = [];
+  const flags = parseArgs(cmd.args, { unknown: collectUnknownFlags(unknown) });
+  if (await reportUnknownFlags(cmd, unknown)) return 1;
+
+  const [nodeArg, source] = flags._ as string[];
+  if (!nodeArg || !source) {
+    await cmd.writeError('source-rm: usage: source-rm <node> <file>\n');
+    return 1;
+  }
+  const node = resolve(cmd.cwd, nodeArg);
+
+  try {
+    const target = await cmd.sys.vfs.get(cmd.access, node);
+    if (!verifyAccess(cmd.access, target.props, 'w')) throw new Error(`may not change ${node}`);
+    // A bare name is the link's; anything with a slash is the file's path.
+    const named = source.includes('/') ? resolve(cmd.cwd, source) : source;
+    const done = await unlinkSource(cmd.sys.vfs, cmd.access, node, named, DOCUMENT_SOURCES);
+
+    if (cmd.json) {
+      await cmd.writeJSON({ ok: true, ...done } satisfies SourceRemoveAnswer);
+    } else {
+      await cmd.writeLn(`${done.link} removed${done.removed ? `, and ${done.removed}` : ''}`);
+    }
+  } catch (error) {
+    await cmd.writeError(`source-rm: ${error instanceof Error ? error.message : String(error)}\n`);
+    return 1;
+  }
+  return 0;
+};
+
+sourceRm.spec = {
+  name: 'source-rm',
+  effect: 'write' as const,
+  description: 'Take a source away from a node: its link to a file, and the file kept in /archive/sources/documents when you added it and nothing else links it',
+  args: [
+    { name: 'node', type: 'path' as const, description: 'the node, such as /archive/people/<slug>' },
+    { name: 'file', type: 'string' as const, description: "the kept file's path, or the link's name in the node's sources/" },
+  ],
+  flags: [],
+  examples: ['source-rm /archive/people/ruby-wrenfield baptism-1962.pdf'],
+  returns: 'the link taken away, and the kept file removed with it, if it was.',
+};
+
+export default sourceRm;

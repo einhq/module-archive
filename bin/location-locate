@@ -28,7 +28,7 @@
  */
 import { LOCATIONS_ROOT } from '@archive/paths';
 import type { CmdReturn, Command } from '@ein/client';
-import { collectUnknownFlags, isPrivateMediaMode, parseArgs, reportUnknownFlags, shq } from '@ein/client';
+import { collectUnknownFlags, isHiddenMode, parseArgs, reportUnknownFlags, shq } from '@ein/client';
 import { centroidOf, DEFAULT_MAX_SPREAD_M, DEFAULT_MIN_POINTS } from '@archive/location/centroid';
 import type { Point } from '@archive/location/centroid';
 import { basename, dirname, resolve } from '@std/path';
@@ -100,7 +100,7 @@ type LocationResult = {
  * linked file and its point. The join is on the file's node id, which
  * `findLinks` hands back as the link's parent — no path arithmetic.
  *
- * Private media (`isPrivateMediaMode`) is left out: a location's position and
+ * Hidden media (`isHiddenMode`) is left out: a location's position and
  * its count of photos are there for everyone who reads it.
  */
 const collectPoints = async (
@@ -133,7 +133,7 @@ const collectPoints = async (
   const shown = new Set<string>();
   for (let offset = 0; offset < fileIds.length; offset += FILE_CHUNK) {
     for (const [id, file] of await vfs.getNodesByIds(access, fileIds.slice(offset, offset + FILE_CHUNK))) {
-      if (!isPrivateMediaMode(file.props.mode)) shown.add(id);
+      if (!isHiddenMode(file.props.mode)) shown.add(id);
     }
   }
 

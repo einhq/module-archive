@@ -93,14 +93,54 @@ Deno.test('readGedcom reads events with their places, periods, causes and notes,
 0 @N1@ NOTE Told by Ruby.
 `));
   const [harold] = individuals;
+  // An occupation is not an event but a detail, with the years it held.
+  assertEquals(harold.details, [{ key: 'Occupation', value: 'Boatbuilder (1950–1975)' }]);
   assertEquals(harold.events, [
-    { tag: 'BIRT', place: 'Lower Wrenfield, Kent', notes: [] },
-    { tag: 'OCCU', value: 'Boatbuilder', date: { from: 1950, to: 1975, since: '1950', until: '1975' }, notes: [] },
-    { tag: 'RESI', place: '4 Mill Lane, Lower Wrenfield', notes: [] },
-    { tag: 'DEAT', cause: 'Old age', notes: [] },
+    { tag: 'BIRT', place: 'Lower Wrenfield, Kent', notes: [], citations: [] },
+    { tag: 'RESI', place: '4 Mill Lane, Lower Wrenfield', notes: [], citations: [] },
+    { tag: 'DEAT', cause: 'Old age', notes: [], citations: [] },
   ]);
   assertEquals(harold.notes, ['Kept a boatyard\nby the river.', 'Told by Ruby.']);
-  assertEquals(families[0].events, [{ tag: 'MARR', place: "Saint Ann's", notes: ['Told by Ruby.'] }]);
+  assertEquals(families[0].events, [{ tag: 'MARR', place: "Saint Ann's", notes: ['Told by Ruby.'], citations: [] }]);
+});
+
+Deno.test("readGedcom reads each event's citations: a source record's title, the page, the citation's notes and text", () => {
+  const { individuals, families } = readGedcom(enc(`0 HEAD
+0 @I1@ INDI
+1 NAME Harold /Wrenfield/
+1 BIRT
+2 DATE 3 MAR 1931
+2 SOUR @S1@
+3 PAGE p. 12
+3 NOTE Margin note
+2 SOUR @S2@
+3 PAGE
+1 DEAT
+2 SOUR Parish register, written in place
+3 TEXT Buried by the vicar
+2 SOUR @S9@
+1 FAMS @F1@
+0 @F1@ FAM
+1 HUSB @I1@
+1 MARR
+2 SOUR @S2@
+3 DATA
+4 TEXT Married by banns
+0 @S1@ SOUR
+1 TITL Lower Wrenfield  births
+2 CONT 1920-1940
+0 @S2@ SOUR
+1 ABBR Banns book
+0 TRLR
+`));
+  const [harold] = individuals;
+  // A title's spaces and line breaks are single spaces.
+  assertEquals(harold.events.map((e) => e.citations), [
+    [{ title: 'Lower Wrenfield births 1920-1940', page: 'p. 12', note: 'Margin note' }, { title: 'Banns book' }],
+    // A pointer to no source record cites nothing.
+    [{ title: 'Parish register, written in place', note: 'Buried by the vicar' }],
+  ]);
+  assertEquals(families[0].events[0].citations, [{ title: 'Banns book', note: 'Married by banns' }]);
 });
 
 Deno.test('parseGedcomDate keeps a plain date, an approximate one as such, and the years each can be in', () => {

@@ -195,3 +195,22 @@ export async function moveSources(vfs: Vfs, access: Access, from: string, to: st
   }
   return moved;
 }
+
+/**
+ * Take away `node`'s link to `source` (the file's path, or the link's name in its `sources/`).
+ * When the file is one of `shared` folder's, `access` added it (owns it) and no other link names
+ * it, it is removed too, so a document added to a person by mistake leaves nothing behind; one
+ * someone else added stays for whatever else they linked it from. Answers the link and the file
+ * removed; throws when `node` links no such source.
+ */
+export async function unlinkSource(vfs: Vfs, access: Access, node: string, source: string, shared: string): Promise<{ link: string; removed?: string }> {
+  const link = (await readSources(vfs, access, node)).find((l) => l.target === source || l.name === source);
+  if (!link) throw new NodeNotFoundError(`${node}/${SOURCES_DIR}/${basename(source)}`);
+  await vfs.unlink(access, link.linkPath, dirname(link.linkPath), { follow: false });
+  if (dirname(link.target) !== shared) return { link: link.linkPath };
+  const file = await vfs.get(access, link.target, { follow: false }).catch(() => undefined);
+  if (!file || file.props.uid !== access.uid) return { link: link.linkPath };
+  if ((await vfs.findLinks(access, link.target)).length > 0) return { link: link.linkPath };
+  await vfs.unlink(access, link.target, shared, { recursive: true });
+  return { link: link.linkPath, removed: link.target };
+}

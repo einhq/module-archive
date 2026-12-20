@@ -27,6 +27,9 @@ import type { PersonTimeline } from '@archive/people/api';
 import { EVENT_QUALIFIER_ATTR, isDateQualifier, lifeQualifiers } from '@archive/people/date-qualifier';
 import { albumEntries, attrsOf, coverOf, mapLimited, nameOf, newestFirst, readBody, type TimelineCover, type TimelineEntry, writeFeed } from '@archive/people/feed';
 import { bodyBeyondTitle } from '@archive/people/event-title';
+import { readCitations } from '@archive/people/events';
+import { sourceFiles } from '@archive/sources';
+import type { EventCitation } from '@archive/timeline/api';
 
 const EVENTS_DIR = 'events';
 const HOMES_DIR = 'homes';
@@ -71,6 +74,33 @@ function lifeEntries(person: string, attrs: PersonAttrs, cover?: TimelineCover):
  * enrichment does it. When there is no attr to fold into, the event stands as
  * the entry itself; see the comment where that happens.
  */
+/**
+ * The kept file a citation names: one whose whole name is in its title or page, else one a file
+ * name in it begins, with the same extension: "… bild 09_02369.pdf" names `09_02369.pdf` and
+ * `09_02369 Anna Andersson.pdf` alike.
+ */
+function namedFile(citation: EventCitation, files: { name: string; path: string }[]): string | undefined {
+  const text = `${citation.title} ${citation.page ?? ''}`.toLowerCase();
+  const whole = files.find((f) => text.includes(f.name.toLowerCase()));
+  if (whole) return whole.path;
+  for (const [, stem, ext] of text.matchAll(/([\p{L}\p{N}_.-]+)\.([a-z0-9]{2,5})\b/gu)) {
+    const begun = files.find((f) => {
+      const name = f.name.toLowerCase();
+      return name.endsWith(`.${ext}`) && name.startsWith(stem) && /^[\s_.-]/u.test(name.slice(stem.length));
+    });
+    if (begun) return begun.path;
+  }
+  return undefined;
+}
+
+/** `citations` with the person's kept file each names (`namedFile`). */
+function withFiles(citations: EventCitation[], files: { name: string; path: string }[]): EventCitation[] {
+  return citations.map((citation) => {
+    const file = namedFile(citation, files);
+    return file ? { ...citation, file } : citation;
+  });
+}
+
 async function eventEntries(cmd: Command, person: string, personName: string, life: TimelineEntry[], cover?: TimelineCover): Promise<TimelineEntry[]> {
   let children;
   try {
@@ -80,6 +110,8 @@ async function eventEntries(cmd: Command, person: string, personName: string, li
   }
 
   const entries: TimelineEntry[] = [];
+  // Only a name long enough to be a file's, so a short one does not turn up inside other titles.
+  const files = (await sourceFiles(cmd.sys.vfs, cmd.access, person)).filter((f) => !f.missing && f.name.length >= 5);
   // The body read and the position probe of each event, issued together rather
   // than a file at a time.
   const details = await mapLimited([...children], async (child) => {
@@ -101,12 +133,15 @@ async function eventEntries(cmd: Command, person: string, personName: string, li
     const dateQualifier = isDateQualifier(qualifier) ? { dateQualifier: qualifier } : {};
 
     const [description, location] = details[index];
+    const citations = withFiles(readCitations(attrs), files);
+    const cited = citations.length ? { citations } : {};
 
     if (eventType === 'birth' || eventType === 'death') {
       const target = life.find((entry) => entry.kind === eventType);
       if (target) {
         if (description) target.description = description;
         if (location) target.location = location;
+        if (citations.length) target.citations = [...(target.citations ?? []), ...citations];
         // Only ever a refinement — `1815` becoming `1815-03-04`. A date that
         // disagrees is data to fix, not a display to switch, and an uncertain
         // one refines nothing.
@@ -130,6 +165,7 @@ async function eventEntries(cmd: Command, person: string, personName: string, li
         people: [person],
         ...(description ? { description } : {}),
         ...(location ? { location } : {}),
+        ...cited,
         ...(cover ? { cover } : {}),
       });
       continue;
@@ -151,6 +187,7 @@ async function eventEntries(cmd: Command, person: string, personName: string, li
       eventType,
       ...(rest ? { description: rest } : {}),
       ...(location ? { location } : {}),
+      ...cited,
       ...(cover ? { cover } : {}),
     });
   }

@@ -1,7 +1,7 @@
 /**
  * Events as files. An event is a `file` node on the `db` storage tier under
  * `<owner>/events/<name>` whose content is the event body (markdown). Metadata
- * lives in attrs {name, eventType, date, dateQualifier, legacy}; geo lives in a child
+ * lives in attrs {name, eventType, date, dateQualifier, citations, legacy}; geo lives in a child
  * `position` node, not an attr, and the person who wrote the text, when one is
  * named, is a child `writer` softlink to them.
  *
@@ -12,6 +12,7 @@
 import type { Command } from '@ein/client';
 import { slugifyName, uniqueSlug } from '@archive/people/person';
 import { type DateQualifier, EVENT_QUALIFIER_ATTR, QUALIFIER_ATTRS } from '@archive/people/date-qualifier';
+import type { EventCitation } from '@archive/timeline/api';
 
 // Concrete vfs/access types derived from the Command surface (no core imports).
 type Vfs = Command['sys']['vfs'];
@@ -31,6 +32,32 @@ export const EVENTS_DIR = 'events';
 /** The event file's child softlink to the person who wrote its text. */
 const WRITER_LINK = 'writer';
 
+/** The event attr that says where the event was read, as `EventCitation`s. */
+export const CITATIONS_ATTR = 'citations';
+
+const optionalText = (value: unknown): string | undefined => typeof value === 'string' && value.trim() ? value.trim() : undefined;
+
+/** An event's citations as its attrs hold them; anything that is not one is left out. */
+export const readCitations = (attrs: Record<string, unknown>): EventCitation[] => {
+  const value = attrs[CITATIONS_ATTR];
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item): EventCitation[] => {
+    const title = optionalText(item?.title);
+    if (!title) return [];
+    const page = optionalText(item.page);
+    const note = optionalText(item.note);
+    return [{ title, ...(page ? { page } : {}), ...(note ? { note } : {}) }];
+  });
+};
+
+/** `have` with those of `add` it lacks (the same title, page and note), or undefined when it lacks none. */
+export const withCitations = (have: EventCitation[], add: EventCitation[]): EventCitation[] | undefined => {
+  const key = (c: EventCitation) => JSON.stringify([c.title, c.page ?? '', c.note ?? '']);
+  const known = new Set(have.map(key));
+  const fresh = add.filter((c) => !known.has(key(c)) && known.add(key(c)));
+  return fresh.length ? [...have, ...fresh] : undefined;
+};
+
 /** The person attr a dated birth or death event is mirrored onto. */
 export const LIFE_ATTRS: Partial<Record<string, 'born' | 'died'>> = { birth: 'born', death: 'died' };
 
@@ -46,6 +73,8 @@ type EventSpec = {
   dateQualifier?: DateQualifier;
   /** markdown body -> file content */
   body?: string;
+  /** where the event was read -> attrs.citations */
+  citations?: EventCitation[];
   /** geo -> child position node */
   latlng?: LatLng;
   /** path of the person who wrote the text -> child `writer` softlink */
@@ -118,6 +147,7 @@ export const createEvent = async (
     eventType: spec.eventType ?? 'generic',
     date: spec.date,
     [EVENT_QUALIFIER_ATTR]: spec.dateQualifier,
+    [CITATIONS_ATTR]: spec.citations?.length ? spec.citations : undefined,
     mimetype: EVENT_MIMETYPE,
     size: bytes.length,
     legacy: spec.legacy,

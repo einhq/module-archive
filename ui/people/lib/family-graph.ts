@@ -36,6 +36,7 @@ export function mergeFamilyNodes(current: Record<string, FamilyNode>, incoming: 
       ? {
         ...node,
         parents: union(held.parents, node.parents),
+        ...(held.parentKinds || node.parentKinds ? { parentKinds: { ...held.parentKinds, ...node.parentKinds } } : {}),
         children: union(held.children, node.children),
         partners: [...held.partners, ...node.partners.filter((fresh) => !held.partners.some((known) => known.path === fresh.path))],
       }

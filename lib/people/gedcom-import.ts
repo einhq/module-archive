@@ -15,13 +15,14 @@
  */
 import { accessOfUser, type Command, isAdmin, verifyAccess } from '@ein/client';
 import { GENEALOGY_SOURCES, LOCATIONS_ROOT, PEOPLE_ROOT } from '@archive/paths';
-import { createEvent, EVENTS_DIR, newEventName } from '@archive/people/events';
+import { CITATIONS_ATTR, createEvent, EVENTS_DIR, newEventName, readCitations, withCitations } from '@archive/people/events';
 import { CHILDREN_DIR, createRelationPair, datePart, makeCtx, PARENTS_DIR, PARTNERS_DIR, wouldCreateCycle } from '@archive/people/genealogy';
 import { type Gedcom, type GedcomDate, type GedcomEvent, type GedcomIndividual, readGedcom } from '@archive/people/gedcom';
 import { createResidence, homeLink } from '@archive/people/residence';
 import { type DateQualifier, isDateQualifier, QUALIFIER_ATTRS } from '@archive/people/date-qualifier';
 import { slugifyName } from '@archive/people/person';
 import type { PersonAttrs } from '@archive/people/types';
+import type { EventCitation } from '@archive/timeline/api';
 import type { GedcomChoice, GedcomImportResult, GedcomMatchHow, GedcomPlan, GedcomPlanPerson } from '@archive/people/api';
 import { freeName, linkSource, sha256Hex, SOURCES_DIR } from '@archive/sources';
 import { asWritten, loadSpeller, type Speller } from '@archive/people/name-spellings';
@@ -489,6 +490,7 @@ const attrsFor = (indi: GedcomIndividual): PersonAttrs => {
     ...lifeAttrs(indi.born, 'born'),
     ...lifeAttrs(indi.died, 'died'),
     ...(indi.notes.length ? { description: indi.notes.join('\n\n') } : {}),
+    ...(indi.details.length ? { details: indi.details } : {}),
   };
 };
 
@@ -506,6 +508,10 @@ const missing = (have: PersonAttrs, attrs: PersonAttrs): Partial<PersonAttrs> =>
     out[key] = attrs[key];
     if (attrs[QUALIFIER_ATTRS[key]]) out[QUALIFIER_ATTRS[key]] = attrs[QUALIFIER_ATTRS[key]];
   }
+  // Details are added to theirs: each the file gives that they lack, after the ones they have.
+  const held = have.details ?? [];
+  const added = (attrs.details ?? []).filter((detail) => !held.some((h) => h.key === detail.key && h.value === detail.value));
+  if (added.length) out.details = [...held, ...added];
   if (out.fullname === have.name) delete out.fullname;
   return out as Partial<PersonAttrs>;
 };
@@ -527,12 +533,7 @@ const EVENT_TITLES: Record<string, string> = {
   ADOP: 'Adoption',
   ORDN: 'Ordination',
   GRAD: 'Graduation',
-  EDUC: 'Education',
-  OCCU: 'Occupation',
   RETI: 'Retirement',
-  RELI: 'Religion',
-  TITL: 'Title',
-  NATI: 'Nationality',
   NATU: 'Naturalisation',
   EMIG: 'Emigration',
   IMMI: 'Immigration',
@@ -558,7 +559,7 @@ const EVENT_TITLES: Record<string, string> = {
 
 /**
  * The tags whose date the archive keeps already, as `born`, `died` or the partner relation's
- * span: their event is written only for what else it says, a place, a cause or a note.
+ * span: their event is written only for what else it says, a place, a cause, a note or its sources.
  */
 const DATED_ELSEWHERE = new Set(['BIRT', 'DEAT', 'MARR', 'DIV']);
 
@@ -566,13 +567,13 @@ const DATED_ELSEWHERE = new Set(['BIRT', 'DEAT', 'MARR', 'DIV']);
 const DATED_ON_RELATION = new Set(['MARR', 'DIV']);
 
 /** An event as it is to be written under a person's `events/`. */
-type PlannedEvent = { eventType: string; title: string; kind: string; date?: string; qualifier?: DateQualifier; body?: string };
+type PlannedEvent = { eventType: string; title: string; kind: string; date?: string; qualifier?: DateQualifier; body?: string; citations: EventCitation[] };
 
 /** A date with how sure it is. */
 type QualifiedDate = { date: string; qualifier?: DateQualifier };
 
-/** An event a person has: enough to tell whether the file's is the same one. */
-type HeldEvent = { eventType: string; title?: string; date?: string };
+/** An event a person has: enough to tell whether the file's is the same one, where it is, and its sources. */
+type HeldEvent = { eventType: string; title?: string; date?: string; path?: string; citations: EventCitation[] };
 
 type LatLng = { lat: number; lng: number };
 
@@ -637,13 +638,15 @@ async function loadEvents(vfs: Vfs, access: Access, person: string): Promise<Hel
       eventType: typeof attrs.eventType === 'string' ? attrs.eventType : 'generic',
       ...(typeof attrs.name === 'string' ? { title: attrs.name } : {}),
       ...(typeof attrs.date === 'string' ? { date: attrs.date } : {}),
+      path: `${person}/${EVENTS_DIR}/${entry.name}`,
+      citations: readCitations(entry.node.attrs),
     };
   });
 }
 
-/** Whether a person has the event already: one birth or death each, else the same type (or title) on the same day. */
-const holds = (held: HeldEvent[], event: PlannedEvent): boolean =>
-  held.some((have) => {
+/** The event a person has already that is the file's: one birth or death each, else the same type (or title) on the same day. */
+const heldAs = (held: HeldEvent[], event: PlannedEvent): HeldEvent | undefined =>
+  held.find((have) => {
     if (have.eventType !== event.eventType) return false;
     if (event.eventType === 'birth' || event.eventType === 'death') return true;
     return have.date === event.date && (event.eventType !== 'generic' || have.title === event.title);
@@ -661,14 +664,14 @@ const eventWhen = (date: GedcomDate | undefined): QualifiedDate | undefined => {
  * does not keep elsewhere. `lifeDate` is the person's `born` or `died`, which a birth or death
  * event takes so that the two agree. A marriage or divorce known only approximately is written
  * for its date, which the partner relation cannot hold. The place opens the body, then the cause
- * and the notes.
+ * and the notes; the sources it cites go with it.
  */
 const planEvent = (event: GedcomEvent, lifeDate?: QualifiedDate): PlannedEvent | undefined => {
   const eventType = EVENT_TYPES[event.tag] ?? 'generic';
   const label = (event.tag === 'EVEN' || event.tag === 'FACT') && event.type ? event.type : EVENT_TITLES[event.tag] ?? event.tag;
   const body = [event.place, event.cause && `Cause: ${event.cause}`, ...event.notes].filter(Boolean).join('\n\n');
   const onlyApprox = !event.date?.date && Boolean(event.date?.approx);
-  if (DATED_ELSEWHERE.has(event.tag) && !body && !(DATED_ON_RELATION.has(event.tag) && onlyApprox)) return undefined;
+  if (DATED_ELSEWHERE.has(event.tag) && !body && event.citations.length === 0 && !(DATED_ON_RELATION.has(event.tag) && onlyApprox)) return undefined;
   const when = lifeDate ?? eventWhen(event.date);
   if (!when && !body && !event.value) return undefined;
   return {
@@ -678,6 +681,7 @@ const planEvent = (event: GedcomEvent, lifeDate?: QualifiedDate): PlannedEvent |
     ...(when ? { date: when.date } : {}),
     ...(when?.qualifier ? { qualifier: when.qualifier } : {}),
     ...(body ? { body } : {}),
+    citations: event.citations,
   };
 };
 
@@ -710,6 +714,7 @@ export async function importGedcom(vfs: Vfs, access: Access, gedcom: Gedcom, kep
     partners: 0,
     events: 0,
     homes: 0,
+    citations: 0,
     dryRun: Boolean(opts.dryRun),
   };
 
@@ -844,24 +849,41 @@ export async function importGedcom(vfs: Vfs, access: Access, gedcom: Gedcom, kep
   };
   const homed = new Set<string>();
 
-  /** Write `event` on `owner` unless they, or one of `others`, have it. */
+  /**
+   * Write `event` on `owner` unless they, or one of `others`, have it; one who has it, and may be
+   * changed, gains the citations of the file's that it lacks.
+   */
   const addEvent = async (owner: string, others: string[], event: GedcomEvent, lifeDate?: QualifiedDate): Promise<void> => {
     const planned = planEvent(event, lifeDate);
     if (!planned) return;
-    for (const path of [owner, ...others]) if (holds(await heldOf(path), planned)) return;
-    (await heldOf(owner)).push(planned);
+    for (const person of [owner, ...others]) {
+      const have = heldAs(await heldOf(person), planned);
+      if (!have) continue;
+      const citations = writable.has(person) ? withCitations(have.citations, planned.citations) : undefined;
+      if (citations) {
+        result.citations += citations.length - have.citations.length;
+        have.citations = citations;
+        if (!opts.dryRun && have.path) await vfs.update(access, have.path, { attrs: { [CITATIONS_ATTR]: citations } });
+      }
+      return;
+    }
+    const held: HeldEvent = { ...planned };
+    (await heldOf(owner)).push(held);
     result.events++;
     if (opts.dryRun) return;
     const place = event.place ? places.find(event.place) : undefined;
     const latlng = place ? await places.point(place.path) : undefined;
-    await createEvent(vfs, access, owner, await newEventName(vfs, access, owner, planned.kind, planned.date), {
+    const name = await newEventName(vfs, access, owner, planned.kind, planned.date);
+    await createEvent(vfs, access, owner, name, {
       displayName: planned.title,
       eventType: planned.eventType,
       date: planned.date,
       dateQualifier: planned.qualifier,
       body: planned.body,
+      citations: planned.citations,
       latlng,
     });
+    held.path = `${owner}/${EVENTS_DIR}/${name}`;
   };
 
   /**

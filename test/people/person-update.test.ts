@@ -29,6 +29,14 @@ Deno.test({ name: 'person-update', sanitizeResources: false, sanitizeOps: false 
       assertEquals([now.born, now.contact], [undefined, undefined]);
     });
 
+    await t.step('details are a key and a value each, cleared when given empty', async () => {
+      await cmd.shouldSucceed(`person-update ${anna} --details='[{"key":"Occupation","value":" Seamstress "},{"key":"Religion","value":"Lutheran"}]'`);
+      assertEquals((await attrs()).details, [{ key: 'Occupation', value: 'Seamstress' }, { key: 'Religion', value: 'Lutheran' }]);
+      await cmd.shouldFail(`person-update ${anna} --details='[{"key":"Occupation"}]'`);
+      await cmd.shouldSucceed(`person-update ${anna} --details=`);
+      assertEquals((await attrs()).details, undefined);
+    });
+
     await t.step('a date comes with how sure it is, and a new date alone is exact', async () => {
       await cmd.shouldSucceed(`person-update ${anna} --born=1890 --born-qualifier=about`);
       assertEquals([(await attrs()).born, (await attrs()).bornQualifier], ['1890', 'about']);

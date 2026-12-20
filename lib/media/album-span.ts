@@ -32,7 +32,7 @@ type MediaSpan = { mediaStart?: string; mediaEnd?: string; mediaCount: number };
 
 /**
  * The span of an album's media, by listing it: every member, stacked photos included, since a
- * stack hides a photo from the grid but not from the album. Private media is left out
+ * stack hides a photo from the grid but not from the album. Hidden media is left out
  * (`withoutPrivateMedia`): the span is written for everyone who reads the album.
  */
 export const mediaSpan = async (cmd: Command, path: string): Promise<MediaSpan> => {

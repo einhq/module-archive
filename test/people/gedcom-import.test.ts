@@ -50,6 +50,38 @@ const STORY = `0 HEAD
 0 TRLR
 `;
 
+/** Agnes, born on a day only a church book says, and the same birth again with a second source and her work. */
+const CITED = `0 HEAD
+0 @I1@ INDI
+1 NAME Agnes /Thorne/
+1 SEX F
+1 BIRT
+2 DATE 2 FEB 1850
+2 SOUR @S1@
+3 PAGE p. 4
+0 @S1@ SOUR
+1 TITL C0012345_00067
+0 TRLR
+`;
+const CITED_MORE = `0 HEAD
+0 @I1@ INDI
+1 NAME Agnes /Thorne/
+1 SEX F
+1 BIRT
+2 DATE 2 FEB 1850
+2 SOUR @S1@
+3 PAGE p. 4
+2 SOUR @S2@
+1 CENS
+2 DATE 1870
+2 SOUR @S2@
+0 @S1@ SOUR
+1 TITL C0012345_00067
+0 @S2@ SOUR
+1 TITL Census 1870
+0 TRLR
+`;
+
 /** A couple the file knows only roughly when about. */
 const ROUGH = `0 HEAD
 0 @I1@ INDI
@@ -222,40 +254,66 @@ Deno.test({
       await cmd.shouldSucceed(`person-update ${PEOPLE_ROOT}/harold --description 'Ran the boatyard.'`);
 
       const plan = await client.execJson<GedcomImportResult>(`gedcom-import ${await stage('story.ged', STORY)} --dry-run`);
-      assertEquals([plan.events, plan.homes], [4, 1]);
+      assertEquals([plan.events, plan.homes], [3, 1]);
 
       const result = await client.execJson<GedcomImportResult>(`gedcom-import ${inbox}/story.ged`);
       assertEquals(result.matched.map((m) => [m.xref, m.person]), [['@I1@', `${PEOPLE_ROOT}/harold`]]);
-      assertEquals([result.events, result.homes, result.skipped], [4, 1, []]);
+      assertEquals([result.events, result.homes, result.skipped], [3, 1, []]);
 
       const harold = await info('harold');
       // His own description stays; Edith, made now, has her note as hers.
       assertEquals(harold.description, 'Ran the boatyard.');
       assertEquals(harold.events.map((e) => [e.eventType, e.name, e.date, e.position, e.description]).sort(), [
         ['birth', 'Birth', '1931-03-03', 'geo', 'Lower Wrenfield, Kent'],
-        ['generic', 'Occupation: Boatbuilder', '1950', undefined, undefined],
         ['generic', 'Residence', '1985', undefined, 'Somewhere Else'],
         ['marriage', 'Marriage', '1990', undefined, "Saint Ann's"],
       ]);
+      // His occupation is a detail, not an event.
+      assertEquals(harold.details, [{ key: 'Occupation', value: 'Boatbuilder (1950–1975)' }]);
       assertEquals(harold.homes.map((h) => [h.path, h.from, h.to]), [[`${LOCATIONS_ROOT}/mill-house`, '1960', '1980']]);
       assertEquals((await info('edith-marsh')).description, 'Played the organ.');
 
       const again = await client.execJson<GedcomImportResult>(`gedcom-import ${await stage('story-again.ged', STORY)}`);
       assertEquals([again.events, again.homes, again.partners], [0, 0, 0]);
-      assertEquals((await info('harold')).events.length, 4);
+      assertEquals((await info('harold')).events.length, 3);
+      assertEquals((await info('harold')).details?.length, 1);
+    });
+
+    await t.step('citations are kept on their events, and an event there already gains those it lacks', async () => {
+      // A birth the person's dates hold already is written for its source alone.
+      const first = await client.execJson<GedcomImportResult>(`gedcom-import ${await stage('cited.ged', CITED)}`);
+      assertEquals([first.created.map((c) => c.person), first.events, first.citations], [[`${PEOPLE_ROOT}/agnes-thorne`], 1, 0]);
+      const birth = (await info('agnes-thorne')).events.find((e) => e.eventType === 'birth');
+      assertEquals([birth?.date, birth?.citations], ['1850-02-02', [{ title: 'C0012345_00067', page: 'p. 4' }]]);
+
+      const more = await client.execJson<GedcomImportResult>(`gedcom-import ${await stage('cited-more.ged', CITED_MORE)}`);
+      assertEquals([more.events, more.citations], [1, 1]);
+      const events = (await info('agnes-thorne')).events.map((e) => [e.eventType, e.citations]).sort();
+      assertEquals(events, [
+        ['birth', [{ title: 'C0012345_00067', page: 'p. 4' }, { title: 'Census 1870' }]],
+        ['generic', [{ title: 'Census 1870' }]],
+      ]);
+      // The timeline's birth carries them, folded from the event onto the life date.
+      const timeline = await client.execJson<PersonTimeline>(`person-timeline ${PEOPLE_ROOT}/agnes-thorne`);
+      assertEquals(timeline.entries.find((e) => e.kind === 'birth')?.citations?.length, 2);
+      assertEquals(timeline.entries.find((e) => e.kind === 'event')?.citations, [{ title: 'Census 1870' }]);
+
+      const again = await client.execJson<GedcomImportResult>(`gedcom-import ${await stage('cited-again.ged', CITED_MORE)}`);
+      assertEquals([again.events, again.citations], [0, 0]);
     });
 
     await t.step('an approximate date is kept with how sure it is', async () => {
       const result = await client.execJson<GedcomImportResult>(`gedcom-import ${await stage('rough.ged', ROUGH)}`);
       assertEquals(result.created.map((c) => c.person), [`${PEOPLE_ROOT}/clara-pole`, `${PEOPLE_ROOT}/walter-pole`]);
-      // Occupation and census for Clara; the marriage, which the relation cannot date, on Walter.
-      assertEquals(result.events, 3);
+      // The census for Clara; the marriage, which the relation cannot date, on Walter.
+      assertEquals(result.events, 2);
 
       const clara = await info('clara-pole');
       // Died only before a year: no age to give.
       assertEquals([clara.born, clara.bornQualifier, clara.died, clara.diedQualifier, clara.age], ['1890', 'about', '1960', 'before', undefined]);
       assertEquals((await info('walter-pole')).age?.approx, true);
-      assertEquals(clara.events.map((e) => [e.name, e.date, e.dateQualifier]).sort(), [['Census', '1920', 'after'], ['Occupation: Seamstress', '1910', 'about']]);
+      assertEquals(clara.events.map((e) => [e.name, e.date, e.dateQualifier]).sort(), [['Census', '1920', 'after']]);
+      assertEquals(clara.details, [{ key: 'Occupation', value: 'Seamstress (about 1910)' }]);
       const walter = await info('walter-pole');
       assertEquals([walter.born, walter.bornQualifier], ['1887', 'about']);
       assertEquals(walter.events.map((e) => [e.eventType, e.date, e.dateQualifier]), [['marriage', '1912', 'about']]);

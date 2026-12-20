@@ -5,7 +5,7 @@
  * Every staged media original carries a finding computed for its inbox and its bytes. Among the
  * byte twins of a checksum, the original of an inbox is the smallest-id library twin its owner can
  * read, or else the smallest-id twin staged in that inbox; every other twin staged there is an
- * exact copy of it, and the original carries a marker. Private media (`isPrivateMediaMode`) is
+ * exact copy of it, and the original carries a marker. Hidden media (`isHiddenMode`) is
  * never the original of a twin that is not, nor anyone's look-alike: a finding is read by whoever
  * reads its file, and would name it to them. A copy found when it arrived is deferred,
  * not indexed (`exif-extract`), and stays so while each recomputation still finds it a copy; one
@@ -26,10 +26,10 @@
  * files whose fingerprints the index finds near its own, and those taken within seconds of it, or
  * for a recording those about as long (`@archive/staging/near-candidates`), each verified by the rules (`@archive/media/near-duplicates`)
  * and kept when it is an original in the library or staged in the same inbox, readable by the
- * inbox's owner, not private media, and not one a person separated from it. The finding lists them
+ * inbox's owner, not hidden media, and not one a person separated from it. The finding lists them
  * (`peers`), or says the picture is a `hub`. A look-alike is a look-alike both ways: each staged peer
  * that does not list the file yet, each that the file no longer lists, and each of a file that is
- * private media, is checked again with it (the cascade), so
+ * hidden media, is checked again with it (the cascade), so
  * neither side depends on the index's approximate walk finding the other. The near part rides along
  * every exact decision about an original, and a file that becomes a copy hands its look-alikes over
  * to a recheck. A near check runs when the file's fingerprints and capture time are both in, when a
@@ -57,7 +57,7 @@ import { nodesAt } from '@archive/staging/nodes-at';
 import { parseStagedPath, stagingRoots } from '@archive/staging/paths';
 import type { AttrRef, Command, NodeProps } from '@ein/client';
 import { type FileHold, HOLD_ATTR } from '@media/file-rules';
-import { accessOfUser, EVENTS_NODE_PATH, isPrivateMediaMode, NOT_DERIVED, wallClockOf, withPrivateGroupsOff } from '@ein/client';
+import { accessOfUser, EVENTS_NODE_PATH, isHiddenMode, NOT_DERIVED, wallClockOf, withoutHidden } from '@ein/client';
 import { HOMES_PATH, isTrashPath } from '@ein/paths';
 import { ulid } from '@std/ulid';
 
@@ -204,14 +204,14 @@ const ownerAccesses = new Map<string, { access: Access; until: number }>();
 
 /**
  * The access of `user`, the owner of an inbox, which decides which library files count for it:
- * the caller's own with every private group off when the caller owns the inbox's home, otherwise
+ * the caller's own, not seeing hidden nodes, when the caller owns the inbox's home, otherwise
  * the account's as it signs in (`accessOfUser`), reused for a minute. Undefined for a user with no
  * home or no account.
  */
 const ownerAccess = async (cmd: Command, user: string): Promise<Access | undefined> => {
   const home = await cmd.sys.vfs.get(cmd.access, stagingRoots(user).homePath).catch(() => undefined);
   if (!home) return undefined;
-  if (home.props.uid === cmd.access.uid) return withPrivateGroupsOff(cmd.access);
+  if (home.props.uid === cmd.access.uid) return withoutHidden(cmd.access);
   const cached = ownerAccesses.get(user);
   if (cached && cached.until > Date.now()) return cached.access;
   const access = await accessOfUser(cmd.sys.vfs, cmd.access, user).catch(() => undefined);
@@ -248,8 +248,8 @@ export const twinsOfMany = async (vfs: Vfs, access: Access, sha256s: Iterable<st
   return found;
 };
 
-/** Whether a twin is private media; one whose props the caller does not know (a subject being written) is not. */
-const isPrivate = (twin: { props?: NodeProps }): boolean => twin.props !== undefined && isPrivateMediaMode(twin.props.mode);
+/** Whether a twin is hidden media; one whose props the caller does not know (a subject being written) is not. */
+const isPrivate = (twin: { props?: NodeProps }): boolean => twin.props !== undefined && isHiddenMode(twin.props.mode);
 
 /** What to decide about one checksum, and for whom. */
 type Decision = {
@@ -328,7 +328,7 @@ const decide = async (cmd: Command, decisions: Decision[]): Promise<Map<string, 
     for (const [user, members] of staged) {
       const read = library.filter((id) => readable.get(user)?.has(id));
       const smallest = (ids: string[]) => ids.reduce((a, b) => (b < a ? b : a));
-      // Private media is the original only of twins as private as it.
+      // Hidden media is the original only of twins as private as it.
       const shown = members.filter((twin) => !isPrivate(twin));
       const original: { id: string; where: DuplicateWhere } = read.length > 0
         ? { id: smallest(read), where: 'library' }
@@ -752,7 +752,7 @@ export const repairInbox = async (cmd: Command, user: string): Promise<InboxRepa
         const at = seen.get(finding.of!)?.[0];
         const original = originals.get(finding.of!);
         const there = at !== undefined && (finding.where === 'library' ? isLibraryPath(at) : inboxOf(at) === user);
-        if (!there || !original || isPrivateMediaMode(original.props.mode) || checksumOf(original.attrs as Record<string, unknown>) !== sha256) again(sha256, user);
+        if (!there || !original || isHiddenMode(original.props.mode) || checksumOf(original.attrs as Record<string, unknown>) !== sha256) again(sha256, user);
       }
     }
 
@@ -775,7 +775,7 @@ export const repairInbox = async (cmd: Command, user: string): Promise<InboxRepa
       const [seen, peerNodes] = await Promise.all([vfs.resolveIdPaths(cmd.access, peers), vfs.getNodesByIds(cmd.access, peers)]);
       const stale = alike.filter(({ finding }) =>
         peerIds(finding).some((peer) =>
-          !(seen.get(peer) ?? []).some((path) => isLibraryPath(path) || inboxOf(path) === user) || isPrivateMediaMode(peerNodes.get(peer)?.props.mode ?? 0)
+          !(seen.get(peer) ?? []).some((path) => isLibraryPath(path) || inboxOf(path) === user) || isHiddenMode(peerNodes.get(peer)?.props.mode ?? 0)
         )
       );
       await recordNear(cmd, stale.map(({ id }) => id));
@@ -835,7 +835,7 @@ const nearOne = async (cmd: Command, id: string, extra: string[]): Promise<NearO
   const owner = await ownerAccess(cmd, user);
   if (!owner) return undefined;
   // A file made private is checked again by each staged look-alike, so none lists it any more.
-  const privateSelf = isPrivateMediaMode(node.props.mode);
+  const privateSelf = isHiddenMode(node.props.mode);
 
   const self = factsOf(id, attrs);
   const own = kind === 'audio' ? undefined : await ownPrints(vfs, cmd.access, id, kind);
@@ -859,7 +859,7 @@ const nearOne = async (cmd: Command, id: string, extra: string[]): Promise<NearO
     for (const candidate of candidates) {
       const other = nodes.get(candidate.id);
       const at = places.get(candidate.id)?.find((each) => isLibraryPath(each) || inboxOf(each) === user);
-      if (!other || at === undefined || isPrivateMediaMode(other.props.mode)) continue;
+      if (!other || at === undefined || isHiddenMode(other.props.mode)) continue;
       const theirs = other.attrs as Record<string, unknown>;
       if (!isIndexableMedia({ id: candidate.id, type: other.type, attrs: theirs }) || printKindOf(theirs.mimetype) !== kind) continue;
       const found = inboxOf(at) === user ? findingOf(theirs) : undefined;
