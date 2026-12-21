@@ -72,7 +72,7 @@ const writeFacets = async (
     days: dayList,
     months: monthList,
     years: yearList,
-    kinds: [...perKind.entries()].map(([kind, count]) => ({ kind, count })).sort((a, b) => b.count - a.count),
+    kinds: [...perKind.entries()].map(([kind, count]) => ({ kind, count })).sort((a, b) => b.count - a.count || a.kind.localeCompare(b.kind)),
     /** The walk hit its cap, so `total` is a floor rather than a count. */
     truncated,
   };
@@ -217,11 +217,10 @@ export const timelineFacets = async (cmd: Command): CmdReturn => {
     return await writeFacets(cmd, days, months, perKind, truncated);
   }
 
+  // Every kind is counted by its own read, so they are asked at once and added up as they come.
   const notWithin = [...await unlistedRoots(cmd.sys.vfs)];
-  for (const bucket of BUCKETS) {
-    if (!bucket.kinds.some((kind) => kinds.has(kind))) continue;
-
-    const buckets = await cmd.sys.vfs.aggregate(cmd.access, {
+  const buckets = BUCKETS.filter((bucket) => bucket.kinds.some((kind) => kinds.has(kind))).map(async (bucket) => {
+    const rows = await cmd.sys.vfs.aggregate(cmd.access, {
       types: bucket.types,
       where: bucket.where,
       notWithin,
@@ -230,28 +229,22 @@ export const timelineFacets = async (cmd: Command): CmdReturn => {
 
     // An album bucket covers two kinds; splitting them would need a per-origin
     // aggregate, and the rail only cares about the total.
-    for (const row of buckets) add(row.key[0], row.count, bucket.kinds[0]);
-  }
+    for (const row of rows) add(row.key[0], row.count, bucket.kinds[0]);
+  });
 
   // A track's span is the track registry's, not an attr, so tracks are counted
   // from their listing — one registry read for all of them.
-  if (kinds.has('track')) {
+  const tracks = async () => {
+    if (!kinds.has('track')) return;
     for (const track of await listTracks(cmd)) if (track.firstTs) add(track.firstTs, 1, 'track');
-  }
+  };
 
   // The synthesized kinds have no rows to aggregate, so they are counted by
   // being walked — the same sources the feed itself merges, drained.
   const today = flags.today ?? new Date().toISOString().slice(0, 10);
-  const synthetic: [TimelineKind, TimelineSource][] = [];
-
-  if (kinds.has('birthday') && birthdays !== 'none') {
-    synthetic.push(['birthday', await birthdaySource(cmd, { mode: birthdays, today })]);
-  }
-  if (kinds.has('anniversary') && anniversaries !== 'none') {
-    synthetic.push(['anniversary', await anniversarySource(cmd, { mode: anniversaries, today })]);
-  }
-
-  for (const [kind, source] of synthetic) {
+  const drain = async (kind: TimelineKind, mode: RecurrenceMode, sourceOf: () => Promise<TimelineSource>) => {
+    if (!kinds.has(kind) || mode === 'none') return;
+    const source = await sourceOf();
     let counted = 0;
     while (counted < RECURRENCE_COUNT_LIMIT) {
       const page = await source.pull(500);
@@ -259,7 +252,14 @@ export const timelineFacets = async (cmd: Command): CmdReturn => {
       for (const entry of page) add(entry.date, 1, kind);
       counted += page.length;
     }
-  }
+  };
+
+  await Promise.all([
+    ...buckets,
+    tracks(),
+    drain('birthday', birthdays, () => birthdaySource(cmd, { mode: birthdays, today })),
+    drain('anniversary', anniversaries, () => anniversarySource(cmd, { mode: anniversaries, today })),
+  ]);
 
   return await writeFacets(cmd, days, months, perKind, false);
 };

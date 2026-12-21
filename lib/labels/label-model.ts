@@ -114,12 +114,13 @@ const fingerprint = (parts: string[]): string => {
 /** What a label is on: the link targets in its tag directory, split by what they are. */
 type Carriers = { files: { path: string; id: string }[]; albums: { path: string; id: string }[]; targets: string[] };
 
+/** The link targets among a tag directory's entries, sorted. */
+const targetsOf = (entries: { node: { props: { softlink?: string } } }[]): string[] =>
+  entries.map((entry) => entry.node.props.softlink).filter((target): target is string => typeof target === 'string').sort();
+
 /** The label's carriers; with `shared`, the files but hidden media, as a model is trained on. */
 const carriersOf = async (cmd: Command, tagDir: string, { shared = false } = {}): Promise<Carriers> => {
-  const targets = (await cmd.sys.vfs.children(cmd.access, tagDir))
-    .map((entry) => entry.node.props.softlink)
-    .filter((target): target is string => typeof target === 'string')
-    .sort();
+  const targets = targetsOf(await cmd.sys.vfs.children(cmd.access, tagDir));
   const carriers: Carriers = { files: [], albums: [], targets };
   for (const batch of chunks(targets, 50)) {
     const nodes = await Promise.all(batch.map((path) => cmd.sys.vfs.get(cmd.access, path).then((node) => ({ path, node }), () => undefined)));
@@ -275,8 +276,21 @@ export const readLabelModel = async (cmd: Command, label: string): Promise<{ mod
   const model = node?.attrs.model;
   if (!model) return undefined;
   const rejected = node.attrs.rejected ?? [];
-  const { targets } = await carriersOf(cmd, tagDir);
+  const targets = targetsOf(await cmd.sys.vfs.children(cmd.access, tagDir, { attrs: [] }));
   return { model, summary: summaryOf(label, model, rejected, signatureOf(targets, rejected, model.prompt)) };
+};
+
+/** Every label's model in short, by label: two reads, whatever the labels and what carries them. */
+export const labelModelSummaries = async (cmd: Command): Promise<LabelModelSummary[]> => {
+  const vfs = cmd.sys.vfs;
+  const labels = (await vfs.children<TagDirAttrs>(cmd.access, TAGS_ROOT).catch(() => []))
+    .flatMap(({ name, node }) => node.attrs.model ? [{ label: name, model: node.attrs.model, rejected: node.attrs.rejected ?? [] }] : [])
+    .sort((a, b) => a.label < b.label ? -1 : a.label > b.label ? 1 : 0);
+  const listings = await vfs.childrenMany(cmd.access, labels.map(({ label }) => tagDirOf(label)));
+  return labels.flatMap(({ label, model, rejected }, i) => {
+    const listing = listings[i];
+    return listing.status === 'fulfilled' ? [summaryOf(label, model, rejected, signatureOf(targetsOf(listing.value), rejected, model.prompt))] : [];
+  });
 };
 
 /** The vector as the embedding store reads one. */

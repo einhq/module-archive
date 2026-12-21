@@ -19,7 +19,7 @@ import { forgetSubjectFacets, useSubjectFacets } from '../../hooks/useSubjectFac
 import { useSubjectTimeline } from '../../hooks/useSubjectTimeline.ts';
 import { useAccessIds } from '@ein/ui/hooks';
 import { canWrite, mediaItemFrom, subjectArg } from '@ein/ui/lib';
-import { openMediaAt } from '@ein/ui/signals';
+import { openMediaAt, openRoute } from '@ein/ui/signals';
 import { usePersonGraph } from '../hooks/usePersonGraph.ts';
 import { type CSSProperties, useMemo, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -63,7 +63,7 @@ export default function PersonDetailPage() {
 
   // Family changes affect the graph, header and feed, so all three are
   // re-read after an edit.
-  const { graph, loading: graphLoading, expand, collapse, expandAll, collapseAll, expanded, expanding, refetch: refetchGraph } = usePersonGraph(
+  const { graph, loading: graphLoading, expand, collapse, expandAll, collapseAll, expanded, expanding, refetch: refetchGraph, carry } = usePersonGraph(
     tab === 'family' ? person?.path ?? null : null,
   );
   const [adding, setAdding] = useState<{ subject: { path: string; name: string }; kind: RelationKind } | null>(null);
@@ -269,6 +269,13 @@ export default function PersonDetailPage() {
                 ? `No family recorded for ${person.name} yet. Use the menu on their card to add a parent, partner or child.`
                 : `No family recorded for ${person.name} yet.`}
               fill
+              onOpen={(path) => {
+                // Their own Family tab, the tree as it is: the same people and expands round them.
+                const route = openRoute('person', path);
+                if (!route) return;
+                carry(path);
+                navigate(`${route}?tab=family`);
+              }}
             />
           </Stack>
         </FillWindow>

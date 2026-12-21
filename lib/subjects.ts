@@ -169,6 +169,9 @@ const subjectEntry = async (cmd: Command, kind: SubjectKind, ref: string): Promi
   return { ref, path: subject.path, ids: [...ids], ...(truncated ? { truncated } : {}) };
 };
 
+/** Refs looked up at the same time: a name matches dozens of people, each a handful of queries. */
+const REFS_AT_ONCE = 8;
+
 /** Ids per batched lookup in `subjectsOfMedia`. */
 const IDS_PER_CALL = 1000;
 
@@ -322,7 +325,7 @@ export const runSubjectCommand = async (cmd: Command, kind: SubjectKind): Promis
     return 1;
   }
   const subjects: SubjectEntry[] = [];
-  for (const ref of refs) subjects.push(await subjectEntry(cmd, kind, ref));
+  for (let i = 0; i < refs.length; i += REFS_AT_ONCE) subjects.push(...await Promise.all(refs.slice(i, i + REFS_AT_ONCE).map((ref) => subjectEntry(cmd, kind, ref))));
   if (cmd.json) {
     await cmd.writeJSON({ subjects } satisfies SubjectListing);
     return 0;

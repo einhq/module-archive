@@ -13,7 +13,7 @@ each its URL parameters and a label made from the box's text, years and kinds on
 in — then the `search.explore` panels, each a module route that reads its own command into an
 `ExploreSection` (a titled row with "See all"). An `ExploreRow` shows, with a mouse, only the items
 that fit whole, and on a touch screen is swiped sideways, with no scrollbar. Archive gives four: the
-most pictured people (`person-list --sort count --min 1`) as faces, the mapped locations with the
+reader's close family and then the others by name (`person-list --sort family`) as faces, the mapped locations with the
 most pictures as small maps (`location-list`), every year with something in it (`timeline-facets`),
 and every label, the most used first, then the vocabulary's words that pictures look like but nothing
 carries yet (`label-model list`), then a few words a picture search understands without labels. A

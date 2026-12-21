@@ -6,13 +6,20 @@
  * same for a handful of people as for thousands. `--sort count` puts the most pictured first;
  * `--sort name` (the default) is alphabetical, with placeholder names (`? Surname`, someone known
  * only from a family record) after everyone with a real first name.
+ *
+ * `--sort family` is the People page's: the reader and their close family (`closeFamily`), then the
+ * others by name, or everyone by name when the reader's account names no person. It counts no
+ * files, which reads every face in the library, unless `--min` asks.
  */
 import { PEOPLE_ROOT } from '@archive/paths';
 import type { CmdReturn, Command } from '@ein/client';
 import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
+import { USERS_PATH } from '@ein/paths';
 import type { PersonListEntry } from '@archive/people/api';
 import { type PersonAttrs, picturesByPerson } from '@archive/people/person';
 import { lifeQualifiers } from '@archive/people/date-qualifier';
+import { closeFamily } from '@archive/people/family';
+import { makeCtx, render } from '@archive/people/genealogy';
 
 const string = (value: unknown): string | undefined => typeof value === 'string' && value !== '' ? value : undefined;
 
@@ -21,14 +28,40 @@ const placeholder = (name: string): boolean => name.startsWith('?');
 
 const byName = (a: PersonListEntry, b: PersonListEntry): number => Number(placeholder(a.name)) - Number(placeholder(b.name)) || a.name.localeCompare(b.name);
 
+/** What an entry is made of, and the gender a relation is named by: a listing of these alone costs no counting. */
+const ATTRS = ['name', 'fullname', 'born', 'died', 'bornQualifier', 'diedQualifier', 'gender'];
+
+/** The person the reader's account is, from its `person` link (`user-set-person`). */
+const readersPerson = async (cmd: Command): Promise<string | undefined> => {
+  if (!cmd.env.USER) return undefined;
+  const link = await cmd.sys.vfs.get(cmd.access, `${USERS_PATH}/${cmd.env.USER}/person`, { follow: false }).catch(() => undefined);
+  return link?.props.softlink;
+};
+
+/** `people`, by name as they are, with the reader and their close family first and named as such. */
+const familyFirst = async (cmd: Command, people: PersonListEntry[], children: { name: string; node: { attrs: PersonAttrs } }[]): Promise<PersonListEntry[]> => {
+  const byPath = new Map(people.map((person) => [person.path, person]));
+  const reader = await readersPerson(cmd);
+  if (!reader || !byPath.has(reader)) return people;
+
+  const ctx = makeCtx(cmd.sys.vfs, cmd.access);
+  for (const { name, node } of children) ctx.genderCache.set(`${PEOPLE_ROOT}/${name}`, node.attrs.gender ?? 'unknown');
+  const family = (await closeFamily(ctx, reader, (path) => byPath.get(path))).flatMap(({ path, kin }): PersonListEntry[] => {
+    const person = byPath.get(path);
+    return person ? [{ ...person, relation: kin.kind === 'self' ? 'you' : render(kin, 'en') }] : [];
+  });
+  const close = new Set(family.map((person) => person.path));
+  return [...family, ...people.filter((person) => !close.has(person.path))];
+};
+
 const personList = async (cmd: Command): CmdReturn => {
   const unknown: string[] = [];
   const flags = parseArgs(cmd.args, { string: ['sort', 'limit', 'min'], unknown: collectUnknownFlags(unknown) });
   if (await reportUnknownFlags(cmd, unknown)) return 1;
 
   const sort = flags.sort ?? 'name';
-  if (sort !== 'name' && sort !== 'count') {
-    await cmd.writeError(`person-list: --sort must be name or count, not '${sort}'\n`);
+  if (sort !== 'name' && sort !== 'count' && sort !== 'family') {
+    await cmd.writeError(`person-list: --sort must be name, count or family, not '${sort}'\n`);
     return 1;
   }
   const limit = flags.limit === undefined ? undefined : Number(flags.limit);
@@ -40,12 +73,11 @@ const personList = async (cmd: Command): CmdReturn => {
 
   try {
     const [children, pictures] = await Promise.all([
-      cmd.sys.vfs.children<PersonAttrs>(cmd.access, PEOPLE_ROOT),
-      picturesByPerson(cmd),
+      cmd.sys.vfs.children<PersonAttrs>(cmd.access, PEOPLE_ROOT, { types: ['person'], attrs: ATTRS }),
+      sort === 'family' && min === 0 ? undefined : picturesByPerson(cmd),
     ]);
 
     const people = children
-      .filter((entry) => entry.node.type === 'person')
       .map((entry): PersonListEntry => {
         const attrs = entry.node.attrs;
         return {
@@ -56,18 +88,21 @@ const personList = async (cmd: Command): CmdReturn => {
           born: string(attrs.born),
           died: string(attrs.died),
           ...lifeQualifiers(attrs),
-          pictures: pictures.get(entry.node.id) ?? 0,
+          ...(pictures ? { pictures: pictures.get(entry.node.id) ?? 0 } : {}),
         };
       })
-      .filter((person) => person.pictures >= min)
-      .toSorted(sort === 'count' ? (a, b) => b.pictures - a.pictures || byName(a, b) : byName);
+      .filter((person) => (person.pictures ?? 0) >= min)
+      .toSorted(sort === 'count' ? (a, b) => b.pictures! - a.pictures! || byName(a, b) : byName);
 
-    const answer = limit === undefined ? people : people.slice(0, limit);
+    const listed = sort === 'family' ? await familyFirst(cmd, people, children) : people;
+    const answer = limit === undefined ? listed : listed.slice(0, limit);
 
     if (cmd.json) {
       await cmd.writeJSON(answer satisfies PersonListEntry[]);
     } else {
-      for (const person of answer) await cmd.writeLn(`${String(person.pictures).padStart(6)} ${person.name}`);
+      for (const person of answer) {
+        await cmd.writeLn(`${person.pictures === undefined ? '' : `${String(person.pictures).padStart(6)} `}${person.name}${person.relation ? ` (${person.relation})` : ''}`);
+      }
     }
     return 0;
   } catch (error) {
@@ -81,7 +116,11 @@ personList.spec = {
   effect: 'read' as const,
   description: 'List the named people, with how many files of the library each is seen or heard in',
   flags: [
-    { name: 'sort', type: 'string' as const, description: 'name (default; placeholder names last) or count (most pictured first)' },
+    {
+      name: 'sort',
+      type: 'string' as const,
+      description: 'name (default; placeholder names last), count (most pictured first) or family (you and your close family, then the others by name; files are not counted)',
+    },
     { name: 'limit', type: 'number' as const, description: 'at most this many people' },
     { name: 'min', type: 'number' as const, description: 'only people in at least this many files' },
   ],

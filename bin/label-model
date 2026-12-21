@@ -13,7 +13,7 @@ import type { CmdReturn, Command } from '@ein/client';
 import { collectUnknownFlags, parseArgs, readSettings, reportUnknownFlags, stepPhase } from '@ein/client';
 import { TAGS_ROOT } from '@ein/paths';
 import type { LabelModelSummary, LabelTrainResult } from '@archive/labels/api';
-import { dropStaleWords, readLabelModel, setRejected, trainLabel } from '@archive/labels/label-model';
+import { dropStaleWords, labelModelSummaries, readLabelModel, setRejected, trainLabel } from '@archive/labels/label-model';
 import { vocabularyFor } from '@archive/labels/vocabulary';
 
 const USAGE = 'Usage: label-model <train|show|list|reject|unreject> [<label>] [<path>...] [--all] [--if-stale]';
@@ -22,15 +22,6 @@ const USAGE = 'Usage: label-model <train|show|list|reject|unreject> [<label>] [<
 const labelsInUse = async (cmd: Command): Promise<string[]> => {
   try {
     return (await cmd.sys.vfs.children(cmd.access, TAGS_ROOT)).filter((entry) => entry.childCount > 0).map((entry) => entry.name).sort();
-  } catch {
-    return [];
-  }
-};
-
-/** Every tag directory that keeps a model. */
-const labelsWithModels = async (cmd: Command): Promise<string[]> => {
-  try {
-    return (await cmd.sys.vfs.children(cmd.access, TAGS_ROOT)).filter((entry) => entry.node.attrs.model !== undefined).map((entry) => entry.name).sort();
   } catch {
     return [];
   }
@@ -111,11 +102,7 @@ const labelModel = async (cmd: Command): CmdReturn => {
         return 0;
       }
       case 'list': {
-        const summaries: LabelModelSummary[] = [];
-        for (const label of await labelsWithModels(cmd)) {
-          const kept = await readLabelModel(cmd, label);
-          if (kept) summaries.push(kept.summary);
-        }
+        const summaries = await labelModelSummaries(cmd);
         if (cmd.json) await cmd.writeJSON(summaries satisfies LabelModelSummary[]);
         else for (const summary of summaries) await cmd.writeLn(describe(summary));
         return 0;

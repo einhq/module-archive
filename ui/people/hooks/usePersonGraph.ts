@@ -26,11 +26,22 @@ type UsePersonGraphResult = {
   expanding: { path: string; direction: FamilyDirection } | null;
   /** Re-read everything, keeping the expansions whose cards are still on the tree — after an edit. */
   refetch: () => void;
+  /** Hand the tree as it is to the next one opened on `path`, a person in it. */
+  carry: (path: string) => void;
 };
 
 type Held = { nodes: Record<string, FamilyNode>; expansions: FamilyExpansion[] };
 
 const NOTHING: Held = { nodes: {}, expansions: [] };
+
+/**
+ * A tree handed to the next one opened on `root`, from a click on that person's name in it: the
+ * people it held and the expands that brought them. Taken once, and only soon after.
+ */
+let carried: { root: string; held: Held; at: number } | null = null;
+const CARRY_MS = 10_000;
+const carriedFor = (root: string | null): Held | null =>
+  root && carried && carried.root === root && carried.held.nodes[root] && Date.now() - carried.at < CARRY_MS ? carried.held : null;
 
 /** What the opening view shows: enough to recognise the shape, little enough to read. */
 const INITIAL_UP = 2;
@@ -73,7 +84,8 @@ const sliceCommand = (path: string, direction: FamilyDirection): string =>
  * already on screen.
  */
 export function usePersonGraph(rootPath: string | null): UsePersonGraphResult {
-  const [held, setHeld] = useState<Held>(NOTHING);
+  // A page opened from a name in a tree draws that tree at once, so its person stays where they were.
+  const [held, setHeld] = useState<Held>(() => carriedFor(rootPath) ?? NOTHING);
   const [expanding, setExpanding] = useState<{ path: string; direction: FamilyDirection } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<Error | null>(null);
@@ -93,13 +105,24 @@ export function usePersonGraph(rootPath: string | null): UsePersonGraphResult {
       return;
     }
 
-    const expansions = replay.current.root === rootPath ? replay.current.expansions : [];
+    // Handed a tree, it keeps it, its expands included, and adds the person's own opening slice.
+    const handed = carriedFor(rootPath);
+    carried = null;
+    if (handed) setHeld(handed);
+    const expansions = handed ? [] : replay.current.root === rootPath ? replay.current.expansions : [];
     replay.current.root = rootPath;
     let cancelled = false;
     (async () => {
       try {
         setLoading(true);
         setError(null);
+        if (handed) {
+          const answer = await execCommand<GraphResponse>(`person-graph ${shq(rootPath)} --up ${INITIAL_UP} --down ${INITIAL_DOWN}`);
+          if (cancelled) return;
+          opening.current = answer.nodes ?? {};
+          setHeld((current) => ({ nodes: mergeFamilyNodes(current.nodes, answer.nodes ?? {}), expansions: current.expansions }));
+          return;
+        }
         const [answer, ...slices] = await Promise.all([
           execCommand<GraphResponse>(`person-graph ${shq(rootPath)} --up ${INITIAL_UP} --down ${INITIAL_DOWN}`),
           ...expansions.map((expansion) => execCommand<GraphResponse>(sliceCommand(expansion.path, expansion.direction))),
@@ -192,6 +215,10 @@ export function usePersonGraph(rootPath: string | null): UsePersonGraphResult {
 
   const refetch = useCallback(() => setReloadKey((key) => key + 1), []);
 
+  const carry = useCallback((path: string) => {
+    carried = { root: path, held: heldNow.current, at: Date.now() };
+  }, []);
+
   const expanded = useMemo(() => ({
     up: new Set(held.expansions.filter((expansion) => expansion.direction === 'up').map((expansion) => expansion.path)),
     down: new Set(held.expansions.filter((expansion) => expansion.direction === 'down').map((expansion) => expansion.path)),
@@ -213,5 +240,6 @@ export function usePersonGraph(rootPath: string | null): UsePersonGraphResult {
     expanded,
     expanding,
     refetch,
+    carry,
   };
 }

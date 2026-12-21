@@ -9,11 +9,12 @@ const LIMIT = 24;
 const FACE = 88;
 
 /**
- * The people the archive shows most, as a row of faces: the Search landing's People section
- * (`archive.explore-people`, a `search.explore` panel). Nothing while nobody named has a face.
+ * The reader's close family, then the others by name, as a row of faces: the first of the People
+ * page's order, in the Search landing's People section (`archive.explore-people`, a `search.explore`
+ * panel). Nothing while there is nobody named.
  */
 export default function ExplorePeople() {
-  const { data, loading } = useCommand<PersonListEntry[]>(`person-list --sort count --min 1 --limit ${LIMIT}`);
+  const { data, loading } = useCommand<PersonListEntry[]>(`person-list --sort family --limit ${LIMIT}`);
   if (!loading && !data?.length) return null;
 
   return (

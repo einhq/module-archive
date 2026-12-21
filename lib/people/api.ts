@@ -193,8 +193,10 @@ export type PersonListEntry = {
   /** How sure `born` and `died` are; absent when exact. */
   bornQualifier?: DateQualifier;
   diedQualifier?: DateQualifier;
-  /** Files of the library with a face, box or voice of theirs, each once (`picturesByPerson`). */
-  pictures: number;
+  /** With `--sort family`: what they are to the reader (`mother`), for the reader and their close family. */
+  relation?: string;
+  /** Files of the library with a face, box or voice of theirs, each once (`picturesByPerson`); not counted for `--sort family`. */
+  pictures?: number;
 };
 
 /** Everything `person-info` knows about one person. */

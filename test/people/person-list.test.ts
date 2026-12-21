@@ -1,6 +1,8 @@
 /** `person-list`: the named people with the number of files each is in, by name or by count. */
 
 import { PEOPLE_ROOT } from '@archive/paths';
+import { createRelationPair } from '@archive/people/genealogy';
+import { USERS_PATH } from '@ein/paths';
 import { assertEquals } from '@std/assert';
 import { ADMIN_ACCESS, assertFailure, createTestContext } from '@ein/testing';
 import type { PersonListEntry } from '@archive/people/api';
@@ -58,6 +60,76 @@ Deno.test({ name: 'person-list', sanitizeResources: false, sanitizeOps: false },
         await client.execJson<TrashRestoreResult>(`trash restore ${entry.id}`);
       }
       assertEquals((await client.execJson<PersonListEntry[]>('person-list')).find((p) => p.id === 'bert')?.pictures, 2);
+    });
+
+    await t.step('--sort family is by name for a reader whose account names no person, and counts nothing', async () => {
+      const people = await client.execJson<PersonListEntry[]>('person-list --sort family');
+      assertEquals(people.map((p) => [p.id, p.relation, p.pictures]), [['anna', undefined, undefined], ['bert', undefined, undefined], ['placeholder', undefined, undefined]]);
+    });
+
+    await t.step('--sort family puts the reader and their close family first, each named by their nearest tie', async () => {
+      const add = async (slug: string, name: string, gender: string, born: string) => await mkperson(slug, { name, gender, born });
+      await add('me', 'Zara Zetterberg', 'female', '1980');
+      await add('partner', 'Ypsilon Yng', 'male', '1979');
+      await add('former', 'Fredrik Former', 'male', '1978');
+      await add('young', 'Kid Young', 'male', '2012');
+      await add('old', 'Kid Old', 'female', '2010');
+      await add('mother', 'Moa Mor', 'female', '1955');
+      await add('father', 'Fabian Far', 'male', '1953');
+      await add('brother', 'Bror Broman', 'male', '1985');
+      await add('half', 'Hilda Halv', 'female', '1990');
+      await add('grandchild', 'Gry Grand', 'female', '2035');
+      await add('grandfather', 'Gustav Gammal', 'male', '1920');
+      await add('great', 'Greta Gammelmormor', 'female', '1890');
+      const path = (slug: string) => `${PEOPLE_ROOT}/${slug}`;
+      const parent = (child: string, of: string) =>
+        createRelationPair(vfs, ADMIN_ACCESS, { aLink: `${path(child)}/parents/${of}`, aTarget: path(of), bLink: `${path(of)}/children/${child}`, bTarget: path(child) });
+      const couple = (a: string, b: string, to?: string) =>
+        createRelationPair(vfs, ADMIN_ACCESS, {
+          aLink: `${path(a)}/partners/${b}`,
+          aTarget: path(b),
+          bLink: `${path(b)}/partners/${a}`,
+          bTarget: path(a),
+          ...(to ? { to } : {}),
+        });
+      await couple('me', 'partner');
+      await couple('me', 'former', '2005');
+      for (
+        const [child, of] of [
+          ['young', 'me'],
+          ['old', 'me'],
+          ['me', 'mother'],
+          ['me', 'father'],
+          ['brother', 'mother'],
+          ['brother', 'father'],
+          ['half', 'father'],
+          ['grandchild', 'old'],
+          ['mother', 'grandfather'],
+          ['grandfather', 'great'],
+        ]
+      ) {
+        await parent(child, of);
+      }
+      await vfs.create(ADMIN_ACCESS, 'softlink', `${USERS_PATH}/admin`, 'person', { props: { softlink: path('me') } });
+
+      const people = await client.execJson<PersonListEntry[]>('person-list --sort family');
+      assertEquals(people.map((p) => [p.id, p.relation]), [
+        ['me', 'you'],
+        ['partner', 'partner'],
+        ['old', 'daughter'],
+        ['young', 'son'],
+        ['father', 'father'],
+        ['mother', 'mother'],
+        ['brother', 'brother'],
+        ['half', 'half-sister'],
+        ['grandchild', 'granddaughter'],
+        ['grandfather', 'grandfather'],
+        ['anna', undefined],
+        ['bert', undefined],
+        ['former', undefined],
+        ['great', undefined],
+        ['placeholder', undefined],
+      ]);
     });
 
     await t.step('refuses an unknown sort', async () => {

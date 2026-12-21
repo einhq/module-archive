@@ -76,6 +76,7 @@
     "@archive/people/date-qualifier": "./lib/people/date-qualifier.ts",
     "@archive/people/event-title": "./lib/people/event-title.ts",
     "@archive/people/events": "./lib/people/events.ts",
+    "@archive/people/family": "./lib/people/family.ts",
     "@archive/people/feed": "./lib/people/feed.ts",
     "@archive/people/gedcom": "./lib/people/gedcom.ts",
     "@archive/people/gedcom-import": "./lib/people/gedcom-import.ts",

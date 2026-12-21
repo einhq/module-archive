@@ -373,6 +373,15 @@ Deno.test({
       assertEquals(people.truncated, false);
     });
 
+    await t.step('words and a year find the people and albums with a picture of that year', async () => {
+      const found = async (args: string) => names(await client.execJson<Results>(`search ${args}`));
+      assertEquals(await found('anna --kind person --from 2004 --to 2004'), ['anna']);
+      assertEquals(await found("'anna 2004' --kind person"), ['anna']);
+      assertEquals(await found('anna --kind person --from 1950 --to 1950'), []);
+      assertEquals(await found('trip --kind album,person --from 2004 --to 2004'), ['trip']);
+      assertEquals(await found('trip --kind album,person --from 2009 --to 2009'), []);
+    });
+
     await t.step('an album a picture was added to holds it, and a cover or a relation does not', async () => {
       type Albums = { total: number; groups: { path: string; count: number }[] };
 

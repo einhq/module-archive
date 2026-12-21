@@ -1,9 +1,9 @@
 {
   "name": "archive",
-  "version": "0.22.11",
+  "version": "0.22.12",
   "description": "The archive: people and their family tree, locations and the trips devices make, cameras, photos, videos and documents, and finding things among them",
   "license": "MIT",
-  "coreApi": "^0.16.13",
+  "coreApi": "^0.16.15",
   "exports": {
     "./labels/api": "./lib/labels/api.ts",
     "./location/api": "./lib/location/api.ts",
@@ -90,6 +90,7 @@
     "@archive/media/types": "./types/media/mod.ts",
     "@archive/media/xmp": "./lib/media/xmp.ts",
     "@archive/news-albums": "./lib/news-albums.ts",
+    "@archive/people/family": "./lib/people/family.ts",
     "@archive/people/gedcom": "./lib/people/gedcom.ts",
     "@archive/people/gedcom-import": "./lib/people/gedcom-import.ts",
     "@archive/people/name-spellings": "./lib/people/name-spellings.ts",
@@ -522,6 +523,69 @@
         "date"
       ],
       "partial": "eventType"
+    },
+    {
+      "name": "event_type",
+      "on": [
+        "eventType"
+      ],
+      "using": "statistics"
+    },
+    {
+      "name": "born",
+      "on": [
+        "born"
+      ],
+      "partial": "born"
+    },
+    {
+      "name": "born_rows",
+      "on": [
+        "born"
+      ],
+      "using": "statistics"
+    },
+    {
+      "name": "died",
+      "on": [
+        "died"
+      ],
+      "partial": "died"
+    },
+    {
+      "name": "died_rows",
+      "on": [
+        "died"
+      ],
+      "using": "statistics"
+    },
+    {
+      "name": "time_start_rows",
+      "on": [
+        "timeStart"
+      ],
+      "using": "statistics"
+    },
+    {
+      "name": "moved_in_rows",
+      "on": [
+        "movedIn"
+      ],
+      "using": "statistics"
+    },
+    {
+      "name": "moved_out_rows",
+      "on": [
+        "movedOut"
+      ],
+      "using": "statistics"
+    },
+    {
+      "name": "relation_from_rows",
+      "on": [
+        "relation.from"
+      ],
+      "using": "statistics"
     },
     {
       "name": "moved_in",

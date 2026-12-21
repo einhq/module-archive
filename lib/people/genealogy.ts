@@ -296,7 +296,7 @@ export const wouldCreateCycle = async (ctx: Ctx, child: string, parent: string):
 
 type NonBlood = 'adoptive' | 'step' | 'foster';
 
-type Kinship =
+export type Kinship =
   | { kind: 'self' }
   | { kind: 'not-related' }
   | { kind: 'partner' }
