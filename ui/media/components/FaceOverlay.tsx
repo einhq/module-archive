@@ -248,6 +248,9 @@ export function FaceOverlay(
   const linked = pinned && !drawing && !labelsOnly;
   // What a click on a face's name, or on a pinned box, does: what a click on the name in the sidebar does.
   const openFace = (face: FaceMark) => {
+    if (saving) return;
+    // Another box selected is let go, so the arrows step on afterwards; what waits for Done or Cancel stays.
+    if (pendingDraft && !draftPending) cancelDraft();
     // The route takes the person's directory name. Neither `personPath` itself (a VFS path no page
     // answers to) nor `personId` (the node's ULID, which the person page cannot look up) will do.
     if (face.named && face.personPath) onOpenPerson(`/people/${encodeURIComponent(face.personPath.split('/').pop() ?? face.personPath)}`);
@@ -272,7 +275,8 @@ export function FaceOverlay(
 
   const startDrawing = (event: ReactPointerEvent<HTMLElement>) => {
     if (!drawing || saving || event.button !== 0) return;
-    if ((event.target as HTMLElement).closest('[data-face-draft-action]')) return;
+    // A face's name is a link here too: its click opens the face, and selects nothing.
+    if ((event.target as HTMLElement).closest('[data-face-draft-action], [data-face-link]')) return;
     event.preventDefault();
     event.stopPropagation();
     const point = pointIn(event);
@@ -283,9 +287,9 @@ export function FaceOverlay(
     const initialBox = handle || onDraft ? pendingDraft?.box : selectedFace?.box;
     const edit = initialBox ? handle ?? 'move' : 'draw';
     if (pendingDraft && edit === 'draw') {
-      // Beside a selected face, a click lets it go; what waits for Done or Cancel stays.
-      if (!draftPending) cancelDraft();
-      return;
+      // Beside a selected face, a press lets it go and may draw the next box; what waits for Done or Cancel stays.
+      if (draftPending) return;
+      cancelDraft();
     }
     if (selectedFace && selectedFace.facePath) {
       setPendingDraft({ box: selectedFace.box, face: selectedFace });
@@ -498,7 +502,7 @@ export function FaceOverlay(
         const selected = pendingDraft?.face?.facePath === face.facePath;
         const shown = allShown || active;
         // A face with no person is asked about by its own path, when whoever looks may answer.
-        const opens = !drawing && !labelsOnly && (face.named ? Boolean(face.personPath) : Boolean(face.personId) || Boolean(onNameFace) || Boolean(onChangePerson));
+        const opens = !labelsOnly && (face.named ? Boolean(face.personPath) : Boolean(face.personId) || Boolean(onNameFace) || Boolean(onChangePerson));
         // Only a name on show is a link: a hidden one under a finger, which hovers nothing, is not.
         const nameLink = opens && shown && !linked;
         // Another face while one is selected: the box it may be merged into.
