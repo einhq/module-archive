@@ -5,8 +5,8 @@ import { useSignals } from '@preact/signals-react/runtime';
 import { type TimelineGranularity, useMediaTimeline } from '../hooks/useMediaTimeline.ts';
 import { holdElement, SearchOutcome, useAccessIds, useHeaderHeight, useIdentities, useMediaSelection } from '@ein/ui/hooks';
 import { useSubjectFacets } from '../hooks/useSubjectFacets.ts';
-import { canWrite, canWriteEach, lightboxPathFromSearch, SearchFilters, SearchKind, subjectArg, TO_TOP_EVENT, withLightboxSearch } from '@ein/ui/lib';
-import { type MediaItem, mediaRestored, navigatePage, offerLightboxList, openMediaAt, pageLocation } from '@ein/ui/signals';
+import { canWrite, canWriteEach, lightboxPathFromSearch, SearchFilters, SearchKind, shq, subjectArg, TO_TOP_EVENT, withLightboxSearch } from '@ein/ui/lib';
+import { execCommand, type MediaItem, mediaRestored, navigatePage, offerLightboxList, openMediaAt, pageLocation } from '@ein/ui/signals';
 import { TimelineScrubber } from './TimelineScrubber.tsx';
 import { AddToAlbumAction } from '../media/components/AddToAlbumAction.tsx';
 import { LabelAction } from '../media/components/LabelAction.tsx';
@@ -18,6 +18,12 @@ import { AlbumEventNote } from '../media/components/AlbumEventNote.tsx';
 import { EventModal } from '../people/components/EventModal.tsx';
 import { albumMediaRefreshRequest, mediaMoved } from '../media/signals/album.ts';
 import { slideshowFromSearch } from '../media/lib/slideshow-search.ts';
+
+/** Paths read at once when the list reads changed media again (`refresh`). */
+const REFRESH_BATCH = 8;
+
+/** What `stat` answers of a node, as far as the list reads it. */
+type StatNode = { props: { mode: number; uid: number; gid: number; acl?: { mode: number; uid?: number; gid?: number }[] }; attrs: Record<string, unknown> };
 
 /**
  * Below this, the rail has no job: everything it could point at is within a
@@ -174,7 +180,7 @@ export function MediaTimeline(
     setTopMonth(undefined);
   }, [subject, filterKey]);
 
-  const { groups, items, loading, error, hasMore, sentinelRef, openAt, removeItems, reload, hasNewer, anchorIndex, answeredAnchor, topSentinelRef, outcome } =
+  const { groups, items, loading, error, hasMore, sentinelRef, openAt, removeItems, updateItems, reload, hasNewer, anchorIndex, answeredAnchor, topSentinelRef, outcome } =
     useMediaTimeline({
       person,
       location,
@@ -193,6 +199,27 @@ export function MediaTimeline(
       anchor,
       scrollRoot: root,
     });
+  // Media whose access changed where the list shows it: each read again (`stat`) and changed in
+  // place, or dropped when it is no longer to be read, so the scroll and the selection stay.
+  const refresh = useCallback(async (paths: string[]) => {
+    const shown = new Set(items.map((item) => item.path));
+    const wanted = [...new Set(paths)].filter((path) => shown.has(path));
+    const read = new Map<string, StatNode | null>();
+    for (let start = 0; start < wanted.length; start += REFRESH_BATCH) {
+      await Promise.all(
+        wanted.slice(start, start + REFRESH_BATCH).map(async (path) => {
+          read.set(path, await execCommand<StatNode>(`stat ${shq(path)}`).catch(() => null));
+        }),
+      );
+    }
+    updateItems(wanted, (result) => {
+      const node = read.get(result.path);
+      if (!node) return null;
+      const { mode, uid, gid, acl } = node.props;
+      const { pinned: _, ...rest } = result;
+      return { ...rest, ownership: { mode, uid, gid, ...(acl?.length ? { acl } : {}) }, ...(node.attrs.accessPinned === true ? { pinned: true as const } : {}) };
+    });
+  }, [items, updateItems]);
   const pendingStackRefresh = useRef<{ id: number; focusPath: string; sawLoading: boolean } | null>(null);
   // Removed media came back (a delete's Undo): reload, for a restore made while this list is up.
   const restored = mediaRestored.value;
@@ -699,7 +726,7 @@ export function MediaTimeline(
         actions={
           <>
             <AddToAlbumAction paths={selection.paths} onDone={selection.clear} />
-            {selectionActions?.({ selection, items, reload })}
+            {selectionActions?.({ selection, items, reload, refresh })}
             {changeable && <SetLocationAction paths={selection.paths} onDone={selection.clear} />}
             {changeable && <LabelAction paths={selection.paths} onDone={selection.clear} />}
           </>

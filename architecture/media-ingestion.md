@@ -156,6 +156,13 @@ waits for rather than by a shared DAG:
    [@archive/media/face-crop-rebuild](../lib/media/face-crop-rebuild.ts), shared with
    `detect-faces`, `regenerate-face-crops` and `file-set-orientation`; the geometry stays in
    `@archive/media/face-crop`.
+
+   A crop cut again keeps its path, and a browser holds a rendition for its cache lifetime
+   without asking, so every write records the crop's version on its region, `cropVersion` (a
+   prefix of the crop's sha256). The lists that name faces (`person-faces`, `person-unknown`,
+   `media-details`) carry it, and the Web UI puts it on the crop's URL (`?v=`, `versionedUrl`,
+   `MediaItem.version`): a moved box or a turned picture is a new URL in every browser once the
+   list is read again. A crop cut before the version was kept has none and keeps its plain URL.
    Cutting from the original rather than from a decoded copy used to mean the rebuild owed the
    frame question its own answer per family, which is where face crops have gone wrong before: a
    RAW's box was measured on the embedded preview while ImageMagick decoded the sensor image, and

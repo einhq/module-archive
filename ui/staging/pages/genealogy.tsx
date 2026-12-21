@@ -1,8 +1,6 @@
 import type { GedcomChoice, GedcomImportResult, GedcomPlan } from '@archive/people/api';
-import { stagingRoots } from '@archive/staging/paths';
 import { EmptyState, EntityDetailHeader, FamilyTree, PageLoader, TablerIcon } from '@ein/ui/components';
-import { useCommand } from '@ein/ui/hooks';
-import { countOf, type FamilyNode, type NodeChildEntry, shq } from '@ein/ui/lib';
+import { countOf, type FamilyNode, shq } from '@ein/ui/lib';
 import { currentUser, execCommand } from '@ein/ui/signals';
 import { Alert, Box, Button, Card, Group, Loader, ScrollArea, SegmentedControl, SimpleGrid, Stack, Text } from '@mantine/core';
 import { useElementSize, useMediaQuery } from '@mantine/hooks';
@@ -13,7 +11,7 @@ import { GedcomChoicePanel } from '../../people/components/GedcomChoicePanel.tsx
 import { GedcomMergeCard, MERGE_KINDS } from '../../people/components/GedcomMergeCard.tsx';
 import { buildMerge, choiceWords, type MergeKind, withChoice } from '../../people/lib/gedcom-merge.ts';
 import { BackLink } from '../components/BackLink.tsx';
-import { refreshStagingStatus } from '../hooks/useStagingStatus.ts';
+import { refreshStagingStatus, useStagingStatus } from '../hooks/useStagingStatus.ts';
 
 export const handle = { fullBleed: true, signedIn: true };
 
@@ -48,9 +46,16 @@ const keepChoices = (path: string, choices: Choices) => {
   }
 };
 
+/** A file's name, the last segment of its path. */
+const nameOf = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
+
+/** The Sort tab of the category `category`, where its family-tree card is. */
+const sortRoute = (category: string): string => `/staging?${new URLSearchParams({ c: category, tab: 'sort' })}`;
+
 /**
- * `/staging/genealogy`: the GEDCOM files waiting in the reader's staging area (`genealogy/`, where
- * `gedcom-stage` puts a staged one), one at a time (`?file=` names it). The file's family tree is
+ * `/staging/genealogy?c=<category>`: the GEDCOM files waiting in one of the reader's staging
+ * categories (`StagingWaiting.trees`, wherever in it they were uploaded), one at a time (`?file=`
+ * names it by path). The file's family tree is
  * drawn with the archive's people it matches (`gedcom-read`): each card is an individual, found in
  * the archive, to decide between people who fit, or new; a matched one brings their relatives in
  * the archive along. Selecting a card says who they are — one of the people who fit, anyone else,
@@ -65,42 +70,42 @@ export default function GenealogyPage() {
 }
 
 function Genealogy({ user }: { user: string }) {
-  const { genealogyPath } = stagingRoots(user);
   const [params, setParams] = useSearchParams();
-  const listing = useCommand<NodeChildEntry[]>(`ls -l ${shq(genealogyPath)}`);
-  const waiting = useMemo(
-    () => (listing.data ?? []).filter((entry) => entry.node.type === 'file').map((entry) => entry.name).sort((a, b) => a.localeCompare(b)),
-    [listing.data],
-  );
+  const status = useStagingStatus(user);
+  const slug = params.get('c') ?? '';
+  const category = status.data?.categories.find((each) => each.name === slug);
+  const waiting = category?.waiting.trees ?? [];
   const asked = params.get('file');
-  const name = asked && waiting.includes(asked) ? asked : waiting[0];
+  const path = asked && waiting.includes(asked) ? asked : waiting[0];
+  const back = category ? sortRoute(category.name) : '/staging';
 
-  if (listing.loading && !listing.data) return <PageLoader label='Reading your staging area…' />;
-  if (!name) {
+  if (status.loading && !status.data) return <PageLoader label='Reading your staging area…' />;
+  if (!path) {
     return (
       <>
         <EntityDetailHeader
-          eyebrow={<BackLink to='/staging' label='Staging' />}
+          eyebrow={<BackLink to={back} label={category?.label ?? 'Staging'} />}
           title='Family trees'
           pattern='mixed'
           subtitle={<Text size='sm' c='gray.2'>{SUBTITLE}</Text>}
           flowContent
         />
         <Box p='lg'>
-          <EmptyState title='No family tree waits'>A GEDCOM (.ged) file uploaded to staging waits here to be looked over and imported.</EmptyState>
+          <EmptyState title='No family tree waits'>A GEDCOM (.ged) file uploaded to a category waits here to be looked over and imported.</EmptyState>
         </Box>
       </>
     );
   }
   return (
     <Review
-      key={name}
-      path={`${genealogyPath}/${name}`}
-      name={name}
+      key={path}
+      path={path}
       waiting={waiting}
+      back={back}
+      backLabel={category?.label ?? 'Staging'}
       onFile={(next) => {
-        setParams({ file: next }, { replace: true });
-        listing.refetch();
+        setParams({ c: slug, file: next }, { replace: true });
+        status.refetch();
       }}
     />
   );
@@ -108,14 +113,17 @@ function Genealogy({ user }: { user: string }) {
 
 type ReviewProps = {
   path: string;
-  name: string;
-  /** Every waiting file's name, this one among them. */
+  /** Every waiting file of the category, by path, this one among them. */
   waiting: string[];
+  /** The category's Sort tab, and what it is called. */
+  back: string;
+  backLabel: string;
   /** Open another waiting file; the list is read again, since an imported one has gone from it. */
-  onFile: (name: string) => void;
+  onFile: (path: string) => void;
 };
 
-function Review({ path, name, waiting, onFile }: ReviewProps) {
+function Review({ path, waiting, back, backLabel, onFile }: ReviewProps) {
+  const name = nameOf(path);
   const navigate = useNavigate();
   const [choices, setChoices] = useState<Choices>(() => readChoices(path));
   const [plan, setPlan] = useState<GedcomPlan | null>(null);
@@ -236,7 +244,7 @@ function Review({ path, name, waiting, onFile }: ReviewProps) {
 
   const header = (
     <EntityDetailHeader
-      eyebrow={<BackLink to='/staging' label='Staging' />}
+      eyebrow={<BackLink to={back} label={backLabel} />}
       title={name}
       pattern='mixed'
       subtitle={
@@ -244,7 +252,14 @@ function Review({ path, name, waiting, onFile }: ReviewProps) {
           <Text size='sm' c='gray.2'>{SUBTITLE}</Text>
           {!result && legend}
           {!result && waiting.length > 1 && (
-            <SegmentedControl size='xs' mt='xs' data={waiting} value={name} onChange={onFile} style={{ alignSelf: 'flex-start', maxWidth: '100%', overflowX: 'auto' }} />
+            <SegmentedControl
+              size='xs'
+              mt='xs'
+              data={waiting.map((each) => ({ value: each, label: nameOf(each) }))}
+              value={path}
+              onChange={onFile}
+              style={{ alignSelf: 'flex-start', maxWidth: '100%', overflowX: 'auto' }}
+            />
           )}
         </Stack>
       }
@@ -260,13 +275,13 @@ function Review({ path, name, waiting, onFile }: ReviewProps) {
           },
           ...(Object.keys(choices).length > 0 ? [{ label: 'Forget my choices', icon: 'eraser', onClick: forget }] : []),
         ],
-        trash: { path, name, leaveTo: '/staging' },
+        trash: { path, name, leaveTo: back },
       }}
     />
   );
 
   if (result) {
-    const rest = waiting.filter((each) => each !== name);
+    const rest = waiting.filter((each) => each !== path);
     return (
       <>
         {header}
@@ -285,7 +300,7 @@ function Review({ path, name, waiting, onFile }: ReviewProps) {
               <Group gap='xs'>
                 <Button size='xs' variant='light' onClick={() => navigate('/people')}>People</Button>
                 {rest.length > 0 && <Button size='xs' variant='light' onClick={() => onFile(rest[0])}>Next family tree</Button>}
-                <Button size='xs' variant='subtle' onClick={() => navigate('/staging')}>Back to staging</Button>
+                <Button size='xs' variant='subtle' onClick={() => navigate(back)}>Back to {backLabel}</Button>
               </Group>
             </Stack>
           </Alert>

@@ -349,6 +349,8 @@ const REGION_PATH = /^(.*)\/regions\/[^/]+$/;
 export type FaceView = {
   /** The region. The crop is the child `image.avif`, and may be absent — see `faceView`. */
   facePath: string;
+  /** A version of the crop's bytes, for its URL (`?v=`): a crop cut again keeps its path. Absent on crops cut before it was kept. */
+  cropVersion?: string;
   /** A face the detector found, with a vector; false for a box a human drew or an import carried. */
   hasFace: boolean;
   /** The photo this face was cut from; absent when the face sits somewhere unexpected. */
@@ -419,6 +421,8 @@ export type FaceNodeAttrs = {
   pose?: { pitch: number; yaw: number; roll: number } | null;
   /** People a human said this face is not (`person-detach --rematch`); recognition never votes it back to them. */
   rejectedPersonIds?: string[];
+  /** The crop's version (`writeFaceCrops`). */
+  cropVersion?: string;
   /** On a voice: `voice`. Regions carry none. */
   embeddingType?: string;
 };
@@ -439,6 +443,7 @@ export const faceView = (entry: { absPath: string; node: { attrs: unknown } }, h
     // when the image has known dimensions, it lives in the volatile tier, and an
     // older crop may be stored under another name. Callers need a fallback.
     facePath: entry.absPath,
+    ...(typeof attrs.cropVersion === 'string' ? { cropVersion: attrs.cropVersion } : {}),
     hasFace,
     filePath: REGION_PATH.exec(entry.absPath)?.[1],
     fileId: attrs.fileId,

@@ -98,7 +98,7 @@ gpxInfo.spec = {
   args: [
     { name: 'gpx', type: 'path' as const, description: 'VFS paths to GPX files', variadic: true },
   ],
-  examples: ['gpx-info /home/anna/staging/routes/hike.gpx', 'gpx-info /home/anna/staging/routes/*.gpx'],
+  examples: ['gpx-info /home/anna/staging/files/inbox/upload-2026-10-16/hike.gpx', 'gpx-info /home/anna/staging/files/inbox/upload-2026-10-16/*.gpx'],
   returns: 'one entry per file, in the order given; a file that could not be read gives its error instead.',
 };
 

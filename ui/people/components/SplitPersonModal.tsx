@@ -332,6 +332,7 @@ export function SplitPersonModal({ personPath, personName, named, onClose, onApp
                           <Box key={faces[face].facePath} style={{ position: 'relative' }}>
                             <FaceCrop
                               facePath={faces[face].facePath}
+                              version={faces[face].cropVersion}
                               size={CROP_SIZE}
                               alt=''
                               title={faces[face].filePath}

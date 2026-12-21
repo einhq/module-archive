@@ -172,6 +172,7 @@ export function PersonFacesTab({ person, named }: Props) {
       faces.map((face) =>
         mediaItemFrom({
           path: `${face.facePath}/${FACE_CROP_NAME}`,
+          ...(face.cropVersion ? { version: face.cropVersion } : {}),
           name: cropName(face),
           mimetype: 'image/avif',
           hasDerivatives: false,

@@ -14,29 +14,32 @@ Archive's `staging` area (the `staging` module until ein/core#442) owns a privat
   journal/<ulid>                       one entry per decision: a db-tier JSON file, 0600, whose
                                        attrs.stagingJournal say what was decided and whose body
                                        is the plan that undoes it
-  routes/                              GPX files waiting for the track they belong to
 ```
 
 A category is a directory under `files/`, a bucket for one source of files: its name is its key
 and never changes, and its one setting, `label`, what a page calls it, is in
 `attrs.stagingCategory`. Every category is sorted and handled the same way. `files/inbox` is
-the default category, labelled Inbox, and cannot be removed; browser uploads land in its
-`upload-YYYY-MM-DD/`. Only
+the default category, labelled Inbox, and cannot be removed; it is the category made first, and
+otherwise like any other. A browser upload lands in the `upload-YYYY-MM-DD/` of the category it
+was made into, and stays there: a GPX file no single device matches (`track-stage` marks it
+`trackPending`) and a GEDCOM file (`gedcom-stage` gives it the type `application/x-gedcom`) wait in
+their category until someone answers on its Sort tab. Only
 [`lib/staging/paths.ts`](../lib/staging/paths.ts) knows this shape
 (`stagingRoots`, `parseStagedPath`, `stagedPlace`, `isStagingGroup`, `uploadPathFor`);
 everything else asks it. An area is made where it is first needed, never for every account: the
-Staging page, an upload, `import-files`, `track-stage` and `gedcom-stage` run `staging init`
+Staging page, an upload and `import-files` run `staging init`
 (`--layout-only`) for their user, and `--all` acts on the users who have one, so the home of an
 account nobody used holds nothing and goes when the account is disabled. `staging init` makes an
 area whole and is idempotent: the
 directories, the default category, a category's settings for any other directory under
 `files/`, and with every link following (`renameMany`) a loose entry of `files/` into the
-default category's loose batch, a loose group of `albums/` into `albums/inbox/`, and a GPX
-file waiting for a track into `routes/`. `staging status` reads an area without writing:
-one aggregate within each category counts its originals (media, other files, those not
-indexed yet by the file's `indexedAt`, the undated, bytes), one read of each category's
-checkpoint its organizer summary, and one aggregate over the journal what was decided per
-category (`decided`). `staging check` reports what
+default category's loose batch, and a loose group of `albums/` into `albums/inbox/`.
+`staging status` reads an area without writing: one aggregate within each category counts its
+originals (media, other files, those not indexed yet by the file's `indexedAt`, the undated,
+bytes), two queries within it list what waits there (`waiting`: the GPX files waiting for a
+device and the GEDCOM files waiting to be imported, a hundred of each at most), one read of each
+category's checkpoint its organizer summary, and one aggregate over the journal what was decided
+per category (`decided`). `staging check` reports what
 breaks the layout's rules, a group's link outside its category or to nothing among them.
 `staging category <name>` reads a category, and with `--create`, `--label` or `--remove`
 changes it.

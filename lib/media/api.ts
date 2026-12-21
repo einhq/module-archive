@@ -204,6 +204,8 @@ export type UnknownFace = {
   faceId: string;
   /** The region; its crop is the child `image.avif`, and may be absent. */
   facePath: string;
+  /** A version of the crop's bytes, for its URL (`?v=`): a crop cut again keeps its path. Absent on crops cut before it was kept. */
+  cropVersion?: string;
   personId?: string;
   personPath?: string;
   personName?: string;
@@ -217,6 +219,8 @@ export type UnknownFace = {
 export type MediaFace = {
   faceId: string;
   facePath: string;
+  /** A version of the crop's bytes, for its URL (`?v=`): a crop cut again keeps its path. Absent on crops cut before it was kept. */
+  cropVersion?: string;
   faceBox: FaceBox;
   atSeconds?: number;
   appearances?: [number, number][];

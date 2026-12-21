@@ -76,12 +76,13 @@ const topFaces = async (vfs: NodeVFS, access: Access, scope: Scope, ids: string[
   );
 
   const keptIds = kept.map((face) => face.id);
-  const [nodes, paths] = await Promise.all([vfs.getNodesByIds<{ fileId?: string }>(access, keptIds), vfs.resolveIdPaths(access, keptIds)]);
+  const [nodes, paths] = await Promise.all([vfs.getNodesByIds<{ fileId?: string; cropVersion?: string }>(access, keptIds), vfs.resolveIdPaths(access, keptIds)]);
   for (const face of kept) {
     const facePath = paths.get(face.id)?.[0];
     const node = nodes.get(face.id);
     if (!facePath || !node) continue;
-    append(out, face.personId, { facePath, fileId: node.attrs.fileId, confidence: face.confidence });
+    const cropVersion = typeof node.attrs.cropVersion === 'string' ? { cropVersion: node.attrs.cropVersion } : {};
+    append(out, face.personId, { facePath, ...cropVersion, fileId: node.attrs.fileId, confidence: face.confidence });
   }
   return out;
 };

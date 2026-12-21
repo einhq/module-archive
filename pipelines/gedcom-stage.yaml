@@ -1,18 +1,21 @@
 name: gedcom-stage
-description: A GEDCOM file dropped in staging waits in its staging area's genealogy/ to be looked over and imported
+description: A GEDCOM file dropped in a staging category is marked as one, and waits there to be looked over and imported
 
 # Subject is the GEDCOM file. `updated` is the upload's size report, after the bytes have landed.
-# The file moves out of files/, so it runs once per file; the staging page imports it from there.
+# The file stays in its category; the type it is given keeps the trigger from matching it again,
+# and its category's page finds it by that type and imports it from there.
 trigger:
   event: updated
   nodeType: file
   match:
     nodePath: ['/home/*/staging/files/**.ged', '/home/*/staging/files/**.GED']
+  unless:
+    mimetype: application/x-gedcom
 
 steps:
   stage:
     command: gedcom-stage $NODE_PATH
-    description: Move it to genealogy/, where the staging page asks who its individuals are before importing it
+    description: Give it the GEDCOM type, so its category's page asks who its individuals are before importing it
 
 options:
   maxAttempts: 2

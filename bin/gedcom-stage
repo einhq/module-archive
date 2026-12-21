@@ -4,20 +4,18 @@
  *
  *   gedcom-stage <file.ged>
  *
- * Moves a GEDCOM file staged under `files/` to its staging area's `genealogy/`, under its own name
- * or the first free `name-2.ged`, … there, making `genealogy/` if it is missing. There the staging
- * page draws the file's tree with the archive's people it matches (`gedcom-read`), lets its owner
- * say who each individual is, and imports it (`gedcom-import`). A file that is not GEDCOM is left
- * where it is.
+ * Reads a GEDCOM file staged in a category and gives it the GEDCOM type (`GEDCOM_MIMETYPE`), where
+ * it is, which is how its category's page finds it waiting (`staging status`). There the page
+ * draws the file's tree with the archive's people it matches (`gedcom-read`), lets its owner say
+ * who each individual is, and imports it (`gedcom-import`). A file that is not GEDCOM is left as
+ * it is.
  */
 import type { CmdReturn, Command } from '@ein/client';
 import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
-import { basename, dirname, resolve } from '@std/path';
+import { resolve } from '@std/path';
 import type { GedcomStageResult } from '@archive/people/api';
 import { GEDCOM_MIMETYPE, readGedcomAt } from '@archive/people/gedcom-import';
-import { freeName, takenNames } from '@archive/sources';
-import { initStaging } from '@archive/staging/init';
-import { parseStagedPath, stagingRoots } from '@archive/staging/paths';
+import { parseStagedPath } from '@archive/staging/paths';
 
 const gedcomStage = async (cmd: Command): CmdReturn => {
   const unknown: string[] = [];
@@ -39,19 +37,13 @@ const gedcomStage = async (cmd: Command): CmdReturn => {
 
   try {
     const { gedcom } = await readGedcomAt(vfs, cmd.access, path);
-    await initStaging(vfs, cmd.access, place.user, { layoutOnly: true });
-    const { genealogyPath } = stagingRoots(place.user);
-    const used = await takenNames(vfs, cmd.access, genealogyPath);
-    const name = freeName(basename(path), used);
-    await vfs.rename(cmd.access, dirname(path), basename(path), genealogyPath, name, { failIfExists: true });
-    const waiting = `${genealogyPath}/${name}`;
-    await vfs.update(cmd.access, waiting, { attrs: { mimetype: GEDCOM_MIMETYPE } });
+    await vfs.update(cmd.access, path, { attrs: { mimetype: GEDCOM_MIMETYPE } });
 
     if (cmd.json) {
-      await cmd.writeJSON({ path: waiting, individuals: gedcom.individuals.length, families: gedcom.families.length } satisfies GedcomStageResult);
+      await cmd.writeJSON({ path, individuals: gedcom.individuals.length, families: gedcom.families.length } satisfies GedcomStageResult);
       return 0;
     }
-    await cmd.writeLn(`${waiting}: ${gedcom.individuals.length} individuals and ${gedcom.families.length} families wait to be imported`);
+    await cmd.writeLn(`${path}: ${gedcom.individuals.length} individuals and ${gedcom.families.length} families wait to be imported`);
   } catch (error) {
     await cmd.writeError(`gedcom-stage: ${error instanceof Error ? error.message : String(error)}\n`);
     return 1;
@@ -62,7 +54,7 @@ const gedcomStage = async (cmd: Command): CmdReturn => {
 gedcomStage.spec = {
   name: 'gedcom-stage',
   effect: 'write' as const,
-  description: "Move a GEDCOM file staged under files/ to its staging area's genealogy/, where it waits to be looked over and imported",
+  description: 'Mark a GEDCOM file staged in a category as GEDCOM, where it waits to be looked over and imported',
   args: [
     { name: 'file', type: 'path' as const, description: 'the staged GEDCOM (.ged) file' },
   ],

@@ -41,7 +41,7 @@ export function PersonGlance({ person }: { person: PersonTag }) {
 export function UnknownGlance({ face }: { face: UnknownFace }) {
   return (
     <Group gap='sm' wrap='nowrap' align='flex-start'>
-      <FaceCrop facePath={face.facePath} size={PICTURE} alt={face.personName ?? 'Unidentified'} />
+      <FaceCrop facePath={face.facePath} version={face.cropVersion} size={PICTURE} alt={face.personName ?? 'Unidentified'} />
       <Stack gap={2} style={{ minWidth: 0 }}>
         <Text size='sm' fw={600}>{face.personName ?? 'Unidentified'}</Text>
         <Text size='xs' c='dimmed'>Not named yet.</Text>

@@ -8,10 +8,9 @@
  *    without settings is adopted with its name for a label. Each category has its directory of
  *    groups under `albums/`, owned and private the same way.
  * 3. Unless only the layout is asked for, what does not belong where it is moves, with every link
- *    to it following (`renameMany`): a GPX file waiting for a device into `routes/`; any other
- *    entry of `files/` that is not a directory into the default category's loose batch; an entry
- *    of `albums/` that is not a directory (a group from before categories) into the default
- *    category's groups. A name taken there gets `-2`, `-3`, … before its extension. With `idleMs`,
+ *    to it following (`renameMany`): an entry of `files/` that is not a directory into the
+ *    default category's loose batch; an entry of `albums/` that is not a directory (a group from
+ *    before categories) into the default category's groups. A name taken there gets `-2`, `-3`, … before its extension. With `idleMs`,
  *    a loose file of `files/` changed more recently than that stays where it is (`recent`), since
  *    a copy still being written by path would break if it moved.
  *
@@ -23,7 +22,6 @@ import type { Command } from '@ein/client';
 import { PROCESSING_ATTR, UNLISTED_ATTR } from '@ein/client';
 import { CATEGORY_ATTR, newCategorySettings, readCategories } from '@archive/staging/category';
 import { DEFAULT_CATEGORY, STAGING_DIRS, STAGING_MODE, STAGING_PROCESSING, stagingRoots } from '@archive/staging/paths';
-import { basename } from '@std/path';
 
 type Vfs = Command['sys']['vfs'];
 type Access = Command['access'];
@@ -31,7 +29,7 @@ type Access = Command['access'];
 /** Where the loose entries of `files/` go in the default category when no batch is named. */
 const DEFAULT_LOOSE_BATCH = 'unsorted';
 
-/** Entries read from a directory per page, and GPX files found per query. */
+/** Entries read from a directory per page. */
 const PAGE = 1000;
 
 type InitOptions = {
@@ -75,7 +73,7 @@ export const initStaging = async (vfs: Vfs, access: Access, user: string, option
   const looseBatch = options.looseBatch ?? DEFAULT_LOOSE_BATCH;
   if (!looseBatch || looseBatch === '.' || looseBatch === '..' || looseBatch.includes('/')) throw new Error(`invalid loose batch '${looseBatch}'`);
   const dryRun = options.dryRun === true;
-  const answer: StagingInitUser = { user, created: [], repaired: [], adopted: [], moved: 0, movedTo: null, recent: 0, groups: 0, routes: 0, relinked: 0, failed: [] };
+  const answer: StagingInitUser = { user, created: [], repaired: [], adopted: [], moved: 0, movedTo: null, recent: 0, groups: 0, relinked: 0, failed: [] };
 
   const home = await vfs.get(access, roots.homePath);
   const owner = { uid: home.props.uid, gid: home.props.gid, mode: STAGING_MODE };
@@ -120,33 +118,11 @@ export const initStaging = async (vfs: Vfs, access: Access, user: string, option
   if (options.layoutOnly) return answer;
 
   const inboxPath = `${roots.filesPath}/${DEFAULT_CATEGORY}`;
-  const moves: { from: string; to: string; kind: 'moved' | 'groups' | 'routes' }[] = [];
-
-  // A GPX file waiting for a device, wherever under files/ it is.
-  const waiting = new Set<string>();
-  if (await vfs.exists(access, roots.filesPath)) {
-    let after: string | undefined;
-    while (true) {
-      const page = await vfs.query(access, {
-        types: ['file'],
-        where: [{ ref: 'trackPending', op: 'eq', value: true }],
-        within: roots.filesPath,
-        limit: PAGE,
-        ...(after !== undefined ? { after: { value: null, id: after } } : {}),
-      });
-      for (const entry of page) waiting.add(entry.absPath);
-      if (page.length < PAGE) break;
-      after = page[page.length - 1].id;
-    }
-  }
-  if (waiting.size > 0) {
-    const used = new Set((await allChildren(vfs, access, roots.routesPath)).map((entry) => entry.name));
-    for (const path of [...waiting].sort()) moves.push({ from: path, to: `${roots.routesPath}/${freeName(basename(path), used)}`, kind: 'routes' });
-  }
+  const moves: { from: string; to: string; kind: 'moved' | 'groups' }[] = [];
 
   const changedSince = options.idleMs === undefined ? Infinity : Date.now() - options.idleMs;
   const loose = (await allChildren(vfs, access, roots.filesPath))
-    .filter((entry) => entry.node.type !== 'directory' && !waiting.has(`${roots.filesPath}/${entry.name}`))
+    .filter((entry) => entry.node.type !== 'directory')
     .filter((entry) => {
       const { birthtime, changetime, modtime } = entry.node.props;
       const idle = Math.max(birthtime.timestamp, changetime.timestamp, modtime.timestamp) <= changedSince;

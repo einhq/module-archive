@@ -16,17 +16,17 @@ import { stopClip } from '../lib/clip-player.ts';
 import './unknown-people.css';
 
 /** What a card shows of someone, a face or a voice: one big, then up to three small. */
-type Glimpse = { key: string; face?: string; voice?: UnknownPerson['voices'][number] };
+type Glimpse = { key: string; face?: string; cropVersion?: string; voice?: UnknownPerson['voices'][number] };
 
 /** The best faces first, then the voices heard longest. */
 const glimpsesOf = (person: UnknownPerson): Glimpse[] =>
   [
-    ...person.faces.map((face) => ({ key: face.facePath, face: face.facePath })),
+    ...person.faces.map((face) => ({ key: face.facePath, face: face.facePath, cropVersion: face.cropVersion })),
     ...person.voices.map((voice) => ({ key: voice.voicePath, voice })),
   ].slice(0, 4);
 
 function GlimpseView({ glimpse, size, name }: { glimpse: Glimpse; size: number; name: string }) {
-  if (glimpse.face) return <FaceCrop facePath={glimpse.face} size={size} alt={size > 40 ? name : ''} />;
+  if (glimpse.face) return <FaceCrop facePath={glimpse.face} version={glimpse.cropVersion} size={size} alt={size > 40 ? name : ''} />;
   const voice = glimpse.voice!;
   return <VoiceClip clip={{ key: voice.voicePath, ...voice }} size={size} label={voice.filePath?.split('/').pop()} />;
 }

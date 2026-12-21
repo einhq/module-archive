@@ -486,21 +486,22 @@ Deno.test({
       assertEquals(staged.status === 'imported' && [staged.track, staged.imported], [positionOf('old-etrex'), 3]);
     });
 
-    await t.step('track-stage leaves a GPX naming no known device waiting in routes/, until told which', async () => {
+    await t.step('track-stage leaves a GPX naming no known device waiting where it is, until told which', async () => {
       const staged = '/home/admin/staging/files/inbox/upload-2026-10-16/odd.gpx';
       await write(staged, GPX.replace('creator="test"', 'creator="Unknown Thing"').replaceAll('2020-06-01', '2020-07-01'));
 
       const pending = await client.execJson<TrackStageResult>(`track-stage ${staged}`);
-      const waiting = '/home/admin/staging/routes/odd.gpx';
+      const waiting = staged;
       assertEquals(pending.status === 'pending' && pending.path, waiting);
-      assertEquals(await ctx.vfs.exists(ADMIN_ACCESS, staged), false);
       assertEquals((await client.execJson<{ trackPending: boolean }>(`attrs ${waiting}`)).trackPending, true);
-      assertEquals((await client.execJson<StagingStatus>('staging status')).routesWaiting, 1);
+      const inbox = () => client.execJson<StagingStatus>('staging status').then((status) => status.categories.find((category) => category.name === 'inbox')!);
+      assertEquals((await inbox()).waiting.routes, [waiting]);
 
       // Told which track, and under which name to keep it (as the track page's upload says).
       const told = await client.execJson<TrackStageResult>(`track-stage ${waiting} --track logger --name 'July walk.gpx'`);
       assertEquals(told.status === 'imported' && [told.imported, told.source], [3, `${positionOf('logger')}/routes/July walk.gpx`]);
       assertEquals(await ctx.vfs.exists(ADMIN_ACCESS, waiting), false);
+      assertEquals((await inbox()).waiting.routes, []);
       assertEquals((await ctx.vfs.get(ADMIN_ACCESS, `${positionOf('logger')}/routes/July walk.gpx`)).attrs.trackPending, undefined);
       assertEquals((await client.execJson<SourceFile[]>(`source-list ${positionOf('logger')}`)).map((s) => s.name), ['July walk.gpx', 'walk.gpx']);
     });

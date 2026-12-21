@@ -16,6 +16,10 @@ import { REGION_TYPE } from '@archive/media/regions';
 
 const BOX = { x: 0.25, y: 0.25, width: 0.25, height: 0.25 };
 
+/** The sha256 `file-sync` leaves on every crop in these fakes, and the `cropVersion` it makes. */
+const SHA256 = `0123456789abcdef${'0'.repeat(48)}`;
+const CROP_VERSION = '0123456789abcdef';
+
 const fakeCommand = (url: string, synced: string[], updated: Record<string, unknown> = {}) =>
   ({
     access: {},
@@ -23,6 +27,7 @@ const fakeCommand = (url: string, synced: string[], updated: Record<string, unkn
     sys: {
       vfs: {
         stat: (_a: unknown, path: string) => Promise.resolve({ path: `/host${path}` }),
+        get: () => Promise.resolve({ attrs: { sha256: SHA256 } }),
         update: (_a: unknown, path: string, change: { attrs: unknown }) => {
           updated[path] = change.attrs;
           return Promise.resolve();
@@ -65,12 +70,15 @@ Deno.test('a crop is asked for in the node frame, with the node orientation, and
 Deno.test('a refused crop is reported, not thrown, and nothing is synced', async () => {
   const stub = startStubEms({ ops: { 'image.renditions': { error: { code: 'undecodable', message: 'no decode delegate', permanent: true }, status: 422 } } });
   const synced: string[] = [];
+  const updated: Record<string, unknown> = {};
   try {
-    const failure = await writeFaceCrop(fakeCommand(stub.url, synced), '/albums/a/x.raf', '/albums/a/x.raf/faces/face-0/image.avif', BOX, {
+    const failure = await writeFaceCrop(fakeCommand(stub.url, synced, updated), '/albums/a/x.raf', '/albums/a/x.raf/faces/face-0/image.avif', BOX, {
       mimetype: 'image/x-fujifilm-raf',
     });
     assertEquals(failure, 'ems: image.renditions: no decode delegate (undecodable)');
     assertEquals(synced, []);
+    // The region keeps the version of the crop it still has.
+    assertEquals(updated, {});
   } finally {
     await stub.close();
   }
@@ -97,10 +105,13 @@ Deno.test('every crop of an image is one call, and one decode', async () => {
     assertEquals(targets.map((t) => t.output.path), ['/host/albums/a/IMG_8197.JPG/faces/face-0/image.avif', '/host/albums/a/IMG_8197.JPG/faces/manual-0/image.avif']);
     assertEquals(targets[1].crop, { x: 0.2, y: 0.3, width: 0.4, height: 0.6 });
     assertEquals(synced.length, 2);
-    // The encoded size lands on each crop node, so a grid can lay the crops out before they load.
+    // The encoded size lands on each crop node, so a grid can lay the crops out before they load,
+    // and the crop's version on its region, so the lists that read regions put it on the URL.
     assertEquals(updated, {
       '/albums/a/IMG_8197.JPG/faces/face-0/image.avif': { width: 300, height: 384 },
       '/albums/a/IMG_8197.JPG/faces/manual-0/image.avif': { width: 301, height: 384 },
+      '/albums/a/IMG_8197.JPG/faces/face-0': { cropVersion: CROP_VERSION },
+      '/albums/a/IMG_8197.JPG/faces/manual-0': { cropVersion: CROP_VERSION },
     });
     assertEquals(await writeFaceCrops(fakeCommand(stub.url, synced), '/albums/a/x.jpg', [], {}), []);
     assertEquals(stub.requests.length, 1);

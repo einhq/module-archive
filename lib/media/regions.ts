@@ -74,6 +74,8 @@ export type RegionAttrs = {
   atSeconds?: number;
   /** On a video: when the face is on screen, `[start, end]` in seconds, in time order. */
   appearances?: [number, number][];
+  /** A version of the crop's bytes, a prefix of its sha256, set where the crop is written (`writeFaceCrops`); what its URLs carry. */
+  cropVersion?: string;
   detectedAt?: string;
   detectedBy?: string;
   personId?: string | null;

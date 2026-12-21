@@ -2,9 +2,10 @@
  * `staging status`: one user's staging area in numbers, read without writing anything. Each
  * category costs one aggregate within its directory and one read of its organizer's checkpoint;
  * the destinations one batched read; what was decided, one aggregate over the journal for every
- * category.
+ * category; and what waits in it outside the groups, two queries.
  */
-import type { StagingAlbumRef, StagingCategoryStatus, StagingFileCounts, StagingStatus } from '@archive/staging/api';
+import type { StagingAlbumRef, StagingCategoryStatus, StagingFileCounts, StagingStatus, StagingWaiting } from '@archive/staging/api';
+import { GEDCOM_MIMETYPE } from '@archive/people/gedcom-import';
 import type { Command } from '@ein/client';
 import { nodeOwnership, SYSTEM_TIME_ZONE, verifyAccess } from '@ein/client';
 import { CATEGORY_ATTR, type CategoryEntry, readCategories } from '@archive/staging/category';
@@ -69,6 +70,23 @@ const countCategory = async (vfs: Vfs, access: Access, user: string, path: strin
   return counts;
 };
 
+/** How many waiting files of each kind a category's status lists. */
+const WAITING_LIMIT = 100;
+
+/**
+ * What waits in the category at `path` for an answer rather than a group (`StagingWaiting`): two
+ * queries within it, by the mark `track-stage` leaves and the type `gedcom-stage` gives.
+ */
+const waitingIn = async (vfs: Vfs, access: Access, path: string): Promise<StagingWaiting> => {
+  const pathsWhere = async (where: Parameters<Vfs['query']>[1]['where']) =>
+    (await vfs.query(access, { types: ['file'], where, within: path, limit: WAITING_LIMIT })).map((entry) => entry.absPath).sort((a, b) => a.localeCompare(b));
+  const [routes, trees] = await Promise.all([
+    pathsWhere([{ ref: 'trackPending', op: 'eq', value: true }]),
+    pathsWhere([{ ref: 'mimetype', op: 'eq', value: GEDCOM_MIMETYPE }]),
+  ]);
+  return { routes, trees };
+};
+
 /** The albums `ids` name, as references, by id; one the asker cannot see or that is gone is absent. */
 export const albumRefs = async (vfs: Vfs, access: Access, ids: string[]): Promise<Map<string, StagingAlbumRef>> => {
   const refs = new Map<string, StagingAlbumRef>();
@@ -116,6 +134,7 @@ export const categoryStatuses = async (
       counts: await countCategory(vfs, access, user, category.path),
       organizer: await readOrganizerSummary(vfs, access, albumsPath),
       decided: decided.get(category.name) ?? { filed: 0, discarded: 0 },
+      waiting: await waitingIn(vfs, access, category.path),
     });
   }
   return statuses;
@@ -128,15 +147,11 @@ export const stagingStatus = async (vfs: Vfs, access: Access, user: string, at =
   const inbox = categories.find((category) => category.name === DEFAULT_CATEGORY);
   const initialized = inbox !== undefined && inbox.attrs[CATEGORY_ATTR] !== undefined &&
     await vfs.exists(access, categoryAlbumsPath(user, DEFAULT_CATEGORY));
-  const routesWaiting = await vfs.childCount(access, roots.routesPath).catch(() => 0);
-  const genealogyWaiting = await vfs.childCount(access, roots.genealogyPath).catch(() => 0);
   return {
     user,
     initialized,
     stagingPath: roots.stagingPath,
     defaultCategory: DEFAULT_CATEGORY,
     categories: await categoryStatuses(vfs, access, user, categories, at),
-    routesWaiting,
-    genealogyWaiting,
   };
 };

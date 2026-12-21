@@ -97,7 +97,7 @@ gedcomImport.spec = {
   examples: [
     'gedcom-import /home/ruby/wrenfield.ged --dry-run',
     'gedcom-import /home/ruby/wrenfield.ged',
-    'gedcom-import /home/ruby/staging/genealogy/wrenfield.ged --match @I3@=ruby-wrenfield --new @I4@ --skip @I9@',
+    'gedcom-import /home/ruby/staging/files/inbox/upload-2026-11-01/wrenfield.ged --match @I3@=ruby-wrenfield --new @I4@ --skip @I9@',
   ],
   returns: 'the kept file, who each individual was found to be or was made, what was skipped, and how many relations, events and homes were added.',
 };

@@ -15,6 +15,8 @@ import type { Storyboard } from '@media/api';
 export type PersonFace = {
   /** The region. Its crop is `<facePath>/image.avif`; a row does not repeat it, since a page is held under a byte budget. */
   facePath: string;
+  /** A version of the crop's bytes, for its URL (`?v=`): a crop cut again keeps its path. Absent on crops cut before it was kept. */
+  cropVersion?: string;
   /** A detected face with a vector; false for a box a human drew or an import carried (a tag). */
   hasFace: boolean;
   /** The photo the face was cut from; absent when the face sits somewhere unexpected. */
@@ -117,6 +119,8 @@ export type VoiceListResult = { person: VoicePerson; total: number; offset: numb
 export type UnknownFaceThumb = {
   /** The region; its crop is the child `image.avif`, and may be absent. */
   facePath: string;
+  /** A version of the crop's bytes, for its URL (`?v=`): a crop cut again keeps its path. Absent on crops cut before it was kept. */
+  cropVersion?: string;
   fileId?: string;
   confidence: number;
 };

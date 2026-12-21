@@ -1,9 +1,9 @@
 {
   "name": "archive",
-  "version": "0.22.10",
+  "version": "0.22.11",
   "description": "The archive: people and their family tree, locations and the trips devices make, cameras, photos, videos and documents, and finding things among them",
   "license": "MIT",
-  "coreApi": "^0.16.10",
+  "coreApi": "^0.16.13",
   "exports": {
     "./labels/api": "./lib/labels/api.ts",
     "./location/api": "./lib/location/api.ts",
@@ -696,7 +696,6 @@
       "/staging/categories/:slug": "ui/staging/pages/category.tsx",
       "/staging/genealogy": "ui/staging/pages/genealogy.tsx",
       "/staging/receive": "ui/staging/pages/receive.tsx",
-      "/staging/routes": "ui/staging/pages/routes.tsx",
       "/start/upload": "ui/staging/pages/start-upload.tsx",
       "/stats/life-events": "ui/people/pages/life-events.tsx",
       "/timeline": "ui/pages/timeline.tsx",

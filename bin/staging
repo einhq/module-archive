@@ -298,9 +298,7 @@ const staging = async (cmd: Command): CmdReturn => {
         for (const result of answer.users) {
           await cmd.writeLn(
             `${result.user}: ${result.created.length} created, ${result.repaired.length} repaired, ${result.adopted.length} adopted, ` +
-              `${result.moved} moved${result.movedTo ? ` to ${result.movedTo}` : ''}${
-                result.recent ? ` (${result.recent} too recent)` : ''
-              }, ${result.groups} groups, ${result.routes} routes, ` +
+              `${result.moved} moved${result.movedTo ? ` to ${result.movedTo}` : ''}${result.recent ? ` (${result.recent} too recent)` : ''}, ${result.groups} groups, ` +
               `${result.relinked} relinked${dryRun ? ' (dry run, nothing written)' : ''}`,
           );
         }
@@ -319,10 +317,13 @@ const staging = async (cmd: Command): CmdReturn => {
       else {
         for (const category of status.categories) {
           const { files, other, indexing, undated } = category.counts;
-          await cmd.writeLn(`${category.name}: ${files} media, ${other} other, ${indexing} indexing, ${undated} undated`);
+          const { routes, trees } = category.waiting;
+          const waiting = [
+            ...(routes.length ? [`${routes.length} route(s) waiting for a device`] : []),
+            ...(trees.length ? [`${trees.length} family tree(s) waiting to be imported`] : []),
+          ];
+          await cmd.writeLn(`${category.name}: ${files} media, ${other} other, ${indexing} indexing, ${undated} undated${waiting.map((each) => `, ${each}`).join('')}`);
         }
-        if (status.routesWaiting > 0) await cmd.writeLn(`${status.routesWaiting} route(s) waiting for a device`);
-        if (status.genealogyWaiting > 0) await cmd.writeLn(`${status.genealogyWaiting} family tree(s) waiting to be imported`);
       }
       return 0;
     }

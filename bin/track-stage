@@ -10,40 +10,19 @@
  * written to it, which its `tracker` driver reads into its track as `cat <file> > /dev/<device>`
  * does (`appendGpx`), and the file moves to the track's `routes/`, linked from its `sources/`
  * (`keepRoute`). With none or several the file stays, marked `trackPending`, for someone to say
- * which device it belongs to — `--track` is that answer; one staged in a category waits in its
- * staging area's `routes/`.
+ * which device it belongs to — `--track` is that answer; one staged waits in its category, where
+ * that category's page asks.
  *
  * Re-staging the same file adds nothing: a fix is keyed by its timestamp. A point without a time is
  * left out, counted as `untimed`.
  */
 import type { CmdReturn, Command } from '@ein/client';
 import { collectUnknownFlags, parseArgs, parseGpx, reportUnknownFlags, timedPoints } from '@ein/client';
-import { basename, dirname, resolve } from '@std/path';
+import { basename, resolve } from '@std/path';
 import { toArrayBuffer } from '@std/streams/to-array-buffer';
 import type { TrackStageResult } from '@archive/location/api';
 import { appendGpx, keepRoute, listTracks, TRACK_ARG, trackNames, trackOf, tracksForGpx } from '@archive/location/track';
 import { sha256Hex } from '@archive/sources';
-import { initStaging } from '@archive/staging/init';
-import { parseStagedPath, stagingRoots } from '@archive/staging/paths';
-
-/**
- * Where a GPX file waits for its device: `routes/` of the staging area it is staged in, under its
- * own name or the first free `name-2.gpx`, … there; `path` itself when it is not staged under
- * `files/`. Moves it there, making `routes/` if it is missing.
- */
-const waitInRoutes = async (cmd: Command, path: string): Promise<string> => {
-  const place = parseStagedPath(path);
-  if (place?.area !== 'files') return path;
-  await initStaging(cmd.sys.vfs, cmd.access, place.user, { layoutOnly: true });
-  const { routesPath } = stagingRoots(place.user);
-  const used = new Set((await cmd.sys.vfs.children(cmd.access, routesPath)).map((entry) => entry.name));
-  const name = basename(path);
-  const dot = name.lastIndexOf('.');
-  let free = name;
-  for (let n = 2; used.has(free); n++) free = dot > 0 ? `${name.slice(0, dot)}-${n}${name.slice(dot)}` : `${name}-${n}`;
-  await cmd.sys.vfs.rename(cmd.access, dirname(path), name, routesPath, free, { failIfExists: true });
-  return `${routesPath}/${free}`;
-};
 
 const trackStage = async (cmd: Command): CmdReturn => {
   const unknown: string[] = [];
@@ -86,12 +65,11 @@ const trackStage = async (cmd: Command): CmdReturn => {
       const candidates = tracksForGpx(tracks.map((track) => ({ ...track, names: names.get(track.path) })), gpx);
       if (candidates.length !== 1) {
         await vfs.update(access, gpxPath, { attrs: { trackPending: true } });
-        const waiting = await waitInRoutes(cmd, gpxPath);
         const reason = candidates.length === 0 ? 'no device matches it' : `${candidates.length} devices match it`;
         if (cmd.json) {
-          await cmd.writeJSON({ status: 'pending', path: waiting, reason, candidates: candidates.map((candidate) => candidate.path) } satisfies TrackStageResult);
+          await cmd.writeJSON({ status: 'pending', path: gpxPath, reason, candidates: candidates.map((candidate) => candidate.path) } satisfies TrackStageResult);
         } else {
-          await cmd.writeLn(`${waiting}: waiting for a device, ${reason}${gpx.creator ? ` (creator "${gpx.creator}")` : ''}`);
+          await cmd.writeLn(`${gpxPath}: waiting for a device, ${reason}${gpx.creator ? ` (creator "${gpx.creator}")` : ''}`);
         }
         return 0;
       }
@@ -120,8 +98,7 @@ const trackStage = async (cmd: Command): CmdReturn => {
 trackStage.spec = {
   name: 'track-stage',
   effect: 'write' as const,
-  description:
-    "Import a staged GPX file into the device it names, and move the file to its track's routes/; mark it pending when no single device matches, and keep it in its staging area's routes/",
+  description: "Import a staged GPX file into the device it names, and move the file to its track's routes/; mark it pending, where it is, when no single device matches",
   args: [
     { name: 'gpx', type: 'path' as const, description: 'VFS path to the GPX file' },
   ],
@@ -129,7 +106,10 @@ trackStage.spec = {
     { name: 'track', type: 'path' as const, description: `the track it belongs to, instead of the one of the device it names: ${TRACK_ARG}` },
     { name: 'name', type: 'string' as const, description: "the name to keep the file under in the track's routes/, instead of its own" },
   ],
-  examples: ['track-stage /home/anna/staging/files/inbox/upload-2026-10-16/hike.gpx', 'track-stage /home/anna/staging/routes/hike.gpx --track hiking-gps'],
+  examples: [
+    'track-stage /home/anna/staging/files/inbox/upload-2026-10-16/hike.gpx',
+    'track-stage /home/anna/staging/files/inbox/upload-2026-10-16/hike.gpx --track hiking-gps',
+  ],
   returns: 'imported, with the track, the number of new fixes and where the file is kept; or pending, with why.',
 };
 

@@ -18,8 +18,8 @@ const POLL_COST_FACTOR = 10;
 
 /**
  * After an upload into the area, status is read again this long after it is done, in ms: a GPX or
- * GEDCOM file uploaded into a category is moved out of it by a pipeline (`track-stage`,
- * `gedcom-stage`) as soon as the queue gets to it, and the page then says it waits.
+ * GEDCOM file uploaded into a category is marked by a pipeline (`track-stage`, `gedcom-stage`) as
+ * soon as the queue gets to it, and the category's page then says it waits.
  */
 const AFTER_UPLOAD_MS = [5_000, 15_000, 30_000, 60_000, 120_000, 300_000];
 

@@ -5,11 +5,11 @@ import { useNavigate } from 'react-router-dom';
 import { frameStyle, SECTION_METRICS } from './GroupSection.tsx';
 
 /**
- * The GEDCOM files waiting in the staging area's `genealogy/` (`count`, from `staging status`), as
- * a card at the head of the Sort stream, framed like a group's, with the way to the page that draws
- * each one's tree beside the archive's and imports it.
+ * The GEDCOM files waiting in the category `category` (`count`, from `staging status`), as a card
+ * at the head of its Sort stream, framed like a group's, with the way to the page that draws each
+ * one's tree beside the archive's and imports it.
  */
-export function GenealogyCard({ count }: { count: number }) {
+export function GenealogyCard({ category, count }: { category: string; count: number }) {
   const phone = usePhone();
   const navigate = useNavigate();
   if (count === 0) return null;
@@ -26,7 +26,7 @@ export function GenealogyCard({ count }: { count: number }) {
               {count === 1 ? 'Say who its people are in the archive' : 'Say who their people are in the archive'}
             </Text>
           </Box>
-          <Button size='compact-sm' variant='default' onClick={() => navigate('/staging/genealogy')}>Review and import</Button>
+          <Button size='compact-sm' variant='default' onClick={() => navigate(`/staging/genealogy?${new URLSearchParams({ c: category })}`)}>Review and import</Button>
         </Group>
       </Box>
     </Box>

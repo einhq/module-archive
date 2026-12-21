@@ -68,7 +68,10 @@ gedcomRead.spec = {
     { name: 'new', type: 'string' as const, repeatable: true, description: 'make the individual with this xref a new person (repeatable)' },
     { name: 'skip', type: 'string' as const, repeatable: true, description: 'leave the individual with this xref out (repeatable)' },
   ],
-  examples: ['gedcom-read /home/ruby/staging/genealogy/wrenfield.ged', 'gedcom-read /home/ruby/staging/genealogy/wrenfield.ged --match @I3@=ruby-wrenfield'],
+  examples: [
+    'gedcom-read /home/ruby/staging/files/inbox/upload-2026-11-01/wrenfield.ged',
+    'gedcom-read /home/ruby/staging/files/inbox/upload-2026-11-01/wrenfield.ged --match @I3@=ruby-wrenfield',
+  ],
   returns:
     "each individual with their names, dates and relatives in the file, whether they would be matched, made or left out, and their candidates; and the archive's people named, with their relatives.",
 };

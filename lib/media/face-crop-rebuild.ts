@@ -11,10 +11,14 @@
 
 import type { Command } from '@ein/client';
 import { shq } from '@ein/client';
+import { dirname } from '@std/path';
 import { MAX_RENDITION_TARGETS, poster, renditions, stepExitCode } from '@ems/client';
 import { FACE_CROP_MIMETYPE, FACE_CROP_NAME, faceCropTarget } from '@archive/media/face-crop';
 import { REGION_TYPE, regionsPathOf } from '@archive/media/regions';
 import { type FracBox, normalizeAngle, normalizeMirror } from '@media/orientation';
+
+/** Hex digits of the crop's sha256 kept as its region's `cropVersion`: enough to tell two cuts apart. */
+const CROP_VERSION_LENGTH = 16;
 
 /** What a crop needs off the source image's file node: the display frame the box is a fraction of. */
 type FaceSourceAttrs = {
@@ -124,6 +128,18 @@ export const writeFaceCrops = async (
     if (!(rendition.width > 0 && rendition.height > 0)) continue;
     if (uncut.has(rendition.path)) continue;
     await cmd.sys.vfs.update(cmd.access, rendition.path, { attrs: { width: rendition.width, height: rendition.height } });
+  }
+
+  // The crop's version on its region: a crop cut again keeps its URL, and a browser holds a
+  // rendition for its cache lifetime without asking, so the lists that name a crop put this on
+  // its URL (`cropVersion`) and new bytes are a new URL. On the region because the lists read
+  // regions, not one crop node per face.
+  for (const crop of crops) {
+    if (uncut.has(crop.output)) continue;
+    const node = await cmd.sys.vfs.get<{ sha256?: string }>(cmd.access, crop.output).catch(() => undefined);
+    const sha256 = node?.attrs.sha256;
+    if (typeof sha256 !== 'string' || !sha256) continue;
+    await cmd.sys.vfs.update(cmd.access, dirname(crop.output), { attrs: { cropVersion: sha256.slice(0, CROP_VERSION_LENGTH) } });
   }
 
   return failed;

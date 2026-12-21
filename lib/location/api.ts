@@ -53,8 +53,8 @@ export type TrackEntry = {
 };
 
 /**
- * `track-stage`: the file's fixes joined a device's track, or it waits at `path` (in its staging
- * area's `routes/` when it was staged) for someone to say which device it belongs to; `candidates`
+ * `track-stage`: the file's fixes joined a device's track, or it waits where it is, `path`, for
+ * someone to say which device it belongs to; `candidates`
  * are the tracks of the devices it names. `skipped` counts the fixes the track already had,
  * `untimed` the points without a time, which no track takes.
  */

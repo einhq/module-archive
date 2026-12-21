@@ -62,7 +62,7 @@ function FaceTile({ face, picked, picking, onPick, onOpen }: FaceTileProps) {
   return (
     <EvidencePeek filePath={face.filePath} takenAt={face.takenAt}>
       <Box className='mrx-face-pick' data-selected={picked || undefined} style={{ position: 'relative' }}>
-        <FaceCrop facePath={face.facePath} size={CROP_SIZE} alt='' lazy selected={picked} onClick={(event) => picking ? onPick(event) : onOpen()} />
+        <FaceCrop facePath={face.facePath} version={face.cropVersion} size={CROP_SIZE} alt='' lazy selected={picked} onClick={(event) => picking ? onPick(event) : onOpen()} />
         <YearMark takenAt={face.takenAt} />
         <Box
           className='mrx-face-check'

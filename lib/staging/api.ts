@@ -393,13 +393,20 @@ export type StagingCategoryStatus = {
   organizer: OrganizerSummary | null;
   /** Files filed into the library and discarded from it, by the journal's decisions not undone. */
   decided: StagingDecidedTotals;
+  /** What waits in it outside the groups (`StagingWaiting`). */
+  waiting: StagingWaiting;
 };
+
+/**
+ * The files of a category that wait for an answer rather than a group, by path, the first
+ * hundred of each: `routes` GPX files no single device matched (`trackPending`),
+ * `trees` GEDCOM files to be looked over and imported.
+ */
+export type StagingWaiting = { routes: string[]; trees: string[] };
 
 /**
  * `staging status [--user u]`: one user's staging area, read without changing anything.
  * `initialized` is false until `staging init` has made the layout and the default category.
- * `routesWaiting` counts the GPX files in `routes/`, `genealogyWaiting` the GEDCOM files in
- * `genealogy/`.
  */
 export type StagingStatus = {
   user: string;
@@ -407,8 +414,6 @@ export type StagingStatus = {
   stagingPath: string;
   defaultCategory: string;
   categories: StagingCategoryStatus[];
-  routesWaiting: number;
-  genealogyWaiting: number;
 };
 
 /**
@@ -416,8 +421,7 @@ export type StagingStatus = {
  * `created`, and `repaired` to the home's owner and 0700 or to a category's settings; directories
  * under `files/` `adopted` as categories; `moved` loose entries of `files/` into `movedTo`, the
  * default category's loose batch; `groups` loose groups of `albums/` into the default category's;
- * `routes` GPX files waiting for a device into `routes/`; the links that followed; the moves that
- * failed.
+ * the links that followed; the moves that failed.
  */
 export type StagingInitUser = {
   user: string;
@@ -429,7 +433,6 @@ export type StagingInitUser = {
   /** Loose files of `files/` left where they are, changed within `--idle-minutes`. */
   recent: number;
   groups: number;
-  routes: number;
   relinked: number;
   failed: { path: string; error: string }[];
 };
@@ -444,8 +447,7 @@ export type StagingInitAnswer = { ok: boolean; dryRun: boolean; users: StagingIn
  * `loose-entry` in `files/` or `albums/`, which hold categories only;
  * `no-inbox`, the default category missing; `orphan-albums`, a directory of
  * groups with no category; `cross-category`, a group's link to a file outside its category;
- * `dangling-link`, one to nothing; `waiting-route`, a GPX file waiting for a device outside
- * `routes/`.
+ * `dangling-link`, one to nothing.
  */
 export type StagingCheckProblem = {
   code:
@@ -459,8 +461,7 @@ export type StagingCheckProblem = {
     | 'no-inbox'
     | 'orphan-albums'
     | 'cross-category'
-    | 'dangling-link'
-    | 'waiting-route';
+    | 'dangling-link';
   path: string;
   detail: string;
 };

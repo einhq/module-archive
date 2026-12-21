@@ -3,7 +3,7 @@
  * its individuals are found among the people or made, the relations it gives are added, and every
  * person it describes links it, and their events, homes and notes are added where they lack them.
  * A dry run writes nothing; the same file again adds nothing; a merged person's links follow them.
- * A file staged by the pipeline waits in genealogy/ until it is imported, and who its individuals
+ * A file staged by the pipeline waits in its category until it is imported, and who its individuals
  * are can be chosen before.
  */
 
@@ -388,13 +388,16 @@ Deno.test({
       assertEquals(again.source, result.source);
     });
 
-    await t.step('a staged file waits in genealogy/, read with choices, and is imported as chosen', async () => {
+    await t.step('a staged file waits in its category, read with choices, and is imported as chosen', async () => {
       const staged = await stage('family.ged', FAMILY);
       const waiting = await client.execJson<GedcomStageResult>(`gedcom-stage ${staged}`);
-      assertEquals(waiting, { path: '/home/admin/staging/genealogy/family.ged', individuals: 3, families: 1 });
-      assertEquals(await ctx.vfs.exists(ADMIN_ACCESS, staged), false);
+      assertEquals(waiting, { path: staged, individuals: 3, families: 1 });
       assertEquals((await ctx.vfs.get(ADMIN_ACCESS, waiting.path)).attrs.mimetype, 'application/x-gedcom');
-      assertEquals((await client.execJson<StagingStatus>('staging status')).genealogyWaiting, 1);
+      const trees = async () => {
+        const status = await client.execJson<StagingStatus>('staging status');
+        return status.categories.flatMap((category) => category.waiting.trees);
+      };
+      assertEquals(await trees(), [staged]);
 
       // Of a like name, with a word the file does not have: suggested for Clara, never taken.
       await cmd.shouldSucceed(`person-create ${PEOPLE_ROOT}/clara-c --name 'Clara Cee Wrenfield'`);
@@ -431,7 +434,7 @@ Deno.test({
       assertEquals(result.skipped.find((s) => s.xref === '@I3@')?.reason, 'left out');
       assertEquals(result.source, `${GENEALOGY_SOURCES}/family.ged`);
       assertEquals(await ctx.vfs.exists(ADMIN_ACCESS, `${PEOPLE_ROOT}/clara-wrenfield`), false);
-      assertEquals((await client.execJson<StagingStatus>('staging status')).genealogyWaiting, 0);
+      assertEquals(await trees(), []);
     });
 
     await t.step('a file with no individuals is refused and left where it is', async () => {

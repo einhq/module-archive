@@ -50,7 +50,7 @@ export const handle = { fullBleed: true, signedIn: true };
 
 /**
  * `/staging`: the reader's private staging area. Without `?c=` it is the overview of its
- * categories, or with only one category that category's page. A category's page (`?c=<name>`) has
+ * categories, however many there are. A category's page (`?c=<name>`) has
  * Files, its folders and files (`?dir=`), the tab it opens on; Sort, the stream of its suggested
  * groups to decide one by one (`?tab=sort`, `?g=` the group under the cursor), whose lane
  * (`?lane=`) and order (`?order=new`) are chosen at the right of the header's tabs; Duplicates, its
@@ -58,7 +58,8 @@ export const handle = { fullBleed: true, signedIn: true };
  * it. Its header's back link leads to Staging, and on Files inside a folder to the folder above
  * the one on screen, which then names the page; its Upload adds files to today's folder of the
  * category, and a drop on it folders and all; its Edit renames or removes the category. The
- * overview uploads nothing: its one action is New category.
+ * overview has no Upload: its one action is New category, and files dropped on it go into the
+ * category whose tile they are dropped on.
  */
 export default function StagingPage() {
   useSignals();
@@ -68,19 +69,12 @@ export default function StagingPage() {
 }
 
 function Staging({ user }: { user: string }) {
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const location = useLocation();
   const status = useStagingStatus(user);
   const { data, refetch } = status;
   const slug = searchParams.get('c');
   const category = slug ? data?.categories.find((each) => each.name === slug) : undefined;
-
-  // With one category there is nothing to choose between: its page stands in for the overview.
-  const only = data?.initialized && data.categories.length === 1 ? data.categories[0].name : undefined;
-  useEffect(() => {
-    if (!slug && only) setSearchParams({ c: only }, { replace: true, state: location.state });
-  }, [slug, only, setSearchParams, location.state]);
 
   // A category made since the status was read (in a dialog, or from a terminal) is read once more.
   const askedFor = useRef<string | null>(null);
@@ -94,8 +88,8 @@ function Staging({ user }: { user: string }) {
   const open = useCallback((name: string | null) => navigate(name ? categoryRoute(name) : '/staging'), [navigate]);
 
   if (status.error && !data) return <Alert color='red' m='lg'>{status.error.message}</Alert>;
-  if (!data || (!slug && only) || (slug && !category && (status.loading || askedFor.current !== slug))) return <PageLoader label='Reading your staging area…' />;
-  if (!slug) return <Overview status={data} eta={status.eta} onOpen={open} />;
+  if (!data || (slug && !category && (status.loading || askedFor.current !== slug))) return <PageLoader label='Reading your staging area…' />;
+  if (!slug) return <Overview status={data} eta={status.eta} onOpen={open} onUploaded={refetch} />;
   if (!category) {
     return (
       <Alert color='yellow' m='lg' title={`No category ${slug}`}>
@@ -118,9 +112,10 @@ type OverviewProps = {
   status: StagingStatus;
   eta: Record<string, number | undefined>;
   onOpen: (category: string) => void;
+  onUploaded: () => void;
 };
 
-function Overview({ status, eta, onOpen }: OverviewProps) {
+function Overview({ status, eta, onOpen, onUploaded }: OverviewProps) {
   return (
     <>
       <EntityDetailHeader
@@ -133,7 +128,7 @@ function Overview({ status, eta, onOpen }: OverviewProps) {
         }}
       />
       <Box py='lg'>
-        <CategoryOverview status={status} eta={eta} onOpen={onOpen} />
+        <CategoryOverview status={status} eta={eta} onOpen={onOpen} onUploaded={onUploaded} />
       </Box>
     </>
   );
@@ -189,12 +184,11 @@ function CategoryPage({ user, status, category, refetchStatus }: CategoryPagePro
     refetchGroups();
   }, [refetchStatus, refetchGroups]);
 
-  // GPX and GEDCOM files wait outside every category, to be sorted like what arrives in the default
-  // category: its Sort tab heads its groups with a card for each, as does a category that is the only one.
-  const waiting = (category.name === status.defaultCategory || status.categories.length === 1) && (
+  // GPX and GEDCOM files wait in their category outside its groups: its Sort tab heads them with a card for each kind.
+  const waiting = (
     <>
-      {status.routesWaiting > 0 && <RoutesCard user={user} onChanged={refetchStatus} />}
-      <GenealogyCard count={status.genealogyWaiting} />
+      {category.waiting.routes.length > 0 && <RoutesCard paths={category.waiting.routes} onChanged={refetchStatus} />}
+      <GenealogyCard category={category.name} count={category.waiting.trees.length} />
     </>
   );
 
@@ -285,7 +279,7 @@ function CategoryPage({ user, status, category, refetchStatus }: CategoryPagePro
             </Tabs.Tab>
             <Tabs.Tab value='sort' leftSection={<TablerIcon name='arrows-sort' size={16} />}>
               <Group gap={6}>
-                Sort <Count value={groupCount} />
+                Sort <Count value={groupCount === undefined ? undefined : groupCount + category.waiting.routes.length + category.waiting.trees.length} />
               </Group>
             </Tabs.Tab>
             <Tabs.Tab value='duplicates' leftSection={<TablerIcon name='copy' size={16} />}>

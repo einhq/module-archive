@@ -1,14 +1,14 @@
 import type { GpxInfo, TrackEntry, TrackStageResult } from '@archive/location/api';
-import { stagingRoots } from '@archive/staging/paths';
+import { parseStagedPath } from '@archive/staging/paths';
 import { formatRange, TablerIcon } from '@ein/ui/components';
-import { useCommand, usePhone } from '@ein/ui/hooks';
-import { formatBytes, type NodeChildEntry, shq } from '@ein/ui/lib';
+import { usePhone } from '@ein/ui/hooks';
+import { formatBytes, shq } from '@ein/ui/lib';
 import { execCommand, notify } from '@ein/ui/signals';
 import { ActionIcon, Alert, Box, Button, Checkbox, Group, Menu, SimpleGrid, Text, Tooltip } from '@mantine/core';
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { isGpx } from '../../location/components/RouteImport.tsx';
 import { useTracks } from '../../location/hooks/useTracks.ts';
+import { NODES_VIEW } from '../lib/folders.ts';
 import { frameStyle, SECTION_METRICS } from './GroupSection.tsx';
 
 /** How many devices get a button of their own; the rest are in the menu beside them. */
@@ -41,26 +41,37 @@ const fileFacts = (name: string, size: number | undefined, info: GpxInfo | undef
 const files = (n: number): string => n === 1 ? '1 GPX file' : `${n.toLocaleString()} GPX files`;
 
 type Props = {
-  /** Whose staging area's `routes/` it lists. */
-  user: string;
-  /** Some files joined a track and left `routes/`. */
+  /** The category's GPX files that wait for a device (`StagingWaiting.routes`), by path. */
+  paths: string[];
+  /** Some files joined a track and left the category. */
   onChanged: () => void;
 };
 
+/** A file's name, the last segment of its path. */
+const nameOf = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
+
+/** The category page's Nodes view of the folder a staged file is in. */
+const folderRoute = (path: string): string => {
+  const place = parseStagedPath(path);
+  const params = new URLSearchParams({ c: place?.category ?? '' });
+  const dir = place?.rest.includes('/') ? place.rest.slice(0, place.rest.lastIndexOf('/')) : '';
+  if (dir) params.set('dir', dir);
+  params.set('view', NODES_VIEW);
+  return `/staging?${params}`;
+};
+
 /**
- * The GPX files waiting in the reader's staging area (`routes/`, where `track-stage` keeps a
- * staged one that names no device it knows), as a card at the head of the Sort stream, framed like
+ * The GPX files waiting in a category (where `track-stage` leaves a staged one that names no
+ * device it knows, marked `trackPending`), as a card at the head of its Sort stream, framed like
  * a group's. Its header has a button per device (the few last heard from, the rest in its menu), which adds
  * the checked files' routes, or all of them when none is checked, to that device's track
  * (`track-stage --track`), one file after another. Each file is a line with what it says of
  * itself (`gpx-info`, read once the card is shown). A file that fails is named with why; nothing
  * is drawn when no file waits.
  */
-export function RoutesCard({ user, onChanged }: Props) {
+export function RoutesCard({ paths, onChanged }: Props) {
   const phone = usePhone();
   const navigate = useNavigate();
-  const routesPath = stagingRoots(user).routesPath;
-  const listing = useCommand<NodeChildEntry[]>(`ls -l ${shq(routesPath)}`);
   const { tracks } = useTracks();
   const [infos, setInfos] = useState<ReadonlyMap<string, GpxInfo>>(() => new Map());
   const [checked, setChecked] = useState<ReadonlySet<string>>(() => new Set());
@@ -68,60 +79,52 @@ export function RoutesCard({ user, onChanged }: Props) {
   const [adding, setAdding] = useState<{ track: string; done: number; of: number } | null>(null);
   const [errors, setErrors] = useState<string[]>([]);
 
-  const entries = useMemo(
-    () =>
-      (listing.data ?? [])
-        .filter((entry) => entry.node.type === 'file' && isGpx(entry.name))
-        .sort((a, b) => a.name.localeCompare(b.name)),
-    [listing.data],
-  );
-  const pathOf = (name: string) => `${routesPath}/${name}`;
-  const names = entries.map((entry) => entry.name).join('\n');
+  const entries = useMemo(() => paths.map((path) => ({ path, name: nameOf(path) })), [paths]);
+  const joined = paths.join('\n');
 
   // What each file says of itself, a few reads at a time; a file that cannot be read says why.
   useEffect(() => {
     let live = true;
-    const queue = names ? names.split('\n') : [];
+    const queue = joined ? joined.split('\n') : [];
     const next = async (): Promise<void> => {
-      const name = queue.shift();
-      if (!name || !live) return;
-      const path = pathOf(name);
+      const path = queue.shift();
+      if (!path || !live) return;
       const info = await execCommand<GpxInfo[]>(`gpx-info ${shq(path)}`)
         .then(([answer]) => answer)
         .catch((err): GpxInfo => ({ path, error: err instanceof Error ? err.message : String(err) }));
-      if (live) setInfos((previous) => new Map(previous).set(name, info));
+      if (live) setInfos((previous) => new Map(previous).set(path, info));
       return next();
     };
     void Promise.all(Array.from({ length: READS }, next));
     return () => {
       live = false;
     };
-  }, [names, routesPath]);
+  }, [joined]);
 
   if (entries.length === 0) return null;
 
-  const acting = checked.size > 0 ? entries.filter((entry) => checked.has(entry.name)) : entries;
+  const acting = checked.size > 0 ? entries.filter((entry) => checked.has(entry.path)) : entries;
   const of = checked.size > 0 ? `the ${files(acting.length)} checked` : entries.length === 1 ? 'the GPX file' : `all ${files(entries.length)}`;
   const known = [...infos.values()].filter((info): info is Extract<GpxInfo, { points: number }> => !('error' in info));
   const starts = known.map((info) => info.start).filter((at): at is string => !!at).sort();
   const ends = known.map((info) => info.end ?? info.start).filter((at): at is string => !!at).sort();
   const range = starts.length > 0 ? formatRange(starts[0], ends[ends.length - 1]) : '';
-  const bytes = entries.reduce((sum, entry) => sum + (entry.node.attrs.size ?? 0), 0);
+  const bytes = known.reduce((sum, info) => sum + info.size, 0);
   const shown = showAll ? entries : entries.slice(0, SHOWN);
 
   const add = async (track: TrackEntry) => {
-    const batch = acting.map((entry) => entry.name);
+    const batch = acting.map((entry) => entry.path);
     setErrors([]);
     setAdding({ track: track.path, done: 0, of: batch.length });
     const failed: string[] = [];
     let points = 0;
-    for (const [index, name] of batch.entries()) {
+    for (const [index, path] of batch.entries()) {
       try {
-        const result = await execCommand<TrackStageResult>(`track-stage ${shq(pathOf(name))} --track ${shq(track.path)}`);
+        const result = await execCommand<TrackStageResult>(`track-stage ${shq(path)} --track ${shq(track.path)}`);
         if (result.status === 'imported') points += result.imported;
-        else failed.push(`${name}: ${result.reason}`);
+        else failed.push(`${nameOf(path)}: ${result.reason}`);
       } catch (err) {
-        failed.push(`${name}: ${err instanceof Error ? err.message : String(err)}`);
+        failed.push(`${nameOf(path)}: ${err instanceof Error ? err.message : String(err)}`);
       }
       setAdding({ track: track.path, done: index + 1, of: batch.length });
     }
@@ -130,14 +133,13 @@ export function RoutesCard({ user, onChanged }: Props) {
     setChecked(new Set());
     const added = batch.length - failed.length;
     if (added > 0) notify({ message: `${files(added)} added to ${track.name}: ${points.toLocaleString()} new points` });
-    void listing.refetch();
     onChanged();
   };
 
-  const toggle = (name: string) =>
+  const toggle = (path: string) =>
     setChecked((previous) => {
       const next = new Set(previous);
-      if (!next.delete(name)) next.add(name);
+      if (!next.delete(path)) next.add(path);
       return next;
     });
 
@@ -174,7 +176,7 @@ export function RoutesCard({ user, onChanged }: Props) {
             size='xs'
             checked={checked.size === entries.length}
             indeterminate={checked.size > 0 && checked.size < entries.length}
-            onChange={() => setChecked(checked.size === entries.length ? new Set() : new Set(entries.map((entry) => entry.name)))}
+            onChange={() => setChecked(checked.size === entries.length ? new Set() : new Set(entries.map((entry) => entry.path)))}
             aria-label='Check every file'
             styles={{ input: { cursor: 'pointer' } }}
           />
@@ -211,7 +213,7 @@ export function RoutesCard({ user, onChanged }: Props) {
                     <Menu.Divider />
                   </>
                 )}
-                <Menu.Item leftSection={<TablerIcon name='list-tree' size={14} />} onClick={() => navigate('/staging/routes')}>
+                <Menu.Item leftSection={<TablerIcon name='list-tree' size={14} />} onClick={() => navigate(folderRoute(entries[0].path))}>
                   Open the files
                 </Menu.Item>
               </Menu.Dropdown>
@@ -221,20 +223,20 @@ export function RoutesCard({ user, onChanged }: Props) {
 
         <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing='xs' verticalSpacing={4}>
           {shown.map((entry) => {
-            const info = infos.get(entry.name);
+            const info = infos.get(entry.path);
             const error = info && 'error' in info ? info.error : undefined;
             return (
               <Checkbox
-                key={entry.name}
+                key={entry.path}
                 size='xs'
-                checked={checked.has(entry.name)}
-                onChange={() => toggle(entry.name)}
+                checked={checked.has(entry.path)}
+                onChange={() => toggle(entry.path)}
                 styles={{ body: { alignItems: 'center' }, labelWrapper: { minWidth: 0 }, input: { cursor: 'pointer' }, label: { cursor: 'pointer' } }}
                 label={
                   <Group gap={6} wrap='nowrap' style={{ minWidth: 0 }}>
                     <Text size='sm' truncate style={{ flexShrink: 0, maxWidth: '50%' }}>{entry.name}</Text>
                     <Text size='xs' c={error ? 'red.4' : 'dimmed'} truncate title={error}>
-                      {error ?? fileFacts(entry.name, entry.node.attrs.size, info)}
+                      {error ?? fileFacts(entry.name, info && !('error' in info) ? info.size : undefined, info)}
                     </Text>
                   </Group>
                 }

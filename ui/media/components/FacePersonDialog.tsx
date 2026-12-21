@@ -203,7 +203,7 @@ export function FacePersonDialog(
             />
           )}
           <Group wrap='nowrap' align='flex-end'>
-            <FaceCrop facePath={face.facePath} size={72} alt={face.personName ?? 'Face'} />
+            <FaceCrop facePath={face.facePath} version={face.cropVersion} size={72} alt={face.personName ?? 'Face'} />
             <Box flex={1}>
               <QuickName
                 form

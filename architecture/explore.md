@@ -392,12 +392,17 @@ is only one): a card per category, one to a line, that opens its page, with a `S
 (`lib/overview.ts`: being prepared, to sort, needs a date, other files) and the stages of what is on
 its way in (`categoryStages`, drawn by `ArrivalStages`): arriving, the uploads into it from this
 browser (`uploadsUnder` its path); being prepared, `counts.indexing`; being grouped, the read media
-(`counts.indexed`) no group holds yet (`organizer.members`). The overview takes no files, and its
-header's one action is New category; uploads are a category page's.
+(`counts.indexed`) no group holds yet (`organizer.members`). The overview has no Upload, and its
+header's one action is New category: files dragged over it raise a tile per category
+(`UploadDropzone` with `targets`), and those dropped on one go into its upload folder of today,
+folders and all.
 The overview lists only the categories: the folders of the default category that look like one
 source (`staging detect`) are on its Files tab, each with a move into a category the reader picks
-(`MoveDialog`) and a new category for it (`/staging/categories/new?move=<path>&label=<source>`), and the GPX and GEDCOM files waiting outside every
-category on its page. One `useStagingStatus` reads that status for the
+(`MoveDialog`) and a new category for it (`/staging/categories/new?move=<path>&label=<source>`), and
+the GPX and GEDCOM files waiting in a category (`waiting` in its status) head its Sort tab, a card
+for each kind: `RoutesCard`, which gives the checked files to a device, and `GenealogyCard`, which
+opens `/staging/genealogy?c=<category>`, the family-tree page, to say who each person is and import
+the file. One `useStagingStatus` reads that status for the
 page and its dialogs: again when a dialog changed the area (`refreshStagingStatus`), when an upload
 into it is done, and every 30 s while files are uploading into it or being prepared and the page is
 visible, or ten times as long as the last read took when that is longer; between reads it measures how fast they are prepared, for the "about 2 h" a card
@@ -408,7 +413,7 @@ dialog's buttons, which only an empty category other than the default allows). F
 shared to EiN land on `/staging/receive` (the `share.receive` panel), which queues them into the
 default category's upload folder of today and opens its page. A category's page shows no
 progress of its own: its title is the category's name, under a back link (`BackLink`, `← Staging`,
-the eyebrow of the routes and family-tree pages too) to Staging, and on Files inside a folder the
+the eyebrow of the family-tree page too, leading back to its category) to Staging, and on Files inside a folder the
 folder's name, the back link leading to the folder above it, or the category at the first level.
 Its header has Upload, files into its upload folder of today (a drop anywhere on the page keeps the
 folders dropped, `keepFolders`), and Edit; its ⋮ has Keyboard shortcuts, and

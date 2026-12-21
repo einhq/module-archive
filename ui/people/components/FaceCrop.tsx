@@ -1,12 +1,14 @@
 import { Center, Image } from '@mantine/core';
 import { TablerIcon } from '@ein/ui/components';
 import { type MouseEvent, useEffect, useState } from 'react';
-import { bust, fileUrl, versionOf } from '@ein/ui/lib';
+import { fileUrl, versionedUrl } from '@ein/ui/lib';
 import { FACE_CROP_NAME } from '../lib/face-crop.ts';
 
 type Props = {
   /** The face region; its crop is the child `image.avif`. Empty shows the fallback. */
   facePath: string;
+  /** The crop's version from the list that named the face (`cropVersion`), so a crop cut again is fetched again. */
+  version?: string;
   size: number;
   alt: string;
   /**
@@ -35,9 +37,10 @@ type Props = {
  * dimensions, crops live in the volatile storage tier and can be evicted, and some faces'
  * crops are stored under a name other than this one. A missing crop is normal.
  */
-export function FaceCrop({ facePath, size, alt, onClick, title, lazy, selected }: Props) {
+export function FaceCrop({ facePath, version, size, alt, onClick, title, lazy, selected }: Props) {
   const [failed, setFailed] = useState(false);
-  const versionedSrc = facePath ? bust(`${fileUrl(facePath)}/${FACE_CROP_NAME}`, versionOf(facePath)) : '';
+  const cropPath = `${facePath}/${FACE_CROP_NAME}`;
+  const versionedSrc = facePath ? versionedUrl(fileUrl(cropPath), { path: cropPath, version }) : '';
 
   useEffect(() => setFailed(false), [versionedSrc]);
 

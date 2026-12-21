@@ -116,6 +116,7 @@ import { VideoPlayer } from './VideoPlayer.tsx';
 import { formatTakenParts, type TakenParts, timeSourceLabel, viewerLocalTime } from '../lib/capture-time.ts';
 import { qualifiedDate } from '@archive/people/date-qualifier';
 import { requestAlbumMediaRefresh } from '../signals/album.ts';
+import { FACE_CROP_NAME } from '../../people/lib/face-crop.ts';
 import { aheadImage } from '../lib/ahead-image.ts';
 import type { TranscriptEdit } from '../lib/line-speakers.ts';
 import { screenSlideshowRoute, slideshowFromSearch, slideshowKeys, type SlideshowMode, withoutSlideshowSearch } from '../lib/slideshow-search.ts';
@@ -1249,7 +1250,9 @@ export function MediaLightbox() {
     try {
       const encoded = [box.x, box.y, box.width, box.height].map((value) => value.toFixed(6)).join(',');
       const result = await execCommand<{ cropError?: string }>(`face-set-box ${shq(facePath)} --box ${encoded}`);
-      bumpDerivativeVersion(facePath);
+      // The crop was cut again at its old URL; this tab asks for it anew before the lists that name
+      // it are read again with its new `cropVersion`.
+      bumpDerivativeVersion(`${facePath}/${FACE_CROP_NAME}`);
       await refetch();
       if (result.cropError) {
         setFaceMessage({ color: 'orange', text: 'Face box updated; its preview crop still needs regeneration.' });

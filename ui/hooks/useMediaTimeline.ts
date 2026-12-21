@@ -1,7 +1,7 @@
 import { effect } from '@preact/signals-react';
 import { useCallback, useEffect, useMemo } from 'react';
 import { albumMediaList, currentMediaIndex, MediaItem, openMediaAt } from '@ein/ui/signals';
-import { ScrollRoot, type SearchOutcome, searchResultToMediaItem, useLoadMoreSentinel, useSearch } from '@ein/ui/hooks';
+import { ScrollRoot, type SearchOutcome, searchResultToMediaItem, useLoadMoreSentinel, useSearch, type UseSearchResult } from '@ein/ui/hooks';
 import { bucketByDate, type DateBucket, SearchFilters, SearchKind } from '@ein/ui/lib';
 import { mediaTimelineSearchRequest } from '../lib/media-timeline-request.ts';
 
@@ -86,6 +86,8 @@ type UseMediaTimelineResult = {
   openAt: (index: number) => void;
   /** Drop items by path without resetting paging — for media that was deleted. */
   removeItems: (paths: string[]) => void;
+  /** Change or drop items by path without resetting paging — for media whose access changed (`useSearch`'s `updateResults`). */
+  updateItems: UseSearchResult['updateResults'];
   /** Re-run from the first page. For changes that reorder, which pruning cannot express. */
   reload: () => void;
   /** True while the anchor has left media out of reach above the top of the list. */
@@ -114,14 +116,15 @@ export function useMediaTimeline(opts: UseMediaTimelineOptions): UseMediaTimelin
   const { under, within, granularity = 'month', pageSize = 60, browseAll = false, scrollRoot = null } = opts;
   const { filters: merged, anchor, layout } = mediaTimelineSearchRequest(opts);
 
-  const { results, loading, error, hasMore, loadMore, removeResults, reload, hasNewer, anchorIndex, answeredAnchor, topSentinelRef, seams, outcome } = useSearch({
-    ...merged,
-    limit: pageSize,
-    browseAll,
-    anchor,
-    scrollRoot,
-    layout,
-  });
+  const { results, loading, error, hasMore, loadMore, removeResults, updateResults, reload, hasNewer, anchorIndex, answeredAnchor, topSentinelRef, seams, outcome } =
+    useSearch({
+      ...merged,
+      limit: pageSize,
+      browseAll,
+      anchor,
+      scrollRoot,
+      layout,
+    });
 
   const items = useMemo(() => results.map(searchResultToMediaItem), [results]);
 
@@ -175,6 +178,7 @@ export function useMediaTimeline(opts: UseMediaTimelineOptions): UseMediaTimelin
     sentinelRef,
     openAt,
     removeItems: removeResults,
+    updateItems: updateResults,
     reload,
     hasNewer,
     anchorIndex,

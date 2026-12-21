@@ -8,15 +8,16 @@
  *   albums/<category>/.organizer, .request
  *                             the organizer's checkpoint, and a request for a run of it
  *   journal/                  decisions made in staging
- *   routes/                   GPX files waiting for the device they belong to
- *   genealogy/                GEDCOM files waiting to be matched to the archive's people and imported
  * ```
+ *
+ * A GPX file waiting for its device and a GEDCOM file waiting to be imported stay in the category
+ * they were staged in, like every other file.
  *
  * Pure and import-free but for `@ein/paths`, so pages, bins and other modules can import it.
  */
 import { homePath as homeOf, HOMES_PATH } from '@ein/paths';
 
-/** The category every staging area has, which cannot be removed: where uploads go by default. */
+/** The category every staging area has, which cannot be removed: the one made first. */
 export const DEFAULT_CATEGORY = 'inbox';
 
 /** What `staging category --create` accepts as a category's name; one adopted by `staging init` keeps its own. */
@@ -39,7 +40,7 @@ export const ORGANIZER_REQUEST = '.request';
 export const STAGING_PROCESSING = ['archive', 'renditions', 'picture-vectors', 'fingerprints', 'transcripts'];
 
 /** The directories directly under `staging/`, each made by `staging init`. */
-export const STAGING_DIRS = ['files', 'albums', 'journal', 'routes', 'genealogy'] as const;
+export const STAGING_DIRS = ['files', 'albums', 'journal'] as const;
 
 type StagingRoots = {
   homePath: string;
@@ -47,8 +48,6 @@ type StagingRoots = {
   filesPath: string;
   albumsPath: string;
   journalPath: string;
-  routesPath: string;
-  genealogyPath: string;
 };
 
 /** Where `user`'s staging area and its directories are. Throws for a name that is not one path segment. */
@@ -62,8 +61,6 @@ export const stagingRoots = (user: string): StagingRoots => {
     filesPath: `${stagingPath}/files`,
     albumsPath: `${stagingPath}/albums`,
     journalPath: `${stagingPath}/journal`,
-    routesPath: `${stagingPath}/routes`,
-    genealogyPath: `${stagingPath}/genealogy`,
   };
 };
 

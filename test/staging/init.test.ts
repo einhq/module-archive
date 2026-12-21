@@ -1,9 +1,10 @@
 /**
  * `staging init` on a staging area from before categories: loose files in `files/`, a folder
  * there, groups loose in `albums/` linking to the loose files, a relation from a library file to a
- * staged one, a link from the home, and GPX files waiting for a device. Afterwards the files are
- * in the default category's loose batch, the folder is a category, the groups are the default
- * category's, the waiting GPX files are in `routes/`, every link still resolves, and `staging/` is
+ * staged one, a link from the home, and GPX files waiting for a device. Afterwards the loose files,
+ * a waiting GPX file among them, are in the default category's loose batch, the folder is a
+ * category with its waiting GPX file where it was, the groups are the default category's, every
+ * link still resolves, and `staging/` is
  * unlisted and wants no `text`. A dry run changes nothing; a second run finds nothing to do; a lost
  * mark is reported
  * by `staging check` and put back by the layout alone; `--idle-minutes` leaves a file changed
@@ -78,10 +79,9 @@ Deno.test({ name: 'staging init', sanitizeResources: false, sanitizeOps: false }
     const expected = (dryRun: boolean): Partial<StagingInitAnswer['users'][number]> => ({
       user: 'anna',
       adopted: [`${FILES}/legacy`],
-      moved: 2,
+      moved: 3,
       movedTo: BATCH,
       groups: 1,
-      routes: 2,
       ...(dryRun ? { relinked: 0 } : {}),
       failed: [],
     });
@@ -93,7 +93,7 @@ Deno.test({ name: 'staging init', sanitizeResources: false, sanitizeOps: false }
       assertEquals(answer!.dryRun, true);
       const [user] = answer!.users;
       assertEquals({ ...user, created: undefined, repaired: undefined }, { ...user, ...expected(true), created: undefined, repaired: undefined });
-      for (const path of [`${FILES}/inbox`, BATCH, `${STAGING}/journal`, `${STAGING}/routes`, `${ALBUMS}/inbox`, `${ALBUMS}/legacy`]) {
+      for (const path of [`${FILES}/inbox`, BATCH, `${STAGING}/journal`, `${ALBUMS}/inbox`, `${ALBUMS}/legacy`]) {
         assert(user.created.includes(path), path);
       }
       assert(user.repaired.includes(STAGING), 'staging/ is to be marked unlisted');
@@ -116,7 +116,9 @@ Deno.test({ name: 'staging init', sanitizeResources: false, sanitizeOps: false }
       assertEquals(await vfs.exists(ADMIN_ACCESS, `${FILES}/legacy/old.jpg`), true);
       assertEquals((await client.execJson<string[]>(`ls ${FILES}`)).sort(), ['inbox', 'legacy']);
       assertEquals((await client.execJson<string[]>(`ls ${ALBUMS}`)).sort(), ['inbox', 'legacy']);
-      assertEquals((await client.execJson<string[]>(`ls ${STAGING}/routes`)).sort(), ['hike.gpx', 'walk.gpx']);
+      assertEquals(await vfs.exists(ADMIN_ACCESS, `${BATCH}/hike.gpx`), true);
+      assertEquals(await vfs.exists(ADMIN_ACCESS, `${FILES}/legacy/deep/walk.gpx`), true);
+      assertEquals((await client.execJson<string[]>(`ls ${STAGING}`)).sort(), ['albums', 'files', 'journal']);
     });
 
     await t.step('the groups link to the files where they now are, and still read as generated', async () => {
@@ -141,7 +143,7 @@ Deno.test({ name: 'staging init', sanitizeResources: false, sanitizeOps: false }
     });
 
     await t.step('every directory is the home owner’s and private, and the default category is the inbox', async () => {
-      for (const path of [STAGING, FILES, ALBUMS, `${STAGING}/journal`, `${STAGING}/routes`, `${FILES}/inbox`, `${FILES}/legacy`, BATCH, `${ALBUMS}/inbox`]) {
+      for (const path of [STAGING, FILES, ALBUMS, `${STAGING}/journal`, `${FILES}/inbox`, `${FILES}/legacy`, BATCH, `${ALBUMS}/inbox`]) {
         const props = (await vfs.get(ADMIN_ACCESS, path)).props;
         assertEquals([props.uid, props.gid, props.mode & 0o7777], [home.props.uid, home.props.gid, 0o700], path);
       }
@@ -168,7 +170,6 @@ Deno.test({ name: 'staging init', sanitizeResources: false, sanitizeOps: false }
         movedTo: null,
         recent: 0,
         groups: 0,
-        routes: 0,
         relinked: 0,
         failed: [],
       }]);

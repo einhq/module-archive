@@ -53,7 +53,8 @@ import { canWrite, filtersFromParams, isGuest, type MentionChoices, type Mention
 import { usePeople } from '../../people/hooks/usePeople.ts';
 import { useLocations } from '../../location/hooks/useLocations.ts';
 import { LOCATIONS_ROOT } from '@archive/paths';
-import { currentUser, execCommand, isOwnPrivateMedia, makeNotPrivate, mayMakePrivate, notify, openMakePrivate, sharingChanged } from '@ein/ui/signals';
+import type { MediaDetails } from '@archive/media/api';
+import { currentUser, execCommand, isOwnPrivateMedia, makeNotPrivate, mayMakePrivate, type MediaItem, notify, openMakePrivate, sharingChanged } from '@ein/ui/signals';
 
 /**
  * The per-signal breakdown behind the overall match, in the order it is worth
@@ -73,8 +74,8 @@ type AlbumTab = typeof TABS[number];
 
 const isTab = (value: string | null): value is AlbumTab => value !== null && (TABS as readonly string[]).includes(value);
 
-/** What an `@` in the album's search box picks. Not an album: the search stays in this one. */
-const MENTION_KINDS: readonly MentionKind[] = ['person', 'location', 'label'];
+/** What an `@` in the album's search box picks, `@hidden` among it. Not an album: the search stays in this one. */
+const MENTION_KINDS: readonly MentionKind[] = ['person', 'location', 'label', 'filter'];
 
 export const handle = { fullBleed: true };
 
@@ -221,12 +222,24 @@ export default function AlbumDetailPage() {
   // The chip under the title says how the album is shared, and the locks on its tiles which of
   // what it holds has its own access; both are read again when the sharing of the album, of a
   // folder above it, or of something in it changes.
+  // What a change to the selected media takes: each one, and every photo folded under a stack's
+  // front, which the album shows as the front alone.
+  const withStacks = useCallback(async (selected: MediaItem[]): Promise<string[]> => {
+    const members = await Promise.all(selected.map(async (item) => {
+      if (!item.stackCount || item.stackCount < 2) return [item.path];
+      const details = await execCommand<MediaDetails>(`media-details ${shq(item.path)} --album ${shq(item.stackAlbumPath ?? albumPath)}`).catch(() => null);
+      return [item.path, ...details?.albumStack?.members.map((member) => member.path) ?? []];
+    }));
+    return [...new Set(members.flat())];
+  }, [albumPath]);
+
+  // A change the grid made itself (`refresh`) is not read again: that would lose the scroll.
   const changed = sharingChanged.value;
   useEffect(() => {
     if (!changed) return;
     const above = changed.path === albumPath || albumPath.startsWith(`${changed.path}/`);
     if (above) refetchInfo();
-    if (above || changed.path.startsWith(`${albumPath}/`)) {
+    if (above || (changed.path.startsWith(`${albumPath}/`) && !changed.inPlace)) {
       setListChanges((n) => n + 1);
       refetchDirectories();
     }
@@ -463,7 +476,7 @@ export default function AlbumDetailPage() {
               markPinned={editable}
               onLoadingChange={setSearching}
               emptyMessage={searched ? 'Nothing in this album matches.' : directories.length > 0 ? 'No media here — open a folder above.' : 'This album is empty'}
-              selectionActions={({ selection, items, reload }) => (
+              selectionActions={({ selection, items, reload, refresh }) => (
                 <>
                   {/* A suggested album is the organizer's: its pictures are filed in the Sort stream. */}
                   {editable && !suggested && <MoveToAlbumAction selection={selection} items={items} album={albumPath} />}
@@ -473,8 +486,8 @@ export default function AlbumDetailPage() {
                   {info.type === 'album' && editable && <StackAction selection={selection} items={items} album={albumPath} />}
                   {info.type === 'album' && editable && <SetCoverAction selection={selection} items={items} owner={albumPath} />}
                   {info.type === 'album' && editable && <AccessSelectionAction selection={selection} items={items} album={{ path: albumPath, title: info.title }} />}
-                  {editable && !suggested && <PrivateSelectionAction selection={selection} items={items} />}
-                  {editable && !suggested && <HiddenSelectionAction selection={selection} items={items} />}
+                  {editable && !suggested && <PrivateSelectionAction selection={selection} items={items} expand={withStacks} onApplied={refresh} />}
+                  {editable && !suggested && <HiddenSelectionAction selection={selection} items={items} expand={withStacks} onApplied={refresh} />}
                 </>
               )}
             />

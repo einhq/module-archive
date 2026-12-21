@@ -676,7 +676,7 @@ export function MediaSidebar(
                   followed={followedFace}
                   onChanged={result.refetch}
                 >
-                  <FaceCrop facePath={face.facePath} size={32} alt={face.personName ?? 'Unidentified'} lazy />
+                  <FaceCrop facePath={face.facePath} version={face.cropVersion} size={32} alt={face.personName ?? 'Unidentified'} lazy />
                   <Anchor size='sm' style={{ flex: 1, wordBreak: 'break-word' }} onClick={ask}>
                     {face.personName ?? 'Unidentified'}
                   </Anchor>

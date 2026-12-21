@@ -650,6 +650,7 @@ const readPeople = async (
       // editable box. It may still contribute identity below if it carries one.
       const activeFaceBox = face.node.attrs.transferredTo ? undefined : faceBox;
       const facePath = `${regionsPathOf(path)}/${face.name}`;
+      const cropVersion = typeof face.node.attrs.cropVersion === 'string' ? { cropVersion: face.node.attrs.cropVersion } : {};
       const hasFace = embeddings.has(face.node.id);
       const personId = face.node.attrs.personId;
       // A video's face: the moment its box is of, when it is on screen, and whether it has a
@@ -668,8 +669,8 @@ const readPeople = async (
       // person (`assignLocked`) is kept, so nothing puts it back, and not shown.
       const unplaced = () => {
         if (!activeFaceBox || face.node.attrs.assignLocked === true) return;
-        faces.push({ faceId: face.node.id, facePath, faceBox: activeFaceBox, hasFace, ...when });
-        unknownFaces.push({ faceId: face.node.id, facePath, faceBox: activeFaceBox });
+        faces.push({ faceId: face.node.id, facePath, ...cropVersion, faceBox: activeFaceBox, hasFace, ...when });
+        unknownFaces.push({ faceId: face.node.id, facePath, ...cropVersion, faceBox: activeFaceBox });
       };
       if (!personId) {
         unplaced();
@@ -692,6 +693,7 @@ const readPeople = async (
         faces.push({
           faceId: face.node.id,
           facePath,
+          ...cropVersion,
           faceBox: activeFaceBox,
           hasFace,
           personId,
@@ -706,6 +708,7 @@ const readPeople = async (
         unknownFaces.push({
           faceId: face.node.id,
           facePath,
+          ...cropVersion,
           personId,
           personPath: target,
           personName: result.tag.name,

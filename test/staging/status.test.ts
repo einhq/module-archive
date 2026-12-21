@@ -1,8 +1,8 @@
 /**
  * `staging status` reads a staging area without writing to it: per category the staged originals
  * by kind from one aggregate (renditions and versions are not originals), with the exact copies
- * among them by where their originals lie, its label, today's upload folder, and the routes
- * waiting for a device.
+ * among them by where their originals lie, its label, today's upload folder, and the GPX files
+ * waiting for a device and GEDCOM files waiting to be imported in it.
  */
 import type { StagingStatus } from '@archive/staging/api';
 import { assertEquals, assertMatch } from '@std/assert';
@@ -22,7 +22,7 @@ Deno.test({ name: 'staging status', sanitizeResources: false, sanitizeOps: false
 
     await t.step('a staging area not set up reads as not initialized, and is not made', async () => {
       const status = await client.execJson<StagingStatus>('staging status --user anna');
-      assertEquals(status, { user: 'anna', initialized: false, stagingPath: STAGING, defaultCategory: 'inbox', categories: [], routesWaiting: 0, genealogyWaiting: 0 });
+      assertEquals(status, { user: 'anna', initialized: false, stagingPath: STAGING, defaultCategory: 'inbox', categories: [] });
       assertEquals(await vfs.exists(ADMIN_ACCESS, STAGING), false);
     });
 
@@ -53,7 +53,10 @@ Deno.test({ name: 'staging status', sanitizeResources: false, sanitizeOps: false
       ...read,
       duplicate: { inbox: 'anna', sha256: 'd'.repeat(64), at: '2026-10-16T10:00:00Z' },
     });
-    await file(`${STAGING}/routes/hike.gpx`, { mimetype: 'application/gpx+xml', size: 10, trackPending: true });
+    await cmd.shouldSucceed(`mkdir -p ${STAGING}/files/scans/trip`);
+    await file(`${STAGING}/files/scans/trip/hike.gpx`, { mimetype: 'application/gpx+xml', size: 10, trackPending: true });
+    await file(`${STAGING}/files/scans/tree.ged`, { mimetype: 'application/x-gedcom', size: 20 });
+    await file(`${STAGING}/files/scans/done.gpx`, { mimetype: 'application/gpx+xml', size: 30 });
 
     await t.step('each category is counted by kind, and the reading writes nothing', async () => {
       const seen: string[] = [];
@@ -69,16 +72,18 @@ Deno.test({ name: 'staging status', sanitizeResources: false, sanitizeOps: false
       }
       assertEquals(seen, []);
 
-      assertEquals([status.initialized, status.routesWaiting], [true, 1]);
+      assertEquals(status.initialized, true);
       assertEquals(status.categories.map((category) => category.name), ['inbox', 'scans']);
       const [inbox, scans] = status.categories;
       assertEquals(inbox.counts, { files: 4, other: 1, indexing: 1, indexed: 2, undated: 1, bytes: 1310, copies: { library: 1, inbox: 1 }, near: { library: 0, inbox: 0 } });
       assertEquals(inbox.albumsPath, `${STAGING}/albums/inbox`);
       assertEquals([inbox.label, inbox.organizer], ['Inbox', null]);
+      assertEquals(inbox.waiting, { routes: [], trees: [] });
       assertMatch(inbox.uploadPath, new RegExp(`^${STAGING}/files/inbox/upload-\\d{4}-\\d{2}-\\d{2}$`));
 
-      assertEquals(scans.counts, { files: 1, other: 0, indexing: 0, indexed: 1, undated: 1, bytes: 3000, copies: { library: 0, inbox: 0 }, near: { library: 0, inbox: 0 } });
+      assertEquals(scans.counts, { files: 1, other: 3, indexing: 0, indexed: 1, undated: 1, bytes: 3060, copies: { library: 0, inbox: 0 }, near: { library: 0, inbox: 0 } });
       assertEquals([scans.label, scans.settings], ['Box 3', { label: 'Box 3' }]);
+      assertEquals(scans.waiting, { routes: [`${STAGING}/files/scans/trip/hike.gpx`], trees: [`${STAGING}/files/scans/tree.ged`] });
     });
   } finally {
     client.close();

@@ -20,8 +20,6 @@ Deno.test('staging roots: every directory of the area, for a name that is one pa
     filesPath: '/home/person@example.com/staging/files',
     albumsPath: '/home/person@example.com/staging/albums',
     journalPath: '/home/person@example.com/staging/journal',
-    routesPath: '/home/person@example.com/staging/routes',
-    genealogyPath: '/home/person@example.com/staging/genealogy',
   });
   assertEquals(stagingRoots('gustaf.möller').filesPath, '/home/gustaf.möller/staging/files');
   assertThrows(() => stagingRoots(''));
@@ -44,7 +42,7 @@ Deno.test('parseStagedPath takes a path apart at every depth', () => {
     rest: 'upload-2026-10-16/Trip/IMG_1.jpg',
   });
   assertEquals(parseStagedPath('/home/anna/staging/albums/scans/box-3/'), { user: 'anna', area: 'albums', category: 'scans', rest: 'box-3' });
-  assertEquals(parseStagedPath('/home/anna/staging/routes/hike.gpx'), { user: 'anna', area: 'routes', rest: 'hike.gpx' });
+  assertEquals(parseStagedPath('/home/anna/staging/journal/01J'), { user: 'anna', area: 'journal', rest: '01J' });
   assertEquals(parseStagedPath('/home/anna/staging/notes.txt'), { user: 'anna', area: 'other', rest: '' });
   assertEquals(parseStagedPath('/home/anna/photos/IMG_1.jpg'), undefined);
   assertEquals(parseStagedPath('/archive/albums/trip/IMG_1.jpg'), undefined);
@@ -56,7 +54,7 @@ Deno.test('stagedPlace and groupsDirOf name the category of anything within one'
   assertEquals(stagedPlace('/home/anna/staging/files/inbox'), undefined);
   assertEquals(stagedPlace('/home/anna/staging/albums/inbox/day'), undefined);
   assertEquals(groupsDirOf('/home/anna/staging/files/scans/box-3/scan0001.tif'), '/home/anna/staging/albums/scans');
-  assertEquals(groupsDirOf('/home/anna/staging/routes/hike.gpx'), undefined);
+  assertEquals(groupsDirOf('/home/anna/staging/journal/01J'), undefined);
   // An entry loose in files/, outside every category, is staged but joins no groups.
   assertEquals(isStagedPath('/home/anna/staging/files/IMG_1.jpg'), true);
   assertEquals(groupsDirOf('/home/anna/staging/files/IMG_1.jpg'), undefined);

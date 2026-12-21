@@ -33,8 +33,8 @@ const person = (name: string, over: Partial<GedcomPlan['people'][string]> = {}):
 });
 
 const PLAN: GedcomPlan = {
-  file: '/home/anna/staging/genealogy/tree.ged',
-  source: '/home/anna/staging/genealogy/tree.ged',
+  file: '/home/anna/staging/files/inbox/upload-2026-11-01/tree.ged',
+  source: '/home/anna/staging/files/inbox/upload-2026-11-01/tree.ged',
   individuals: [
     indi('@I1@', 'Harold Wrenfield', { children: ['@I2@'], action: 'match', person: '/p/harold', how: 'name-date' }),
     indi('@I2@', 'Ruby Wrenfield', { parents: ['@I1@'], candidates: [{ person: '/p/ruby', score: 1 }, { person: '/p/ruby-2', score: 1 }] }),
