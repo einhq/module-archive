@@ -1,6 +1,6 @@
 import { CoverAvatar, Dialog, DialogActions, TablerIcon } from '@ein/ui/components';
 import { Box, Button, Divider, Group, ScrollArea, SegmentedControl, Stack, Text, UnstyledButton } from '@mantine/core';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { PEOPLE_ROOT } from '@archive/paths';
 import { execCommand, notify } from '@ein/ui/signals';
 import { shq } from '@ein/ui/lib';
@@ -11,6 +11,7 @@ import { useUnknownPerson } from '../../people/hooks/useUnknownPeople.ts';
 import { detachFromPerson, type RematchedFace, rematchFaces } from '../../people/lib/person-detach.ts';
 import { FaceCrop } from '../../people/components/FaceCrop.tsx';
 import { QuickName, usePersonLines } from '../../people/components/QuickName.tsx';
+import { rememberPerson } from '../../people/lib/recent-people.ts';
 
 /** Where the face went. */
 export type FacePersonChange =
@@ -57,7 +58,7 @@ const TILE_SIZE = 64;
  * named takes it. When the face is one of an unidentified person's several, the answers apply to
  * all of their faces or to this one alone, as the switch above the box says: all, as the person's
  * name opens it; this face, as the face editor does, which is there to correct one box. Below the
- * box, the people the viewer guesses at, as faces to click. Beside it, the rest of
+ * box, the people the viewer guesses at, as faces: a click on one saves at once. Beside it, the rest of
  * `person-detach`'s answers for one face — someone new to name later, recognition's choice for a
  * detected face (which has a vector), or not a person — or, for the whole person, not a person and
  * the review of every face and recording they hold.
@@ -71,8 +72,8 @@ export function FacePersonDialog(
   /** Whether the whole person is not a person, asked first. */
   const [discarding, setDiscarding] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [value, setValue] = useState('');
-  const saveRef = useRef<HTMLButtonElement>(null);
+  /** The suggested person being saved, by id. */
+  const [picked, setPicked] = useState<string | null>(null);
 
   const facePath = face?.facePath;
   const unknownId = face?.unnamed ? face.personId : undefined;
@@ -89,7 +90,6 @@ export function FacePersonDialog(
   const voiceCount = unknown?.id === unknownId ? unknown?.voiceCount ?? 0 : 0;
   useEffect(() => {
     setError(null);
-    setValue('');
     setScope(openScope);
   }, [facePath, openScope]);
 
@@ -161,11 +161,22 @@ export function FacePersonDialog(
     return result.path;
   };
 
-  /** A suggested face fills the box, and Enter or its button saves, as a person clicked in its list does. */
-  const fill = (person: PersonEntry) => {
-    setValue(lineOf.get(person.id) ?? person.name);
-    // To the button once it is enabled, not the box, whose list would open over the faces.
-    setTimeout(() => saveRef.current?.focus());
+  /** A suggested face is the answer: saved at once, its error shown here. */
+  const pick = async (person: PersonEntry) => {
+    setBusy('name');
+    setPicked(person.id);
+    setError(null);
+    try {
+      await toPerson(person);
+      rememberPerson(person.id);
+      notify({ message: `Added to ${person.name}`, color: 'green' });
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+      setPicked(null);
+    }
   };
 
   const subtitle = !face
@@ -209,9 +220,6 @@ export function FacePersonDialog(
                 form
                 label={all && faceCount > 1 ? 'Their name, for every face' : 'Their name'}
                 named={others}
-                value={value}
-                onValueChange={setValue}
-                buttonRef={saveRef}
                 onConfirming={setAskingNew}
                 onPick={toPerson}
                 onNew={toNewName}
@@ -224,23 +232,23 @@ export function FacePersonDialog(
             <>
               <Divider label='Named lately, or in this album' labelPosition='left' />
               <ScrollArea.Autosize mah={TILE_SIZE * 3 + 90} type='auto' offsetScrollbars>
-                <Group gap='sm' align='flex-start'>
+                {/* Room for a tile's outline and focus ring, which the scroll area clips at its edge. */}
+                <Group gap='sm' align='flex-start' p={6}>
                   {tiles.map((person) => {
-                    const line = lineOf.get(person.id);
-                    const picked = value === line;
+                    const saving = picked === person.id;
                     return (
                       <UnstyledButton
                         key={person.id}
-                        onClick={() => fill(person)}
+                        onClick={() => void pick(person)}
                         disabled={busy !== null}
-                        title={line}
-                        aria-pressed={picked}
+                        title={lineOf.get(person.id)}
+                        aria-busy={saving}
                         w={TILE_SIZE + 16}
                         p={4}
                         style={{
                           borderRadius: 'var(--mantine-radius-md)',
-                          outline: picked ? '2px solid var(--mantine-primary-color-filled)' : undefined,
-                          background: picked ? 'var(--mantine-primary-color-light)' : undefined,
+                          outline: saving ? '2px solid var(--mantine-primary-color-filled)' : undefined,
+                          background: saving ? 'var(--mantine-primary-color-light)' : undefined,
                         }}
                       >
                         <Stack gap={4} align='center'>

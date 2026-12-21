@@ -1,5 +1,5 @@
 import { Autocomplete, Button, Group, Loader, type OptionsFilter, Text } from '@mantine/core';
-import { type KeyboardEvent, type Ref, useMemo, useRef, useState } from 'react';
+import { type KeyboardEvent, useMemo, useRef, useState } from 'react';
 import { Dialog, DialogActions } from '@ein/ui/components';
 import { PEOPLE_ROOT } from '@archive/paths';
 import { byNameMatch, namesHaveWords, nameWords } from '@archive/people/name-match';
@@ -17,11 +17,6 @@ type Props = {
   onPick: (person: PersonEntry) => Promise<void>;
   /** A name nobody has yet, once its new person is confirmed; the new person's path, when known. */
   onNew: (name: string) => Promise<string | void>;
-  /** What the box holds, when the caller fills it too (the viewer's suggested faces); kept here otherwise. */
-  value?: string;
-  onValueChange?: (value: string) => void;
-  /** The form's button, for a caller that fills the box to hand the keyboard to, so Enter saves. */
-  buttonRef?: Ref<HTMLButtonElement>;
   /** Told when the question whether to make a new person opens and closes, which owns Escape meanwhile. */
   onConfirming?: (open: boolean) => void;
   /** Told once a person has been picked or a name given. */
@@ -63,13 +58,8 @@ export function usePersonLines(named: PersonEntry[]): Map<string, PersonEntry> {
  * by, and their picture. On a card it is the box alone, and a click in it stays in it, so it does not
  * open the card.
  */
-export function QuickName({ named, onPick, onNew, onDone, onBusy, onConfirming, form = false, label = 'Who is this?', ...props }: Props) {
-  const [ownValue, setOwnValue] = useState('');
-  const value = props.value ?? ownValue;
-  const setValue = (next: string) => {
-    setOwnValue(next);
-    props.onValueChange?.(next);
-  };
+export function QuickName({ named, onPick, onNew, onDone, onBusy, onConfirming, form = false, label = 'Who is this?' }: Props) {
+  const [value, setValue] = useState('');
   const [busy, setBusy] = useState(false);
   /** The new name waiting to be confirmed. */
   const [confirming, setConfirmingName] = useState<string | null>(null);
@@ -218,7 +208,7 @@ export function QuickName({ named, onPick, onNew, onDone, onBusy, onConfirming, 
   return (
     <Group align='flex-end' gap='xs' wrap='nowrap'>
       {box}
-      <Button ref={props.buttonRef} onClick={() => submit()} loading={busy} disabled={!name} style={{ flexShrink: 0 }}>
+      <Button onClick={() => submit()} loading={busy} disabled={!name} style={{ flexShrink: 0 }}>
         {existing ? `Add to ${existing.name}` : 'Name'}
       </Button>
       {question}

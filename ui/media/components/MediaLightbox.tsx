@@ -807,8 +807,8 @@ export function MediaLightbox() {
     await setTranscript(edit);
     setEditingSubtitles(false);
   }, [setTranscript]);
-  /** A dialog over the picture has the keys: the text's or the subtitles'. */
-  const editing = editingText || editingSubtitles;
+  /** A dialog over the picture has the keys: the text's, the subtitles' or a face's. */
+  const editing = editingText || editingSubtitles || personFacePath !== null;
   useEffect(() => {
     if (isOpen) return;
     // Opened again, it reads the details anew: other pages change files too.
@@ -1229,7 +1229,6 @@ export function MediaLightbox() {
       const atFlag = at !== undefined ? ` --at ${at.toFixed(3)}` : '';
       const result = await execCommand<FaceAddResult>(`face-add ${shq(media.path)} --box ${encoded}${atFlag}`);
       await refetch();
-      setAddingFace(false);
       setFaceDraftReady(false);
       if (result.cropError) {
         setFaceMessage({ color: 'orange', text: 'Face added; its preview crop still needs regeneration.' });
@@ -2425,7 +2424,7 @@ export function MediaLightbox() {
     if (addingFace && currentDetails && !mayEditFaces) setAddingFace(false);
   }, [addingFace, currentDetails, mayEditFaces]);
   useHotkeys([
-    // The text and subtitle dialogs are over the picture: the keys are theirs while one is open. In
+    // The text, subtitle and face dialogs are over the picture: the keys are theirs while one is open. In
     // edit mode the arrows step on, but not away from a selected box, which Escape or Done ends.
     ['ArrowLeft', () => !faceDraftReady && !editing && slideToMedia('previous')],
     ['ArrowRight', () => !faceDraftReady && !editing && slideToMedia('next')],
@@ -2449,9 +2448,9 @@ export function MediaLightbox() {
   ]);
 
   // The players' keys rest while a layer over the lightbox has the keyboard, as the lightbox's own do.
-  const playerKeys = !dialogLayer && !editing && !addingFace && reviewPersonId === null && personFacePath === null;
+  const playerKeys = !dialogLayer && !editing && !addingFace && reviewPersonId === null;
   /** The selected face box's keys (`FaceOverlay`'s `draftKeys`), while nothing over the lightbox has the keyboard. */
-  const faceLayerKeys = !dialogLayer && !editing && reviewPersonId === null && personFacePath === null;
+  const faceLayerKeys = !dialogLayer && !editing && reviewPersonId === null;
   const attachMediaElement = useCallback((el: HTMLVideoElement | null) => {
     mediaRef.current = el;
   }, []);
