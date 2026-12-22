@@ -53,7 +53,7 @@ sourceRm.spec = {
     { name: 'file', type: 'string' as const, description: "the kept file's path, or the link's name in the node's sources/" },
   ],
   flags: [],
-  examples: ['source-rm /archive/people/ruby-wrenfield baptism-1962.pdf'],
+  examples: ['source-rm /archive/people/Ruby_Wrenfield baptism-1962.pdf'],
   returns: 'the link taken away, and the kept file removed with it, if it was.',
 };
 

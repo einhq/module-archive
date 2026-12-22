@@ -6,7 +6,7 @@ import { execCommand, noteOutsideEdit } from '@ein/ui/signals';
 import { shq } from '@ein/ui/lib';
 import type { PersonEntry } from '../hooks/usePeople.ts';
 import { EntityPicker, personOptions } from '../../components/EntityPicker.tsx';
-import { personSlug } from '../lib/person-slug.ts';
+import { slugifyName } from '@archive/people/slug';
 
 export type RelationKind = 'parent' | 'partner' | 'child';
 
@@ -83,7 +83,7 @@ export function RelationModal({ subject, kind, people, onClose, onApplied }: Rel
         if (!name.trim()) throw new Error('a name is needed');
         // A name of nothing but punctuation slugs to the empty string, which
         // would name the people folder itself, not a person.
-        const segment = personSlug(name);
+        const segment = slugifyName(name);
         if (!segment) throw new Error('that name has no letters or digits to make a path from');
         other = `${PEOPLE_ROOT}/${segment}`;
         await execCommand(`person-create ${shq(other)} --name ${shq(name.trim())}`);

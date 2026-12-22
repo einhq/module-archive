@@ -19,6 +19,7 @@ export type RestoreSteps = {
   blurKind: 'focus' | 'motion';
   grain: boolean;
   strength: number;
+  colorize: boolean;
 };
 
 /** The steps first offered: faded colours for a scan, dust and scratches always. */
@@ -31,10 +32,11 @@ export const restoreStepsFor = (digitized: boolean): RestoreSteps => ({
   blurKind: 'focus',
   grain: false,
   strength: 0.5,
+  colorize: false,
 });
 
 /** Whether no step is asked for. */
-export const nothingToRestore = (steps: RestoreSteps): boolean => !steps.unfade && !steps.dust && !steps.blur && !steps.grain;
+export const nothingToRestore = (steps: RestoreSteps): boolean => !steps.unfade && !steps.dust && !steps.blur && !steps.grain && !steps.colorize;
 
 /** The steps as `file-restore`'s flags. */
 export const restoreFlags = (steps: RestoreSteps): string =>
@@ -45,11 +47,12 @@ export const restoreFlags = (steps: RestoreSteps): string =>
     steps.dust && steps.fill !== 'ns' && `--fill ${steps.fill}`,
     steps.blur && `--blur ${steps.blurKind}`,
     steps.grain && `--grain ${steps.strength}`,
+    steps.colorize && '--colorize',
   ].filter(Boolean).join(' ');
 
 /**
  * The steps to tick: faded colours, dust and scratches (darker marks too, filled quickly or with
- * care), blur (out of focus or camera shake), grain.
+ * care), blur (out of focus or camera shake), grain, colours for a black-and-white picture.
  */
 export function RestoreChoices({ steps, onChange, disabled }: { steps: RestoreSteps; onChange: (steps: RestoreSteps) => void; disabled?: boolean }) {
   const set = (changes: Partial<RestoreSteps>) => onChange({ ...steps, ...changes });
@@ -123,6 +126,13 @@ export function RestoreChoices({ steps, onChange, disabled }: { steps: RestoreSt
           />
         )}
       </Stack>
+      <Checkbox
+        checked={steps.colorize}
+        onChange={(event) => set({ colorize: event.currentTarget.checked })}
+        disabled={disabled}
+        label='Colour a black-and-white photo'
+        description='A model guesses the colours: likely ones, not the ones that were there. The light and detail of the picture stay its own.'
+      />
     </>
   );
 }
@@ -139,7 +149,7 @@ type Props = {
 
 /**
  * What to restore in a picture, asked before `file-restore` runs: faded colours, dust and scratches
- * (darker marks too, filled quickly or with care), blur, grain. The picture itself is never changed: the
+ * (darker marks too, filled quickly or with care), blur, grain, colours for a black-and-white one. The picture itself is never changed: the
  * result is a copy kept among its versions. It takes from seconds to a few minutes, by the size of
  * the picture and the steps, and the dialog waits for it.
  */

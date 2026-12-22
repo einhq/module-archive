@@ -61,13 +61,13 @@ Deno.test({
       headers: { 'content-type': 'application/json' },
     });
   });
-  const nominatimUrl = `http://localhost:${(nominatim.addr as Deno.NetAddr).port}/search`;
+  const nominatimUrl = `http://localhost:${(nominatim.addr as Deno.NetAddr).port}`;
 
   /** Run archive-parse with a model that will answer `completion`; what it was asked, one message a call. */
   const withModel = async (completion: string, query: string, flags = ''): Promise<{ parsed: SearchParse; asked: string[] }> => {
     await write('/tmp/fake-model-answer', JSON.stringify({ content: completion, model: 'fake' }));
     await client.exec('rm -f /tmp/fake-model-asked');
-    const parsed = await client.execJson<SearchParse>(`CFG_LANGUAGE_MODEL=fake-model NOMINATIM_SEARCH_URL=${nominatimUrl} archive-parse ${flags}${query}`);
+    const parsed = await client.execJson<SearchParse>(`CFG_LANGUAGE_MODEL=fake-model CFG_NOMINATIM_URL=${nominatimUrl} archive-parse ${flags}${query}`);
     const asked = await client.exec('cat /tmp/fake-model-asked');
     return { parsed, asked: asked.success ? `${asked.data}`.split('\n').filter(Boolean) : [] };
   };

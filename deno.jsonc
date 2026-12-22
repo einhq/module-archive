@@ -86,6 +86,7 @@
     "@archive/people/name-spellings": "./lib/people/name-spellings.ts",
     "@archive/people/person": "./lib/people/person.ts",
     "@archive/people/residence": "./lib/people/residence.ts",
+    "@archive/people/slug": "./lib/people/slug.ts",
     "@archive/people/types": "./types/people/mod.ts",
     "@archive/search/listed": "./lib/search/listed.ts",
     "@archive/search/parse": "./lib/search/parse.ts",

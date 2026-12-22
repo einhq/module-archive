@@ -34,8 +34,8 @@ type TileCache = {
 type PlaceNamerOptions = {
   /** Overpass endpoints, tried in turn. */
   overpass: string[];
-  /** Nominatim's reverse endpoint. */
-  nominatimReverse?: string;
+  /** The Nominatim servers, asked in turn. */
+  nominatim: string[];
   /** Ask the services again rather than answer from the files, once per tile and point. */
   refresh?: boolean;
   /** Keep what the services answer; off for a dry run. */
@@ -72,7 +72,7 @@ export class PlaceNamer {
     const known = this.opts.refresh ? undefined : await this.townNear(lat, lng);
     if (known) return known.name ? { name: known.name, kind: 'town', source: 'nominatim' } : undefined;
     this.requests++;
-    const name = await nominatimTown(lat, lng, this.opts.nominatimReverse);
+    const name = await nominatimTown(lat, lng, this.opts.nominatim);
     cache.towns = [
       ...cache.towns.filter((town) => haversineMeters(lat, lng, town.lat, town.lng) > TOWN_REUSE_M),
       { lat, lng, at: new Date().toISOString(), ...(name ? { name } : {}) },

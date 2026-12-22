@@ -1,7 +1,7 @@
 import { PEOPLE_ROOT } from '@archive/paths';
 import { CommandForm, type FormField, type FormValues } from '@ein/ui/components';
 import { shq } from '@ein/ui/lib';
-import { personSlug } from '../lib/person-slug.ts';
+import { slugifyName } from '@archive/people/slug';
 
 /** The shell's dialog takes its frame from here; as a page, this is its heading. */
 export const handle = { title: 'Create Person', icon: 'user', pattern: 'person', signedIn: true };
@@ -20,7 +20,7 @@ const FIELDS: FormField[] = [
 ];
 
 const build = (v: FormValues) => {
-  const id = personSlug(v.name);
+  const id = slugifyName(v.name);
   let command = `person-create ${shq(`${PEOPLE_ROOT}/${id}`)} --name ${shq(v.name)}`;
   if (v.fullname) command += ` --fullname ${shq(v.fullname)}`;
   if (v.gender) command += ` --gender ${v.gender}`;

@@ -73,7 +73,7 @@ Deno.test({
     return Response.json(village ? { address: { village, county: 'Exempellän' } } : { error: 'Unable to geocode' });
   });
   const env = `OVERPASS_URL=http://localhost:${(overpass.addr as Deno.NetAddr).port}/api/interpreter ` +
-    `NOMINATIM_REVERSE_URL=http://localhost:${(nominatim.addr as Deno.NetAddr).port}/reverse`;
+    `CFG_NOMINATIM_URL=http://localhost:${(nominatim.addr as Deno.NetAddr).port}`;
   const places = (args = '') => client.execJson<TrackPlaces>(`${env} track-places the-sailboat ${args}`);
   const list = () => client.execJson<TripList>('trip-list the-sailboat');
   const append = (points: Point[]) => cmd.shouldSucceed(`track-append ${TRACK} --json '${JSON.stringify(points)}'`);
@@ -118,10 +118,10 @@ Deno.test({
       const tile = await client.execJson<{ elements: { tags: Record<string, string> }[] }>('cat /archive/sources/places/59.00_18.0.json');
       assertEquals(tile.elements.map((element) => 'operator' in element.tags), [false, false, false]);
 
-      const harbour = `${LOCATIONS_ROOT}/exempelhamnen`;
+      const harbour = `${LOCATIONS_ROOT}/Exempelhamnen`;
       const attrs = await client.execJson<Record<string, unknown>>(`attrs ${harbour}`);
       assertEquals([attrs.name, attrs.locationSource, attrs.placeKind, attrs.nameSource], ['Exempelhamnen', 'track', 'marina', 'overpass']);
-      const town = await client.execJson<Record<string, unknown>>(`attrs ${LOCATIONS_ROOT}/exempelby`);
+      const town = await client.execJson<Record<string, unknown>>(`attrs ${LOCATIONS_ROOT}/Exempelby`);
       assertEquals([town.placeKind, town.nameSource], ['town', 'nominatim']);
       const shape = await client.execJson<{ lat: number; lng: number; radius: number }>(`cat ${harbour}/position`);
       assertEquals(shape.radius, 150);
@@ -130,20 +130,20 @@ Deno.test({
       assertEquals(listed.stays.map((stay) => [stay.location, stay.name]), [
         [harbour, 'Exempelhamnen'],
         [`${LOCATIONS_ROOT}/the-jetty`, 'The jetty'],
-        [`${LOCATIONS_ROOT}/exempelby`, 'Exempelby'],
+        [`${LOCATIONS_ROOT}/Exempelby`, 'Exempelby'],
       ]);
     });
 
     await t.step('the album of a trip gets the locations its stays were put at', async () => {
       const trip = (await client.execJson<{ trip?: AlbumTrip }>(`attrs ${ALBUMS_ROOT}/Out`)).trip;
-      assertEquals(trip?.stays.map((stay) => stay.location), [`${LOCATIONS_ROOT}/exempelhamnen`, `${LOCATIONS_ROOT}/the-jetty`]);
+      assertEquals(trip?.stays.map((stay) => stay.location), [`${LOCATIONS_ROOT}/Exempelhamnen`, `${LOCATIONS_ROOT}/the-jetty`]);
     });
 
     await t.step('a placed stay is not looked up again, and deriving the trips again keeps its place', async () => {
       asked.length = 0;
       assertEquals((await places()).stays, []);
       const derived = await client.execJson<TrackTrips>('track-trips the-sailboat --full');
-      assertEquals(derived.stays.map((stay) => stay.location?.slice(LOCATIONS_ROOT.length + 1)), ['exempelhamnen', 'the-jetty', 'exempelby']);
+      assertEquals(derived.stays.map((stay) => stay.location?.slice(LOCATIONS_ROOT.length + 1)), ['Exempelhamnen', 'the-jetty', 'Exempelby']);
       assertEquals((await places()).stays, []);
       assertEquals(asked, []);
     });
@@ -181,15 +181,15 @@ Deno.test({
     });
 
     await t.step('--rename takes a new name, except one given by hand', async () => {
-      await cmd.shouldSucceed(`location-update ${LOCATIONS_ROOT}/exempelby --name 'Our cove'`);
-      assertEquals((await client.execJson<Record<string, unknown>>(`attrs ${LOCATIONS_ROOT}/exempelby`)).nameSource, undefined);
+      await cmd.shouldSucceed(`location-update ${LOCATIONS_ROOT}/Exempelby --name 'Our cove'`);
+      assertEquals((await client.execJson<Record<string, unknown>>(`attrs ${LOCATIONS_ROOT}/Exempelby`)).nameSource, undefined);
       harbourAt0 = 'Nyhamnen';
       townAt20 = 'Annanby';
       asked.length = 0;
       const renamed = await places('--rename');
       // Only the harbour's name came from a service and was not changed by hand.
       assertEquals(asked, ['overpass 59.00']);
-      assertEquals(renamed.renamed, [{ location: `${LOCATIONS_ROOT}/exempelhamnen`, from: 'Exempelhamnen', to: 'Nyhamnen' }]);
+      assertEquals(renamed.renamed, [{ location: `${LOCATIONS_ROOT}/Exempelhamnen`, from: 'Exempelhamnen', to: 'Nyhamnen' }]);
       const names = (await list()).stays.map((stay) => stay.name);
       assertEquals(names, ['Nyhamnen', 'The jetty', 'Our cove', 'Nyhamnen', undefined]);
     });
@@ -198,11 +198,11 @@ Deno.test({
       await cmd.shouldSucceed(`rm -r ${LOCATIONS_ROOT}/the-jetty`);
       const placed = await places();
       assertEquals(placed.stays.map((stay) => [stay.stay, stay.outcome, stay.name]), [[1, 'created', 'Mellanby']]);
-      assertEquals((await list()).stays[1].location, `${LOCATIONS_ROOT}/mellanby`);
+      assertEquals((await list()).stays[1].location, `${LOCATIONS_ROOT}/Mellanby`);
     });
 
     await t.step('a location made for a stay is made again from the kept answers once it is gone', async () => {
-      await cmd.shouldSucceed(`rm -r ${LOCATIONS_ROOT}/exempelhamnen`);
+      await cmd.shouldSucceed(`rm -r ${LOCATIONS_ROOT}/Exempelhamnen`);
       asked.length = 0;
       const placed = await places();
       assertEquals(placed.stays.map((stay) => [stay.stay, stay.outcome, stay.name]), [[0, 'created', 'Nyhamnen'], [3, 'near', 'Nyhamnen']]);

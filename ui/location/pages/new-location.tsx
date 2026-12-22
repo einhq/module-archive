@@ -1,7 +1,7 @@
 import { LOCATIONS_ROOT } from '@archive/paths';
 import { CommandForm, type FormField, type FormValues } from '@ein/ui/components';
 import { shq } from '@ein/ui/lib';
-import { personSlug } from '../../people/lib/person-slug.ts';
+import { slugifyName } from '@archive/people/slug';
 
 /** The shell's dialog takes its frame from here (wide, the map beside the fields); as a page, this is its heading. */
 export const handle = { title: 'Create Location', icon: 'map-pin', pattern: 'location', dialogSize: 'xl', signedIn: true };
@@ -19,8 +19,8 @@ const FIELDS: FormField[] = [
 ];
 
 const build = (v: FormValues) => {
-  // Location slugs follow the person rule: lower case, transliterated.
-  const id = personSlug(v.name);
+  // Location slugs follow the person rule.
+  const id = slugifyName(v.name);
   const path = `${LOCATIONS_ROOT}/${id}`;
   const lat = v.lat?.trim();
   const lng = v.lng?.trim();

@@ -181,6 +181,25 @@ type PersonEvent = { name: string; eventType: string; date?: string; dateQualifi
 /** `person-add-event`: the event file it wrote, under a name it chose when given none. */
 export type PersonAddEventAnswer = { ok: true; path: string };
 
+/** One person `person-rename` moved, or with `--dry-run` would move, to another slug. */
+export type PersonRename = {
+  id: string;
+  name: string;
+  from: string;
+  to: string;
+  /** The softlinks to them, or to something of theirs, that were re-pointed. */
+  links: number;
+  /** How many of those bore their old slug as their name, and took the new one. */
+  linksRenamed: number;
+  /** The deleted accounts whose person they are (`/etc/former-users.yaml`). */
+  formerUsers: number;
+  /** With `--verbose`: each of the links, where it was, and where it is now when it was renamed. */
+  linkList?: { path: string; to?: string }[];
+};
+
+/** `person-rename`: the people renamed, and those who could not be. A person whose slug is right already is in neither. */
+export type PersonRenameAnswer = { ok: boolean; dryRun: boolean; renamed: PersonRename[]; failed: { path: string; error: string }[] };
+
 /** One named person as `person-list` answers: who, and how much of the archive shows them. */
 export type PersonListEntry = {
   /** The directory name under `/people` — the route param. */

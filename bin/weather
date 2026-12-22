@@ -19,7 +19,7 @@
  * week drawn tomorrow is of the week before tomorrow.
  *
  * `--place` names the place instead of its coordinates: the first hit of a Nominatim search
- * (`NOMINATIM_SEARCH_URL`), as `location-region` makes.
+ * (`CFG_NOMINATIM_URL`), as `location-region` makes.
  *
  * It asks nobody when `CFG_WEATHER` is `false`, which keeps the place and the date from being sent
  * to SMHI and Open-Meteo. `SMHI_METOBS_URL` and `OPEN_METEO_ARCHIVE_URL` say where they are.
@@ -31,7 +31,7 @@
 import { type CmdReturn, collectUnknownFlags, type Command, parseArgs, reportUnknownFlags } from '@ein/client';
 import type { WeatherReading, WeatherValue } from '@archive/weather/api';
 import { WEATHER_PARAMETERS, weatherLookupFor } from '@archive/weather/at';
-import { nominatimSearch } from '@archive/location/geocode';
+import { nominatimSearch, nominatimServers } from '@archive/location/geocode';
 
 const USAGE = 'weather: usage: weather <lat> <lng> <time> [--to=<time>], weather --lat=<lat> --lng=<lng> …, or weather --place=<name> …; ' +
   'the time as <time>, --from=<time> or --days=<n>\n';
@@ -90,7 +90,7 @@ const weather = async (cmd: Command): CmdReturn => {
   if (place) {
     let found;
     try {
-      [found] = await nominatimSearch(place, { limit: 1, baseUrl: cmd.env.NOMINATIM_SEARCH_URL || undefined });
+      [found] = await nominatimSearch(place, { limit: 1, servers: nominatimServers(cmd.env.CFG_NOMINATIM_URL) });
     } catch (error) {
       await cmd.writeError(`weather: looking up ${JSON.stringify(place)} failed: ${error instanceof Error ? error.message : String(error)}\n`);
       return 1;

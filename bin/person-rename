@@ -1,0 +1,101 @@
+#!ts
+/**
+ * person-rename — give a person another slug, and move with them everything that refers to them by it.
+ *
+ * Their path is what the archive's links to them hold: who is in a photo, who took it, their
+ * relatives, homes, cameras and account. Each person is one transaction, so a rename that stops
+ * leaves every person whole, at the old slug or at the new one.
+ */
+import type { CmdReturn, Command } from '@ein/client';
+import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
+import { basename, resolve } from '@std/path';
+import { PEOPLE_ROOT, renamePerson, slugFor, unstyledPeople } from '@archive/people/person';
+import type { PersonRenameAnswer } from '@archive/people/api';
+
+const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error);
+
+const personRename = async (cmd: Command): CmdReturn => {
+  const unknown: string[] = [];
+  const flags = parseArgs(cmd.args, {
+    string: ['slug'],
+    boolean: ['all', 'dry-run', 'verbose'],
+    alias: { s: 'slug', n: 'dry-run', v: 'verbose' },
+    unknown: collectUnknownFlags(unknown),
+  });
+
+  if (await reportUnknownFlags(cmd, unknown)) return 1;
+
+  const people = flags._ as string[];
+  if (flags.all ? people.length > 0 || flags.slug !== undefined : people.length === 0 || (flags.slug !== undefined && people.length > 1)) {
+    await cmd.writeError('person-rename: usage: person-rename <person>... | person-rename <person> --slug <slug> | person-rename --all\n');
+    return 1;
+  }
+
+  const { vfs } = cmd.sys;
+  const dryRun = !!flags['dry-run'];
+  const answer: PersonRenameAnswer = { ok: true, dryRun, renamed: [], failed: [] };
+  let stopped = false;
+  cmd.onInterrupt(() => {
+    stopped = true;
+  });
+
+  const rename = async (path: string, slugOf: () => Promise<string>) => {
+    try {
+      const slug = await slugOf();
+      if (slug === basename(path)) {
+        if (!cmd.json) await cmd.writeLn(`${path}: has its slug already`);
+        return;
+      }
+      const renamed = await renamePerson(vfs, cmd.access, path, slug, { dryRun, listLinks: !!flags.verbose });
+      answer.renamed.push(renamed);
+      if (cmd.json) return;
+      const count = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
+      await cmd.writeLn(
+        `${renamed.from} -> ${renamed.to}: ${count(renamed.links, 'link')}, ${renamed.linksRenamed} renamed` +
+          (renamed.formerUsers > 0 ? `, ${count(renamed.formerUsers, 'former user')}` : '') + (dryRun ? ' (dry run)' : ''),
+      );
+      for (const link of renamed.linkList ?? []) await cmd.writeLn(`  ${link.path}${link.to ? ` -> ${link.to}` : ''}`);
+    } catch (error) {
+      answer.failed.push({ path, error: messageOf(error) });
+      await cmd.writeError(`person-rename: ${path}: ${messageOf(error)}\n`);
+    }
+  };
+
+  const wanted = flags.all
+    ? (await unstyledPeople(vfs, cmd.access)).map(({ path, slug }) => ({ path, slugOf: () => Promise.resolve(slug) }))
+    : people.map((arg) => arg.includes('/') ? resolve(cmd.cwd, arg) : `${PEOPLE_ROOT}/${arg}`)
+      .map((path) => ({ path, slugOf: () => slugFor(vfs, cmd.access, path, flags.slug) }));
+  for (const { path, slugOf } of wanted) {
+    if (stopped) break;
+    await rename(path, slugOf);
+  }
+
+  answer.ok = answer.failed.length === 0 && !stopped;
+  if (cmd.json) await cmd.writeJSON(answer satisfies PersonRenameAnswer);
+  else if (flags.all) {
+    await cmd.writeLn(`${answer.renamed.length} of ${wanted.length} people ${dryRun ? 'would be renamed' : 'renamed'}`);
+  }
+  return answer.ok ? 0 : 1;
+};
+
+personRename.spec = {
+  name: 'person-rename',
+  effect: 'write' as const,
+  description: 'Give a person another slug, moving every link to them along (photos, relatives, homes, cameras, accounts)',
+  args: [
+    { name: 'person...', type: 'path' as const, optional: true, description: `path of a named person, or their slug under ${PEOPLE_ROOT}` },
+  ],
+  flags: [
+    { name: 'slug', type: 'string' as const, description: 'the new slug, written as Capital_Underscore (default: derived from the name they have now)' },
+    { name: 'all', type: 'bool' as const, description: 'every person whose slug is not Capital_Underscore, instead of the people named' },
+    { name: 'dry-run', dryRun: true, type: 'bool' as const, description: 'report what would change without changing anything' },
+    { name: 'verbose', type: 'bool' as const, description: 'list each link too' },
+  ],
+  examples: [
+    'person-rename /archive/people/Anna_Exempel --slug Anna_Exempelsson',
+    'person-rename --all --dry-run',
+  ],
+  returns: 'each person renamed: their old and new path, how many links followed and how many of those took the new slug as their name; with --dry-run, what would change.',
+};
+
+export default personRename;

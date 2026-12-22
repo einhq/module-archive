@@ -770,7 +770,16 @@ waits for rather than by a shared DAG:
 
       The 1 req/s pacing lives in `nominatimSearch`, not in the loop over locations: pacing the caller
       let those retries go out back-to-back and Nominatim answered **429 to 78 of 115 locations**. Only
-      the public instance is throttled, so a loopback stub costs the tests nothing.
+      the public instance is throttled: a server of one's own, and a loopback stub, have no limit.
+
+      `CFG_NOMINATIM_URL` lists the servers, from the one that covers least to the one that covers
+      most: an installation's own with a country's map, then the public one. A point
+      (`reverseAnswer`) and a search within countries (`nominatimSearch` with `countrycodes`) are
+      asked of each in turn until one has an answer; a search anywhere is asked of the last alone,
+      since a server with one country's map finds something there for nearly any name. A server that
+      cannot be reached is not passed over: `geocode-position` exits 75, and its step waits, rather
+      than a crawl's lookups all going to the public instance while the own one is away. The public
+      instance's 403, its block, waits the same way.
 
    `locationSource` (`media-centroid` | `nominatim`) records which won, with `locationPoints` /
    `locationSpread` behind a centroid; the locations UI shows it, because how a pin was arrived at is

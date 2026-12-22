@@ -153,7 +153,7 @@ subclusterFaces.spec = {
     { name: 'verbose', type: 'bool' as const, description: 'list the photos in each group' },
   ],
   examples: [
-    'subcluster-faces /archive/people/anna-exempel',
+    'subcluster-faces /archive/people/Anna_Exempel',
   ],
   returns: "the sub-clusters the person's faces fall into, which is how two people fused into one show up.",
 };

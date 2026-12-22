@@ -130,7 +130,7 @@ personMerge.spec = {
     { name: 'verbose', type: 'bool' as const, description: 'print detail' },
   ],
   examples: [
-    'person-merge /archive/people/unnamed-1 /archive/people/anna-exempel',
+    'person-merge /archive/people/unnamed-1 /archive/people/Anna_Exempel',
   ],
   returns: 'what moved; with --dry-run, what would move.',
 };

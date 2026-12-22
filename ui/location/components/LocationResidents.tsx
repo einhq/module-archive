@@ -10,7 +10,7 @@ import { execCommand, noteOutsideEdit } from '@ein/ui/signals';
 import { EntityPicker, personOptions } from '../../components/EntityPicker.tsx';
 import { InfoSection } from '../../components/InfoSection.tsx';
 import { spanLine } from '../../lib/residence-span.ts';
-import { personSlug } from '../../people/lib/person-slug.ts';
+import { slugifyName } from '@archive/people/slug';
 
 type LocationResidentsProps = {
   location: LocationDetail;
@@ -81,7 +81,7 @@ export function LocationResidents({ location, residents, editable, onApplied }: 
       if (editor.kind === 'add' && personMode === 'new') {
         const name = personName.trim();
         if (!name) throw new Error('a name is needed');
-        const slug = personSlug(name);
+        const slug = slugifyName(name);
         if (!slug) throw new Error('that name has no letters or digits to make a path from');
         person = `${PEOPLE_ROOT}/${slug}`;
         await execCommand(`person-create ${shq(person)} --name ${shq(name)}`);

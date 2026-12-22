@@ -58,8 +58,8 @@ Deno.test({
     const body = q.includes('Exempelgatan 27') ? [HOUSE] : q.includes('Söderby') ? [SUBURB] : [];
     return new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
   });
-  const url = `http://localhost:${(server.addr as Deno.NetAddr).port}/search`;
-  const geocode = (args: string) => client.execJson<LocationResult>(`NOMINATIM_SEARCH_URL=${url} geocode-location ${args}`);
+  const url = `http://localhost:${(server.addr as Deno.NetAddr).port}`;
+  const geocode = (args: string) => client.execJson<LocationResult>(`CFG_NOMINATIM_URL=${url} geocode-location ${args}`);
 
   try {
     await cmd.shouldSucceed(`mkdir -p ${LOCATIONS_ROOT}`);

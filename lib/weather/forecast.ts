@@ -22,18 +22,18 @@ const HOURLY = 'temperature_2m,precipitation_probability,precipitation,weather_c
 const DAILY =
   'weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max,wind_direction_10m_dominant,sunrise,sunset';
 
-/** The places found by name, by the search's URL and the name: a place stays where it is. */
+/** The places found by name, by the servers asked and the name: a place stays where it is. */
 const places = new Map<string, { lat: number; lng: number; name: string }>();
 
 /**
  * The first hit of a Nominatim search for a place's name, null when there is none. A place found
  * is asked for once; a name that found none is asked again next time. Throws when the search fails.
  */
-export const placeNamed = async (name: string, baseUrl?: string): Promise<{ lat: number; lng: number; name: string } | null> => {
-  const key = `${baseUrl ?? ''}\n${name}`;
+export const placeNamed = async (name: string, servers: string[]): Promise<{ lat: number; lng: number; name: string } | null> => {
+  const key = `${servers.join(' ')}\n${name}`;
   const known = places.get(key);
   if (known) return known;
-  const [found] = await nominatimSearch(name, { limit: 1, baseUrl });
+  const [found] = await nominatimSearch(name, { limit: 1, servers });
   if (!found?.lat || !found.lon) return null;
   const place = { lat: Number(found.lat), lng: Number(found.lon), name: found.display_name ?? name };
   places.set(key, place);

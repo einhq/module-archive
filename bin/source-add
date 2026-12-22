@@ -74,8 +74,8 @@ sourceAdd.spec = {
     { name: 'name', type: 'string' as const, description: 'the name to keep it under, instead of its own' },
   ],
   examples: [
-    'source-add /archive/people/ruby-wrenfield /tmp/upload-3f2a.pdf --name baptism-1962.pdf',
-    'source-add /archive/people/harold-wrenfield /archive/sources/documents/baptism-1962.pdf',
+    'source-add /archive/people/Ruby_Wrenfield /tmp/upload-3f2a.pdf --name baptism-1962.pdf',
+    'source-add /archive/people/Harold_Wrenfield /archive/sources/documents/baptism-1962.pdf',
   ],
   returns: "where the file is kept, the link made in the node's sources/, and whether the same bytes were kept already.",
 };

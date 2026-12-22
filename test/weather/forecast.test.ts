@@ -81,7 +81,7 @@ Deno.test({
     asked.push(`nominatim ${query}`);
     return Response.json(query === 'Exempelby' ? [{ lat: '59.31', lon: '18.02', display_name: 'Exempelby, Exempelkommun' }] : []);
   });
-  const urls = `NOMINATIM_SEARCH_URL=http://localhost:${(nominatim.addr as Deno.NetAddr).port}/search ` +
+  const urls = `CFG_NOMINATIM_URL=http://localhost:${(nominatim.addr as Deno.NetAddr).port} ` +
     `OPEN_METEO_FORECAST_URL=http://localhost:${(forecast.addr as Deno.NetAddr).port}/v1/forecast`;
   const forecastOf = (args: string) => client.execJson<WeatherForecast>(`${urls} weather-forecast ${args}`);
 

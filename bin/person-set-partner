@@ -98,7 +98,7 @@ personSetPartner.spec = {
     { name: 'to', type: 'string' as const, description: 'partnership end date' },
   ],
   examples: [
-    'person-set-partner --kind married --from 2001-01-01 /archive/people/anna-exempel /archive/people/bo-exempel',
+    'person-set-partner --kind married --from 2001-01-01 /archive/people/Anna_Exempel /archive/people/Bo_Exempel',
   ],
   returns: 'nothing; the link is written in both directions.',
 };

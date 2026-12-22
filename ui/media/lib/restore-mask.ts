@@ -159,7 +159,7 @@ const chunk = (type: string, data: Uint8Array): Uint8Array<ArrayBuffer> => {
 
 /**
  * The `file-restore` flags that make a restored copy again with a mask given in place of its
- * dust step: the same colours, fill, blur and grain.
+ * dust step: the same colours, fill, blur and grain, and coloured if it was.
  */
 export const againFlags = (steps: { op: string; params: Record<string, unknown> }[]): string[] =>
   steps.flatMap((step) => {
@@ -167,5 +167,6 @@ export const againFlags = (steps: { op: string; params: Record<string, unknown> 
     if (step.op === 'image.inpaint' && typeof step.params.method === 'string' && step.params.method !== 'ns') return ['--fill', step.params.method];
     if (step.op === 'image.deblur' && (step.params.blur === 'focus' || step.params.blur === 'motion')) return ['--blur', step.params.blur];
     if (step.op === 'image.denoise' && typeof step.params.strength === 'number') return ['--grain', String(step.params.strength)];
+    if (step.op === 'image.colorize') return ['--colorize'];
     return [];
   });

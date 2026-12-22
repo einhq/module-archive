@@ -6,19 +6,21 @@
  * addresses the legacy import produced.
  */
 
-import { assertEquals } from '@std/assert';
+import { assertEquals, assertRejects } from '@std/assert';
 import {
   clearReverseCache,
   decideGeocode,
   expandAbbreviations,
   houseNumberOf,
   NOMINATIM_MIN_INTERVAL_MS,
-  NOMINATIM_REVERSE_URL,
-  NOMINATIM_SEARCH_URL,
   nominatimFetch,
+  nominatimSearch,
+  nominatimServers,
+  NominatimUnavailableError,
   normalizeQuery,
   postcodeOf,
   precisionOf,
+  PUBLIC_NOMINATIM,
   resetNominatimBlock,
   retryAfterMs,
   reverseNominatim,
@@ -26,6 +28,10 @@ import {
   throttleNominatim,
 } from '@archive/location/geocode';
 import type { NominatimResult } from '@archive/location/geocode';
+
+/** The public instance's two endpoints, which share its limit. */
+const PUBLIC_SEARCH = `${PUBLIC_NOMINATIM}/search`;
+const PUBLIC_REVERSE = `${PUBLIC_NOMINATIM}/reverse`;
 
 const house = (over: Partial<NominatimResult> = {}): NominatimResult => ({
   lat: '57.6612',
@@ -196,9 +202,9 @@ Deno.test('throttleNominatim paces the public host, whichever endpoint is called
   // the shape of a crawl that geocodes files while a search resolves a location
   // name, and two counters would let that run at two requests per second.
   const started = Date.now();
-  await throttleNominatim(new URL(NOMINATIM_SEARCH_URL));
-  await throttleNominatim(new URL(NOMINATIM_REVERSE_URL));
-  await throttleNominatim(new URL(NOMINATIM_SEARCH_URL));
+  await throttleNominatim(new URL(PUBLIC_SEARCH));
+  await throttleNominatim(new URL(PUBLIC_REVERSE));
+  await throttleNominatim(new URL(PUBLIC_SEARCH));
   const elapsed = Date.now() - started;
 
   // Three requests are two intervals. The first is free: it only records.
@@ -217,7 +223,7 @@ Deno.test('throttleNominatim spaces concurrent callers instead of releasing them
   // Callers arriving while one is already sleeping do not wake as a burst: a slot
   // is reserved when a caller asks, so N concurrent callers leave N-1 intervals
   // apart no matter when they arrived.
-  const url = new URL(NOMINATIM_REVERSE_URL);
+  const url = new URL(PUBLIC_REVERSE);
   await throttleNominatim(url); // take the free first slot so the rest queue
   const started = Date.now();
   const released = await Promise.all([1, 2, 3].map(async () => {
@@ -258,13 +264,7 @@ Deno.test('nominatimFetch retries a 429 and gives up with the status in the mess
     assertEquals(calls, 3);
 
     calls = -10; // never recovers inside the attempts
-    let message = '';
-    try {
-      await nominatimFetch(url, {}, 2);
-    } catch (error) {
-      message = (error as Error).message;
-    }
-    assertEquals(message, 'nominatim returned 429');
+    await assertRejects(() => nominatimFetch(url, {}, 2), NominatimUnavailableError, 'nominatim returned 429');
     assertEquals(calls, -8);
   } finally {
     await server.shutdown();
@@ -278,20 +278,13 @@ Deno.test('a 403 from the public instance blocks every later call without a requ
     calls++;
     return Promise.resolve(new Response('Access blocked', { status: 403 }));
   };
-  const message = async (): Promise<string> => {
-    try {
-      await nominatimFetch(new URL(NOMINATIM_REVERSE_URL));
-    } catch (error) {
-      return (error as Error).message;
-    }
-    return '';
-  };
+  const blocked = () => assertRejects(() => nominatimFetch(new URL(PUBLIC_REVERSE)), NominatimUnavailableError, 'nominatim has blocked this installation (403)');
   try {
-    assertEquals((await message()).startsWith('nominatim has blocked this installation (403)'), true);
+    await blocked();
     assertEquals(calls, 1);
     // Held: neither a retry nor another caller reaches the service, and the search endpoint is the same host.
-    assertEquals((await message()).startsWith('nominatim has blocked'), true);
-    await nominatimFetch(new URL(NOMINATIM_SEARCH_URL)).catch(() => {});
+    await blocked();
+    await nominatimFetch(new URL(PUBLIC_SEARCH)).catch(() => {});
     assertEquals(calls, 1);
   } finally {
     globalThis.fetch = realFetch;
@@ -322,7 +315,7 @@ Deno.test('reverseNominatim answers points within a building from one request', 
     return Response.json({ lat: new URL(req.url).searchParams.get('lat') });
   });
   try {
-    const base = `http://127.0.0.1:${server.addr.port}/reverse`;
+    const base = [`http://127.0.0.1:${server.addr.port}`];
     // Two photos at once and one later, 2 m apart; a point 200 m away is its own place.
     const [a, b] = await Promise.all([reverseNominatim(base, 57.70001, 11.97001), reverseNominatim(base, 57.70002, 11.97002)]);
     const c = await reverseNominatim(base, 57.70003, 11.97001);
@@ -341,11 +334,79 @@ Deno.test('reverseNominatim does not keep a failed answer', async () => {
   let calls = 0;
   const server = Deno.serve({ port: 0, hostname: '127.0.0.1', onListen() {} }, () => ++calls === 1 ? new Response('no', { status: 500 }) : Response.json({ ok: true }));
   try {
-    const base = `http://127.0.0.1:${server.addr.port}/reverse`;
+    const base = [`http://127.0.0.1:${server.addr.port}`];
     await reverseNominatim(base, 1, 2).catch(() => {});
     assertEquals(await reverseNominatim(base, 1, 2), { ok: true });
   } finally {
     await server.shutdown();
     clearReverseCache();
+  }
+});
+
+/** A stub instance that answers `/reverse` and `/search` with what it is given, and the paths it was asked. */
+const stub = (answers: { reverse?: unknown; search?: unknown }) => {
+  const asked: string[] = [];
+  const server = Deno.serve({ port: 0, hostname: '127.0.0.1', onListen() {} }, (req) => {
+    const endpoint = new URL(req.url).pathname;
+    asked.push(endpoint);
+    return Response.json(endpoint === '/reverse' ? answers.reverse : answers.search);
+  });
+  return { url: `http://127.0.0.1:${server.addr.port}`, asked, shutdown: () => server.shutdown() };
+};
+
+Deno.test('nominatimServers lists the servers of the setting, and the public one without any', () => {
+  assertEquals(nominatimServers(undefined), [PUBLIC_NOMINATIM]);
+  assertEquals(nominatimServers(' '), [PUBLIC_NOMINATIM]);
+  assertEquals(nominatimServers('http://nominatim:8080/  https://nominatim.example/osm'), ['http://nominatim:8080', 'https://nominatim.example/osm']);
+});
+
+Deno.test('a point is asked of each server until one names a place there, and the last answer stands', async () => {
+  clearReverseCache();
+  const inside = stub({ reverse: { address: { road: 'Exempelgatan', country: 'Sverige', country_code: 'se' } } });
+  const outside = stub({ reverse: { error: 'Unable to geocode' } });
+  const countryOnly = stub({ reverse: { address: { country: 'Italia', country_code: 'it' } } });
+  const wide = stub({ reverse: { address: { road: 'Via Esempio', country: 'Italia', country_code: 'it' } } });
+  try {
+    assertEquals((await reverseNominatim([inside.url, wide.url], 1, 1)).address, { road: 'Exempelgatan', country: 'Sverige', country_code: 'se' });
+    assertEquals(wide.asked, []);
+
+    assertEquals((await reverseNominatim([outside.url, countryOnly.url, wide.url], 1, 1)).address, { road: 'Via Esempio', country: 'Italia', country_code: 'it' });
+    assertEquals([outside.asked.length, countryOnly.asked.length, wide.asked.length], [1, 1, 1]);
+
+    assertEquals(await reverseNominatim([wide.url, outside.url].slice(1), 1, 1), { error: 'Unable to geocode' });
+  } finally {
+    await Promise.all([inside, outside, countryOnly, wide].map((server) => server.shutdown()));
+    clearReverseCache();
+  }
+});
+
+Deno.test('a server that is away is waited for, not passed over for the next', async () => {
+  clearReverseCache();
+  const wide = stub({ reverse: { address: { road: 'Via Esempio' } } });
+  const gone = stub({});
+  await gone.shutdown();
+  try {
+    await assertRejects(() => reverseNominatim([gone.url, wide.url], 1, 1), NominatimUnavailableError, 'cannot be reached');
+    assertEquals(wide.asked, []);
+  } finally {
+    await wide.shutdown();
+    clearReverseCache();
+  }
+});
+
+Deno.test('a search within countries asks the servers in turn, one anywhere only the last', async () => {
+  const own = stub({ search: [{ display_name: 'Café Paris, Exempelstad' }] });
+  const empty = stub({ search: [] });
+  const wide = stub({ search: [{ display_name: 'Paris, France' }] });
+  try {
+    const names = async (servers: string[], countrycodes?: string) => (await nominatimSearch('Paris', { servers, countrycodes })).map((hit) => hit.display_name);
+    assertEquals(await names([own.url, wide.url], 'se'), ['Café Paris, Exempelstad']);
+    assertEquals(wide.asked.length, 0);
+    assertEquals(await names([empty.url, wide.url], 'se'), ['Paris, France']);
+    assertEquals(await names([own.url, wide.url]), ['Paris, France']);
+    assertEquals(own.asked.length, 1);
+    assertEquals(await names([empty.url]), []);
+  } finally {
+    await Promise.all([own, empty, wide].map((server) => server.shutdown()));
   }
 });

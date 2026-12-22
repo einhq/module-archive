@@ -70,7 +70,7 @@ gedcomRead.spec = {
   ],
   examples: [
     'gedcom-read /home/ruby/staging/files/inbox/upload-2026-11-01/wrenfield.ged',
-    'gedcom-read /home/ruby/staging/files/inbox/upload-2026-11-01/wrenfield.ged --match @I3@=ruby-wrenfield',
+    'gedcom-read /home/ruby/staging/files/inbox/upload-2026-11-01/wrenfield.ged --match @I3@=Ruby_Wrenfield',
   ],
   returns:
     "each individual with their names, dates and relatives in the file, whether they would be matched, made or left out, and their candidates; and the archive's people named, with their relatives.",

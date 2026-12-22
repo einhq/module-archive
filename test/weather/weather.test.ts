@@ -103,8 +103,7 @@ Deno.test({
     asked.push(`nominatim ${query}`);
     return Response.json(query === 'Exempelby' ? [{ lat: '59.31', lon: '18.02', display_name: 'Exempelby' }] : []);
   });
-  const urls =
-    `NOMINATIM_SEARCH_URL=http://localhost:${(nominatim.addr as Deno.NetAddr).port}/search SMHI_METOBS_URL=http://localhost:${(smhi.addr as Deno.NetAddr).port}/metobs ` +
+  const urls = `CFG_NOMINATIM_URL=http://localhost:${(nominatim.addr as Deno.NetAddr).port} SMHI_METOBS_URL=http://localhost:${(smhi.addr as Deno.NetAddr).port}/metobs ` +
     `OPEN_METEO_ARCHIVE_URL=http://localhost:${(openMeteo.addr as Deno.NetAddr).port}/v1/archive`;
   const weather = (args: string, settings = '') => client.execJson<WeatherReading>(`${settings} ${urls} weather ${args}`);
   const sources = (reading: WeatherReading) =>

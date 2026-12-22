@@ -8,7 +8,7 @@ import { NodeChildEntry, shq } from '@ein/ui/lib';
 import { execCommand } from '@ein/ui/signals';
 import { EntityPicker } from '../../components/EntityPicker.tsx';
 import { spanLine } from '../../lib/residence-span.ts';
-import { personSlug } from '../lib/person-slug.ts';
+import { slugifyName } from '@archive/people/slug';
 
 type PersonHomesTabProps = {
   person: PersonInfo;
@@ -97,7 +97,7 @@ export function PersonHomesTab({ person, editable, onApplied }: PersonHomesTabPr
       if (editor.kind === 'add' && locationMode === 'new') {
         const name = locationName.trim();
         if (!name) throw new Error('a location name is needed');
-        const slug = personSlug(name);
+        const slug = slugifyName(name);
         if (!slug) throw new Error('that name has no letters or digits to make a path from');
         location = `${LOCATIONS_ROOT}/${slug}`;
         await execCommand(`mknode -t location ${shq(location)} --as ${shq(`name=${name}`)}`);

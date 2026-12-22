@@ -129,7 +129,7 @@ subclusterVoices.spec = {
     { name: 'verbose', type: 'bool' as const, description: 'list the recordings in each group' },
   ],
   examples: [
-    'subcluster-voices /archive/people/anna-exempel',
+    'subcluster-voices /archive/people/Anna_Exempel',
   ],
   returns: "the sub-clusters the person's voices fall into, which is how two speakers fused into one show up.",
 };

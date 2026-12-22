@@ -255,7 +255,7 @@ Deno.test({
     await t.step('person-name moves them into /people, keeping the id', async () => {
       const res = await client.execJson<NameResult>(`person-name ${big.path} --name "Åsa Öberg" --gender female`);
       assertEquals(res.ok, true);
-      assertEquals(res.path, `${PEOPLE_ROOT}/asa-oberg`);
+      assertEquals(res.path, `${PEOPLE_ROOT}/Asa_Oberg`);
       assertEquals(res.id, big.id, 'the node id survives the move');
       namedPath = res.path;
 

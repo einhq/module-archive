@@ -14,7 +14,7 @@
  */
 
 import { haversineMeters } from '@ein/client';
-import { NOMINATIM_REVERSE_URL, nominatimFetch } from '@archive/location/geocode';
+import { reverseAnswer } from '@archive/location/geocode';
 
 /** A named feature this close to the stay beats the town around it. */
 const PLACE_RADIUS_M = 500;
@@ -210,13 +210,8 @@ const overpassQuery = async (endpoints: string[], query: string): Promise<Overpa
  * The town, village or area Nominatim gives for a point; undefined where it has none, as out at
  * sea. Throws when the request fails.
  */
-export const nominatimTown = async (lat: number, lng: number, reverseUrl?: string): Promise<string | undefined> => {
-  const url = new URL(reverseUrl || NOMINATIM_REVERSE_URL);
-  url.searchParams.set('lat', String(lat));
-  url.searchParams.set('lon', String(lng));
-  url.searchParams.set('format', 'jsonv2');
-  url.searchParams.set('zoom', '12');
-  const answer = await (await nominatimFetch(url)).json();
+export const nominatimTown = async (lat: number, lng: number, servers: string[]): Promise<string | undefined> => {
+  const answer = await reverseAnswer(servers, lat, lng, 12, 'jsonv2');
   // Where it has no name for the place Nominatim answers 200 with an error and no address.
-  return answer && typeof answer === 'object' && !('error' in answer) ? townOf(answer) : undefined;
+  return 'error' in answer ? undefined : townOf(answer);
 };

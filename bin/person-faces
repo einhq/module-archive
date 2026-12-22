@@ -266,10 +266,10 @@ personFaces.spec = {
     { name: 'doubtful', type: 'bool' as const, description: 'only the faces in question: questioned by somebody, or found looking like somebody else' },
   ],
   examples: [
-    'person-faces /archive/people/anna-exempel',
-    'person-faces --limit 20 --sort date /archive/people/anna-exempel',
-    'person-faces --sort newest --at 2012-06 /archive/people/anna-exempel',
-    'person-faces --doubtful --sort doubt /archive/people/anna-exempel',
+    'person-faces /archive/people/Anna_Exempel',
+    'person-faces --limit 20 --sort date /archive/people/Anna_Exempel',
+    'person-faces --sort newest --at 2012-06 /archive/people/Anna_Exempel',
+    'person-faces --doubtful --sort doubt /archive/people/Anna_Exempel',
   ],
   returns: 'the faces assigned to the person, with the photo each came from; JSON pages, and nextOffset starts the next page.',
 };

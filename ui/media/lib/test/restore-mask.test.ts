@@ -61,8 +61,9 @@ Deno.test('a copy is made again with its colours, fill, blur and grain, and no d
       { op: 'image.inpaint', params: { method: 'lama' } },
       { op: 'image.deblur', params: { blur: 'motion' } },
       { op: 'image.denoise', params: { strength: 0.4 } },
+      { op: 'image.colorize', params: {} },
     ]),
-    ['--unfade', '--fill', 'lama', '--blur', 'motion', '--grain', '0.4'],
+    ['--unfade', '--fill', 'lama', '--blur', 'motion', '--grain', '0.4', '--colorize'],
   );
   assertEquals(againFlags([{ op: 'image.defects', params: {} }, { op: 'image.inpaint', params: { method: 'ns' } }]), []);
 });

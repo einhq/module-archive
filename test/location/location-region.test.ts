@@ -42,24 +42,24 @@ Deno.test({
     const hits = q === 'Exempelstad' ? [EXEMPELSTAD] : q === 'Söderort' ? [SÖDERORT] : [];
     return Response.json(hits);
   });
-  const url = `http://localhost:${(server.addr as Deno.NetAddr).port}/search`;
+  const url = `http://localhost:${(server.addr as Deno.NetAddr).port}`;
 
   try {
     await t.step('answers with the box in the order search --bbox reads', async () => {
       const result = await client.execJson<{ name: string; display: string; bbox: string; north: number; west: number }>(
-        `NOMINATIM_SEARCH_URL=${url} location-region Exempelstad`,
+        `CFG_NOMINATIM_URL=${url} location-region Exempelstad`,
       );
       assertEquals(result.bbox, '57.8,57.6,12.1,11.8');
       assertEquals(result.display, 'Exempelstad, Exempellän, Sverige');
     });
 
     await t.step('--bbox-only is the bare box, for $(…)', async () => {
-      const result = await cmd.shouldSucceed(`JSON_OUTPUT=0 NOMINATIM_SEARCH_URL=${url} location-region Söderort --bbox-only`);
+      const result = await cmd.shouldSucceed(`JSON_OUTPUT=0 CFG_NOMINATIM_URL=${url} location-region Söderort --bbox-only`);
       assertEquals(String(result.data), '-34.5,-34.7,-58.3,-58.6');
     });
 
     await t.step('a name nobody knows fails rather than answering with no box', async () => {
-      const failed = await cmd.shouldFail(`NOMINATIM_SEARCH_URL=${url} location-region Ingenstans`);
+      const failed = await cmd.shouldFail(`CFG_NOMINATIM_URL=${url} location-region Ingenstans`);
       assertStringIncludes(failed.error ?? '', 'no location called');
     });
   } finally {

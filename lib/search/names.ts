@@ -9,7 +9,7 @@ import type { SearchParseRegion } from '@ein/api';
 import type { Command } from '@ein/client';
 import { shq } from '@ein/client';
 import { LOCATIONS_ROOT, PEOPLE_ROOT } from '@archive/paths';
-import { boundsOf, nominatimSearch } from '@archive/location/geocode';
+import { boundsOf, nominatimSearch, nominatimServers } from '@archive/location/geocode';
 import { makeCtx } from '@archive/people/genealogy';
 import { kinInMessage, parseKin, type Relative, walkKin } from '@archive/people/kin';
 
@@ -93,7 +93,7 @@ export const selfInMessage = (message: string): string | undefined => SELF_IN_ME
  */
 const geocodeRegion = async (cmd: Command, name: string): Promise<SearchParseRegion | undefined> => {
   try {
-    const results = await nominatimSearch(name, { limit: 1, countrycodes: '', baseUrl: cmd.env.NOMINATIM_SEARCH_URL || undefined });
+    const results = await nominatimSearch(name, { limit: 1, countrycodes: '', servers: nominatimServers(cmd.env.CFG_NOMINATIM_URL) });
     const bounds = results[0] ? boundsOf(results[0]) : undefined;
     return bounds ? { shape: 'bbox', ...bounds } : undefined;
   } catch {

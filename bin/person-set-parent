@@ -84,8 +84,8 @@ personSetParent.spec = {
     { name: 'kind', type: 'string' as const, description: 'blood (default) | adoptive | step | foster' },
   ],
   examples: [
-    'person-set-parent /archive/people/cecilia-exempel /archive/people/anna-exempel',
-    'person-set-parent --kind adoptive /archive/people/disa-exempel /archive/people/bo-exempel',
+    'person-set-parent /archive/people/Cecilia_Exempel /archive/people/Anna_Exempel',
+    'person-set-parent --kind adoptive /archive/people/Disa_Exempel /archive/people/Bo_Exempel',
   ],
   returns: 'nothing; the link is written.',
 };

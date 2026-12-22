@@ -80,9 +80,6 @@ const geocodeFiles = async (cmd: Command): CmdReturn => {
       } else {
         errors++;
       }
-
-      // Rate limit: 1 request per second (Nominatim policy)
-      await new Promise((resolve) => setTimeout(resolve, 1000));
     }
   }
 

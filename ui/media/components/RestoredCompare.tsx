@@ -17,6 +17,7 @@ const STEP_NAMES: Record<string, string> = {
   'image.inpaint': 'dust and scratches',
   'image.deblur': 'blur',
   'image.denoise': 'grain',
+  'image.colorize': 'colours guessed by a model',
 };
 
 /** The steps a restored copy went through, in words, once each. */

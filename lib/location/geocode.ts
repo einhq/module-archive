@@ -1,5 +1,5 @@
 /**
- * Forward geocoding: a free-text address -> a point.
+ * The Nominatim client, and forward geocoding: a free-text address -> a point.
  *
  * The decision logic lives here, apart from the HTTP call, because it is the
  * part worth testing: the legacy import hands us Swedish addresses typed by
@@ -26,8 +26,18 @@ export type NominatimResult = {
   boundingbox?: string[];
 };
 
-export const NOMINATIM_SEARCH_URL = 'https://nominatim.openstreetmap.org/search';
-export const NOMINATIM_REVERSE_URL = 'https://nominatim.openstreetmap.org/reverse';
+/** OpenStreetMap's own instance, which everyone shares. */
+export const PUBLIC_NOMINATIM = 'https://nominatim.openstreetmap.org';
+
+/**
+ * The Nominatim servers `CFG_NOMINATIM_URL` names: base addresses, separated by spaces or commas,
+ * from the one that covers least to the one that covers most. The public instance when it names none.
+ */
+export const nominatimServers = (setting: string | undefined): string[] => {
+  const servers = (setting ?? '').split(/[\s,]+/).filter(Boolean).map((server) => server.replace(/\/+$/, ''));
+  return servers.length > 0 ? servers : [PUBLIC_NOMINATIM];
+};
+
 /** The usage policy asks for an agent that identifies the application, with where to reach it. */
 const NOMINATIM_USER_AGENT = 'EiN/1.0 (+https://einhq.eu)';
 
@@ -36,7 +46,7 @@ type NominatimSearchOptions = {
   /** Comma-separated ISO codes, or '' for no restriction. A location name from a search query
    * must not be restricted to one country the way a legacy Swedish address is. */
   countrycodes?: string;
-  baseUrl?: string;
+  servers: string[];
 };
 
 /** Nominatim's published usage policy for the public instance: 1 request per second. */
@@ -49,6 +59,9 @@ export const NOMINATIM_MIN_INTERVAL_MS = 1000;
  */
 const NOMINATIM_BACKOFF_MS = 5000;
 const NOMINATIM_MAX_BACKOFF_MS = 60_000;
+
+/** The statuses that say the server cannot answer now, rather than that it cannot answer this. */
+const NOMINATIM_AWAY = new Set([429, 502, 503, 504]);
 
 /** Attempts at one request before a 429 is the caller's problem. Three waits of up to a minute. */
 const NOMINATIM_MAX_ATTEMPTS = 4;
@@ -74,7 +87,7 @@ let nextPublicSlot = 0;
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-const isPublicNominatim = (url: URL): boolean => url.host === new URL(NOMINATIM_SEARCH_URL).host;
+const isPublicNominatim = (url: URL): boolean => url.host === new URL(PUBLIC_NOMINATIM).host;
 
 /**
  * Hold until the public instance may be called again.
@@ -121,9 +134,15 @@ export const retryAfterMs = (header: string | null, fallback = NOMINATIM_BACKOFF
   return Math.min(ms, NOMINATIM_MAX_BACKOFF_MS);
 };
 
+/**
+ * A Nominatim server that cannot answer now, whatever it is asked: unreachable, as one still
+ * importing its map is, overloaded, or blocking this installation. The same request can succeed later.
+ */
+export class NominatimUnavailableError extends Error {}
+
 const refuseWhileBlocked = (url: URL): void => {
   if (isPublicNominatim(url) && Date.now() < blockedUntil) {
-    throw new Error(`nominatim has blocked this installation (403); not asking again until ${new Date(blockedUntil).toISOString()}`);
+    throw new NominatimUnavailableError(`nominatim has blocked this installation (403); not asking again until ${new Date(blockedUntil).toISOString()}`);
   }
 };
 
@@ -144,7 +163,9 @@ export const resetNominatimBlock = (): void => {
  * all three get the same answer. A step that instead holds the line for a few seconds, or for
  * whatever `Retry-After` says, succeeds — and it holds it for every other caller too.
  *
- * Throws on a non-OK answer once the attempts are spent, with the status in the message.
+ * Throws on a non-OK answer once the attempts are spent, with the status in the message: a
+ * `NominatimUnavailableError` when the server could not be reached or its status says it cannot
+ * answer now.
  */
 export const nominatimFetch = async (url: URL, init: RequestInit = {}, attempts = NOMINATIM_MAX_ATTEMPTS): Promise<Response> => {
   const headers = { 'User-Agent': NOMINATIM_USER_AGENT, ...(init.headers as Record<string, string> | undefined) };
@@ -153,21 +174,54 @@ export const nominatimFetch = async (url: URL, init: RequestInit = {}, attempts 
     refuseWhileBlocked(url);
     await throttleNominatim(url);
     refuseWhileBlocked(url);
-    const response = await fetch(url, { ...init, headers });
+    const response = await fetch(url, { ...init, headers }).catch((error) => {
+      throw new NominatimUnavailableError(`nominatim at ${url.host} cannot be reached: ${error instanceof Error ? error.message : String(error)}`);
+    });
     if (response.ok) return response;
     if (response.status === 403 && isPublicNominatim(url)) {
       await response.body?.cancel();
       blockedUntil = Date.now() + NOMINATIM_BLOCK_MS;
       refuseWhileBlocked(url);
     }
-    if ((response.status !== 429 && response.status !== 503) || attempt >= attempts) {
-      throw new Error(`nominatim returned ${response.status}`);
-    }
     await response.body?.cancel();
+    if ((response.status !== 429 && response.status !== 503) || attempt >= attempts) {
+      const message = `nominatim returned ${response.status}`;
+      throw NOMINATIM_AWAY.has(response.status) ? new NominatimUnavailableError(message) : new Error(message);
+    }
     const wait = retryAfterMs(response.headers.get('retry-after'), backoff);
     holdNominatim(url, wait);
     backoff = Math.min(backoff * 2, NOMINATIM_MAX_BACKOFF_MS);
   }
+};
+
+/**
+ * Whether a reverse answer names something below the country. A server with a part of the world
+ * knows of the rest at most which country a point is in.
+ */
+const namesPlace = (answer: Record<string, unknown>): boolean =>
+  Object.keys((answer.address ?? {}) as Record<string, unknown>).some((key) => key !== 'country' && key !== 'country_code');
+
+/**
+ * What the servers say is at a point, at a `zoom` (18 a building, 12 a town), in Nominatim's
+ * `format`: each is asked in turn until one names a place there, and the last one's answer stands
+ * whatever it is.
+ *
+ * Only an answer without a place goes on to the next server. One that fails throws, as
+ * `nominatimFetch` does: while an own server is away, its lookups wait for it rather than all going
+ * to the public instance behind it.
+ */
+export const reverseAnswer = async (servers: string[], lat: number, lng: number, zoom: number, format: 'json' | 'jsonv2'): Promise<Record<string, unknown>> => {
+  let answer: Record<string, unknown> = {};
+  for (const server of servers) {
+    const url = new URL(`${server}/reverse`);
+    url.searchParams.set('lat', String(lat));
+    url.searchParams.set('lon', String(lng));
+    url.searchParams.set('format', format);
+    url.searchParams.set('zoom', String(zoom));
+    answer = await (await nominatimFetch(url)).json() ?? {};
+    if (namesPlace(answer)) break;
+  }
+  return answer;
 };
 
 /** What `reverseNominatim` keeps: this many places, the oldest dropped first. */
@@ -180,23 +234,18 @@ const reverseCache = new Map<string, Promise<Record<string, unknown>>>();
 const REVERSE_KEY_DECIMALS = 4;
 
 /**
- * The reverse-geocoding answer for a point, from `baseUrl`.
+ * The address at a point, from the servers in turn (`reverseAnswer`).
  *
  * Photos taken seconds apart share their place to within metres, so an album costs a request per
  * place, not per photo: points within about 11 m of each other get the first one's answer. A failed
  * request is not kept. Throws with the status in the message, as `nominatimFetch` does.
  */
-export const reverseNominatim = (baseUrl: string, lat: number, lng: number): Promise<Record<string, unknown>> => {
-  const key = `${baseUrl}|${lat.toFixed(REVERSE_KEY_DECIMALS)}|${lng.toFixed(REVERSE_KEY_DECIMALS)}`;
+export const reverseNominatim = (servers: string[], lat: number, lng: number): Promise<Record<string, unknown>> => {
+  const key = `${servers.join(' ')}|${lat.toFixed(REVERSE_KEY_DECIMALS)}|${lng.toFixed(REVERSE_KEY_DECIMALS)}`;
   const cached = reverseCache.get(key);
   if (cached) return cached;
 
-  const url = new URL(baseUrl);
-  url.searchParams.set('lat', String(lat));
-  url.searchParams.set('lon', String(lng));
-  url.searchParams.set('format', 'json');
-  url.searchParams.set('zoom', '18');
-  const answer = nominatimFetch(url).then((response) => response.json() as Promise<Record<string, unknown>>);
+  const answer = reverseAnswer(servers, lat, lng, 18, 'json');
   reverseCache.set(key, answer);
   answer.catch(() => reverseCache.delete(key));
   if (reverseCache.size > REVERSE_CACHE_SIZE) reverseCache.delete(reverseCache.keys().next().value!);
@@ -207,23 +256,28 @@ export const reverseNominatim = (baseUrl: string, lat: number, lng: number): Pro
 export const clearReverseCache = (): void => reverseCache.clear();
 
 /**
- * One forward-geocoding request. Throws with a caller-formattable message on any failure.
+ * One forward-geocoding search. Throws with a caller-formattable message on any failure.
+ *
+ * Restricted to countries, it asks the servers in turn until one has a hit. Unrestricted, it asks
+ * the last alone, which covers most: a server with one country's map finds a street or a café there
+ * for nearly any name, Italy or Paris, and cannot know that the place meant is elsewhere.
  *
  * Shared so the geocoder and the natural-language query parser cannot drift apart on the
  * endpoint, the user agent or the response format — or on the rate limit.
  */
-export const nominatimSearch = async (query: string, opts: NominatimSearchOptions = {}): Promise<NominatimResult[]> => {
-  const url = new URL(opts.baseUrl || NOMINATIM_SEARCH_URL);
-  url.searchParams.set('q', query);
-  url.searchParams.set('format', 'jsonv2');
-  url.searchParams.set('addressdetails', '1');
-  url.searchParams.set('limit', String(opts.limit ?? 5));
-  if (opts.countrycodes) url.searchParams.set('countrycodes', opts.countrycodes);
+export const nominatimSearch = async (query: string, opts: NominatimSearchOptions): Promise<NominatimResult[]> => {
+  for (const server of opts.countrycodes ? opts.servers : opts.servers.slice(-1)) {
+    const url = new URL(`${server}/search`);
+    url.searchParams.set('q', query);
+    url.searchParams.set('format', 'jsonv2');
+    url.searchParams.set('addressdetails', '1');
+    url.searchParams.set('limit', String(opts.limit ?? 5));
+    if (opts.countrycodes) url.searchParams.set('countrycodes', opts.countrycodes);
 
-  const response = await nominatimFetch(url);
-
-  const results = await response.json();
-  return Array.isArray(results) ? results as NominatimResult[] : [];
+    const results = await (await nominatimFetch(url)).json();
+    if (Array.isArray(results) && results.length > 0) return results as NominatimResult[];
+  }
+  return [];
 };
 
 /**

@@ -13,7 +13,7 @@
  * memory for ten minutes, so the screens showing a dashboard's weather card ask once between them.
  *
  * `--place` names the place instead of its coordinates: the first hit of a Nominatim search
- * (`NOMINATIM_SEARCH_URL`), asked once.
+ * (`CFG_NOMINATIM_URL`), asked once.
  *
  * It asks nobody when `CFG_WEATHER` is `false`, which keeps the place from being sent.
  *
@@ -22,6 +22,7 @@
  */
 
 import { type CmdReturn, collectUnknownFlags, type Command, parseArgs, readSettings, reportUnknownFlags } from '@ein/client';
+import { nominatimServers } from '@archive/location/geocode';
 import type { WeatherForecast } from '@archive/weather/api';
 import { weatherOn } from '@archive/weather/at';
 import { fetchForecast, MAX_FORECAST_DAYS, OPEN_METEO_FORECAST_URL, placeNamed } from '@archive/weather/forecast';
@@ -63,7 +64,7 @@ const weatherForecast = async (cmd: Command): CmdReturn => {
     let lng = Number(lngArg);
     let found: string | undefined;
     if (place) {
-      const hit = await placeNamed(place, cmd.env.NOMINATIM_SEARCH_URL || undefined).catch((error) => {
+      const hit = await placeNamed(place, nominatimServers(cmd.env.CFG_NOMINATIM_URL)).catch((error) => {
         throw new Error(`looking up ${JSON.stringify(place)} failed: ${error instanceof Error ? error.message : String(error)}`);
       });
       if (!hit) throw new Error(`no place called ${JSON.stringify(place)} was found`);

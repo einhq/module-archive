@@ -24,7 +24,7 @@
  * reads the locations the stays are at. A name comes from the services' answers kept in
  * `@archive/location/place-cache` whenever they hold one, so a place is asked of them once;
  * `--rename` asks them again. `OVERPASS_URL` names the Overpass endpoints and
- * `NOMINATIM_REVERSE_URL` the reverse geocoder. The `track-trips` pipeline runs it after
+ * `CFG_NOMINATIM_URL` the reverse geocoder. The `track-trips` pipeline runs it after
  * `track-trips`.
  */
 
@@ -33,12 +33,13 @@ import { basename, dirname } from '@std/path';
 import { type CmdReturn, collectUnknownFlags, type Command, haversineMeters, parseArgs, reportUnknownFlags } from '@ein/client';
 import type { TrackPlaces, TrackPlacesStay, TrackTrips, TripStay } from '@archive/location/api';
 import { POSITION_CHILD } from '@archive/location/location-link';
+import { nominatimServers } from '@archive/location/geocode';
 import { PlaceNamer } from '@archive/location/place-cache';
 import { overpassEndpoints, type PlaceName } from '@archive/location/place-name';
 import { TRACK_ARG, trackOf } from '@archive/location/track';
 import { readTrackTrips, writeTrackTrips } from '@archive/location/track-trips';
 import { type LocationAttrs, NODE_TYPE_LOCATION } from '@archive/location/types';
-import { slugifyName } from '@archive/people/person';
+import { slugifyName } from '@archive/people/slug';
 
 /** A stay this close to a location is at it. Also the radius of a location made for a stay. */
 const SNAP_M = 150;
@@ -107,7 +108,7 @@ const nearest = async (cmd: Command, made: Known[], lat: number, lng: number): P
 
 /** `<slug>`, else `<slug>-2`, `<slug>-3`, …: the first free under the locations root and not in `taken`. */
 const freePath = async (cmd: Command, name: string, taken: Set<string>): Promise<string> => {
-  const stem = slugifyName(name) || 'place';
+  const stem = slugifyName(name) || 'Place';
   for (let n = 1;; n++) {
     const path = `${LOCATIONS_ROOT}/${n === 1 ? stem : `${stem}-${n}`}`;
     if (!taken.has(path) && !(await cmd.sys.vfs.exists(cmd.access, path, { follow: false }))) return path;
@@ -141,7 +142,7 @@ const placeStays = async (cmd: Command, target: string, opts: { rename: boolean;
   const locations = await locationIds(cmd);
   /** The locations this run made. */
   const made: Known[] = [];
-  const lookup = { overpass: overpassEndpoints(cmd.env.OVERPASS_URL), nominatimReverse: cmd.env.NOMINATIM_REVERSE_URL || undefined, write: !opts.dryRun };
+  const lookup = { overpass: overpassEndpoints(cmd.env.OVERPASS_URL), nominatim: nominatimServers(cmd.env.CFG_NOMINATIM_URL), write: !opts.dryRun };
   const namer = new PlaceNamer(cmd, lookup);
   const taken = new Set<string>();
   /** Why a lookup failed in this run; the stays after it are left for the next. */

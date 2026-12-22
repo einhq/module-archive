@@ -36,7 +36,8 @@ import {
   withoutSpans,
 } from '@archive/media/speakers';
 import { PEOPLE_ROOT } from '@archive/paths';
-import { releasePerson, slugifyName, uniqueSlug } from '@archive/people/person';
+import { releasePerson, uniqueSlug } from '@archive/people/person';
+import { slugifyName } from '@archive/people/slug';
 import { reportUnwritable } from '@media/writable';
 
 const USAGE = 'file-set-speaker: usage: file-set-speaker <file> <start>-<end>=<s<n>|person|new:<name>|none|auto>...';
@@ -233,7 +234,7 @@ fileSetSpeaker.spec = {
     },
   ],
   examples: [
-    'file-set-speaker /archive/albums/Exempelalbum_2019/files/MVI_0042.MOV 12.3-15.2=/archive/people/anna-exempel 15.2-17=s1',
+    'file-set-speaker /archive/albums/Exempelalbum_2019/files/MVI_0042.MOV 12.3-15.2=/archive/people/Anna_Exempel 15.2-17=s1',
     "file-set-speaker /archive/albums/Exempelalbum_2019/files/MVI_0042.MOV '20-22.5=new:Disa Exempel' 30-31=none",
   ],
   returns: 'nothing; the voices speak as said from then on, through later voiceprints and recognition.',

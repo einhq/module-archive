@@ -50,7 +50,7 @@ sourceList.spec = {
     { name: 'node', type: 'path' as const, description: 'the node, such as /archive/cameras/<slug>/track or /archive/people/<slug>' },
   ],
   flags: [],
-  examples: ['source-list /archive/cameras/ruby-iphone/track', 'source-list /archive/people/ruby-wrenfield'],
+  examples: ['source-list /archive/cameras/ruby-iphone/track', 'source-list /archive/people/Ruby_Wrenfield'],
   returns: 'one row per kept file: its link name, path, size, type, when written, and the GEDCOM record for a person.',
 };
 

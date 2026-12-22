@@ -14,11 +14,11 @@
  *
  *   search --bbox=$(location-region Göteborg --bbox-only) --group-by album
  *
- * Forward geocoding goes to Nominatim (`NOMINATIM_SEARCH_URL`), as `geocode-location` does.
+ * Forward geocoding goes to Nominatim (`CFG_NOMINATIM_URL`), as `geocode-location` does.
  */
 
 import { type CmdReturn, type Command, parseArgs } from '@ein/client';
-import { boundsOf, nominatimSearch } from '@archive/location/geocode';
+import { boundsOf, nominatimSearch, nominatimServers } from '@archive/location/geocode';
 
 const locationRegion = async (cmd: Command): CmdReturn => {
   const flags = parseArgs(cmd.args, { string: ['countrycodes'], boolean: ['bbox-only'] });
@@ -33,7 +33,7 @@ const locationRegion = async (cmd: Command): CmdReturn => {
     results = await nominatimSearch(name, {
       limit: 1,
       countrycodes: typeof flags.countrycodes === 'string' ? flags.countrycodes : '',
-      baseUrl: cmd.env.NOMINATIM_SEARCH_URL || undefined,
+      servers: nominatimServers(cmd.env.CFG_NOMINATIM_URL),
     });
   } catch (error) {
     await cmd.writeError(`location-region: geocoding failed: ${error instanceof Error ? error.message : String(error)}\n`);

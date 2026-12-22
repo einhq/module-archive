@@ -73,8 +73,8 @@ Deno.test({
     const body = q.includes('Exempelgatan 27') ? [HOUSE] : q === 'Provgatan 18' ? [STREET_ONLY_HOUSE] : [];
     return new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
   });
-  const url = `http://localhost:${(server.addr as Deno.NetAddr).port}/search`;
-  const locate = (args: string) => client.execJson<LocationResult>(`NOMINATIM_SEARCH_URL=${url} location-locate ${args}`);
+  const url = `http://localhost:${(server.addr as Deno.NetAddr).port}`;
+  const locate = (args: string) => client.execJson<LocationResult>(`CFG_NOMINATIM_URL=${url} location-locate ${args}`);
 
   /** A media file with its own GPS fix, optionally linked to a location. */
   const media = async (path: string, lat: number, lng: number, location?: string) => {
@@ -264,7 +264,7 @@ Deno.test({
 
     await t.step(`--all walks ${LOCATIONS_ROOT} and summarizes`, async () => {
       const result = await client.execJson<AllResult>(
-        `NOMINATIM_SEARCH_URL=${url} location-locate --all --no-geocode`,
+        `CFG_NOMINATIM_URL=${url} location-locate --all --no-geocode`,
       );
       // park/bar/home/lone/swede/flojtgatan are placed by now; the rest are not.
       assertEquals(result.counts.skipped, 6);

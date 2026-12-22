@@ -28,7 +28,16 @@ import type { CmdReturn, Command } from '@ein/client';
 import { collectUnknownFlags, parseArgs, reportUnknownFlags, shq } from '@ein/client';
 import { resolve } from '@std/path';
 import { type LocationAttrs, NODE_TYPE_LOCATION } from '@archive/location/types';
-import { decideGeocode, expandAbbreviations, type GeocodeDecision, type NominatimResult, nominatimSearch, normalizeQuery, streetLineOf } from '@archive/location/geocode';
+import {
+  decideGeocode,
+  expandAbbreviations,
+  type GeocodeDecision,
+  type NominatimResult,
+  nominatimSearch,
+  nominatimServers,
+  normalizeQuery,
+  streetLineOf,
+} from '@archive/location/geocode';
 
 /** A geocoded street address points at a building, so the circle stays tight. */
 const DEFAULT_RADIUS_M = 50;
@@ -206,7 +215,7 @@ export const geocodeLocation = async (cmd: Command): CmdReturn => {
     let relaxed = false;
     let searched = query;
     try {
-      const search = (text: string, countries: string) => nominatimSearch(text, { limit: 5, countrycodes: countries, baseUrl: cmd.env.NOMINATIM_SEARCH_URL || undefined });
+      const search = (text: string, countries: string) => nominatimSearch(text, { limit: 5, countrycodes: countries, servers: nominatimServers(cmd.env.CFG_NOMINATIM_URL) });
 
       results = await search(query, countrycodes);
       if (results.length === 0 && countrycodes !== '' && explicitCountries === undefined) {

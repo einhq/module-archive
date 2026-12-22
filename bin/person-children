@@ -41,7 +41,7 @@ personChildren.spec = {
   ],
   flags: [],
   examples: [
-    'person-children /archive/people/bo-exempel',
+    'person-children /archive/people/Bo_Exempel',
   ],
   returns: "each child's name and slug.",
 };

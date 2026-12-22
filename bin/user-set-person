@@ -84,7 +84,7 @@ userSetPerson.spec = {
     { name: 'none', type: 'bool' as const, description: "take the account's link away; the person is kept" },
   ],
   examples: [
-    'user set-person helen /archive/people/helen-okafor',
+    'user set-person helen /archive/people/Helen_Okafor',
     'user set-person helen --none',
   ],
   returns: "nothing; the account's `person` softlink is written, replaced or removed. --json: {user, person?, previous?}.",

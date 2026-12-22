@@ -1,8 +1,8 @@
 #!ts
 import type { GeocodePositionResult } from '@archive/location/api';
 import type { CmdReturn, Command } from '@ein/client';
-import { collectUnknownFlags, parseArgs, reportUnknownFlags, shq } from '@ein/client';
-import { NOMINATIM_REVERSE_URL, reverseNominatim } from '@archive/location/geocode';
+import { collectUnknownFlags, parseArgs, reportUnknownFlags, shq, STEP_EXIT_TEMPORARY } from '@ein/client';
+import { nominatimServers, NominatimUnavailableError, reverseNominatim } from '@archive/location/geocode';
 
 const geocodePosition = async (cmd: Command): CmdReturn => {
   const unknown: string[] = [];
@@ -84,13 +84,14 @@ const geocodePosition = async (cmd: Command): CmdReturn => {
   // calls the same host. A counter of our own here would let the two of us issue two requests per
   // second between us. `media-geocode` runs this once per GPS-bearing file, so an album of phone
   // photos arrives as a burst; `reverseNominatim` answers photos of one place from one request.
+  // A server that is away or blocks us is waited for, not a failure of this picture.
   let result: Record<string, any>;
   try {
-    result = await reverseNominatim(cmd.env.NOMINATIM_REVERSE_URL || NOMINATIM_REVERSE_URL, lat, lng);
+    result = await reverseNominatim(nominatimServers(cmd.env.CFG_NOMINATIM_URL), lat, lng);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     await cmd.writeError(`geocode-position: ${message}\n`);
-    return 1;
+    return error instanceof NominatimUnavailableError ? STEP_EXIT_TEMPORARY : 1;
   }
 
   const address = result.address || {};

@@ -78,7 +78,7 @@ Deno.test({ name: 'file-set-speaker', sanitizeResources: false, sanitizeOps: fal
 
     await t.step('lines go to another voice, a person, someone new and nobody', async () => {
       const answer = await set(`0-2=s1 2-4=${PEOPLE_ROOT}/anna-exempel '10-11=new:Bo Exempel' 12-13=none 15-16=${PEOPLE_ROOT}/anna-exempel`);
-      assertEquals([answer.speakers, answer.created], [4, [{ path: `${PEOPLE_ROOT}/bo-exempel`, name: 'Bo Exempel' }]]);
+      assertEquals([answer.speakers, answer.created], [4, [{ path: `${PEOPLE_ROOT}/Bo_Exempel`, name: 'Bo Exempel' }]]);
       assertEquals(await voicesNow(), {
         voices: {
           speaker_0: [[4, 6], [11, 12], [13, 14]],
@@ -130,7 +130,7 @@ Deno.test({ name: 'file-set-speaker', sanitizeResources: false, sanitizeOps: fal
       await assignSpeakersForFile(vfs, ADMIN_ACCESS, file, { create: false });
       assertEquals((await attrsOf(`${dir}/s1`)).personId, anna);
       // Given a line, a voice keeps who it is when recognition decides again; without one it does not.
-      await vfs.update(ADMIN_ACCESS, voice, { attrs: { personId: (await vfs.get(ADMIN_ACCESS, `${PEOPLE_ROOT}/bo-exempel`)).id } });
+      await vfs.update(ADMIN_ACCESS, voice, { attrs: { personId: (await vfs.get(ADMIN_ACCESS, `${PEOPLE_ROOT}/Bo_Exempel`)).id } });
       await set('13-14=s1');
       await assignSpeakersForFile(vfs, ADMIN_ACCESS, file, { create: false, reassign: true });
       assertEquals((await attrsOf(`${dir}/s1`)).personId, anna);

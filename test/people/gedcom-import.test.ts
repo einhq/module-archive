@@ -202,7 +202,7 @@ Deno.test({
       assertEquals(plan.created.map((c) => [c.xref, c.name]), [['@I2@', 'Ann Wrenfield'], ['@I4@', 'Tom Wrenfield']]);
       assertEquals([plan.parents, plan.partners], [3, 1]);
       assertEquals(await ctx.vfs.exists(ADMIN_ACCESS, staged), true);
-      assertEquals(await ctx.vfs.exists(ADMIN_ACCESS, `${PEOPLE_ROOT}/ann-wrenfield`), false);
+      assertEquals(await ctx.vfs.exists(ADMIN_ACCESS, `${PEOPLE_ROOT}/Ann_Wrenfield`), false);
     });
 
     await t.step('the import keeps the file, matches, makes, relates and links', async () => {
@@ -211,21 +211,21 @@ Deno.test({
       assertEquals(result.source, kept);
       assertEquals(await ctx.vfs.exists(ADMIN_ACCESS, `${inbox}/tree.ged`), false);
       assertEquals((await ctx.vfs.get(ADMIN_ACCESS, kept)).attrs.mimetype, 'application/x-gedcom');
-      assertEquals(result.created.map((c) => c.person), [`${PEOPLE_ROOT}/ann-wrenfield`, `${PEOPLE_ROOT}/tom-wrenfield`]);
+      assertEquals(result.created.map((c) => c.person), [`${PEOPLE_ROOT}/Ann_Wrenfield`, `${PEOPLE_ROOT}/Tom_Wrenfield`]);
 
       // Ruby had only a first name: what the file adds fills in, and nothing she had is changed.
       const ruby = await info('ruby');
       assertEquals([ruby.name, ruby.fullname, ruby.born, ruby.gender], ['Ruby', 'Ruby Wrenfield', '1962-06-12', 'female']);
-      assertEquals(ruby.relations.filter((r) => r.role !== 'partner').map((r) => r.path).sort(), [`${PEOPLE_ROOT}/ann-wrenfield`, `${PEOPLE_ROOT}/harold`]);
+      assertEquals(ruby.relations.filter((r) => r.role !== 'partner').map((r) => r.path).sort(), [`${PEOPLE_ROOT}/Ann_Wrenfield`, `${PEOPLE_ROOT}/harold`]);
       assertEquals(ruby.sources.map((s) => [s.name, s.path, s.xref]), [['tree.ged', kept, '@I3@']]);
 
-      const ann = await info('ann-wrenfield');
+      const ann = await info('Ann_Wrenfield');
       assertEquals([ann.fullname, ann.birthname, ann.born], ['Margaret Ann Wrenfield', 'Margaret Ann Pole', '1934']);
       const partner = ann.relations.find((r) => r.role === 'partner');
       assertEquals([partner?.path, partner?.kind, partner?.from], [`${PEOPLE_ROOT}/harold`, 'married', '1958-08-20']);
 
-      const tom = await info('tom-wrenfield');
-      assertEquals(tom.relations.map((r) => [r.path, r.kind]).sort(), [[`${PEOPLE_ROOT}/ann-wrenfield`, 'adoptive'], [`${PEOPLE_ROOT}/harold`, 'adoptive']]);
+      const tom = await info('Tom_Wrenfield');
+      assertEquals(tom.relations.map((r) => [r.path, r.kind]).sort(), [[`${PEOPLE_ROOT}/Ann_Wrenfield`, 'adoptive'], [`${PEOPLE_ROOT}/harold`, 'adoptive']]);
 
       const listed = await client.execJson<SourceFile[]>(`source-list ${PEOPLE_ROOT}/harold`);
       assertEquals(listed.map((s) => [s.path, s.xref, s.mimetype]), [[kept, '@I1@', 'application/x-gedcom']]);
@@ -243,7 +243,7 @@ Deno.test({
 
     await t.step("a merged person's sources follow them", async () => {
       await cmd.shouldSucceed(`person-create ${PEOPLE_ROOT}/thomas --name 'Thomas Wrenfield'`);
-      await cmd.shouldSucceed(`person-merge ${PEOPLE_ROOT}/tom-wrenfield ${PEOPLE_ROOT}/thomas`);
+      await cmd.shouldSucceed(`person-merge ${PEOPLE_ROOT}/Tom_Wrenfield ${PEOPLE_ROOT}/thomas`);
       assertEquals((await info('thomas')).sources.map((s) => s.xref), ['@I4@']);
     });
 
@@ -271,7 +271,7 @@ Deno.test({
       // His occupation is a detail, not an event.
       assertEquals(harold.details, [{ key: 'Occupation', value: 'Boatbuilder (1950–1975)' }]);
       assertEquals(harold.homes.map((h) => [h.path, h.from, h.to]), [[`${LOCATIONS_ROOT}/mill-house`, '1960', '1980']]);
-      assertEquals((await info('edith-marsh')).description, 'Played the organ.');
+      assertEquals((await info('Edith_Marsh')).description, 'Played the organ.');
 
       const again = await client.execJson<GedcomImportResult>(`gedcom-import ${await stage('story-again.ged', STORY)}`);
       assertEquals([again.events, again.homes, again.partners], [0, 0, 0]);
@@ -282,19 +282,19 @@ Deno.test({
     await t.step('citations are kept on their events, and an event there already gains those it lacks', async () => {
       // A birth the person's dates hold already is written for its source alone.
       const first = await client.execJson<GedcomImportResult>(`gedcom-import ${await stage('cited.ged', CITED)}`);
-      assertEquals([first.created.map((c) => c.person), first.events, first.citations], [[`${PEOPLE_ROOT}/agnes-thorne`], 1, 0]);
-      const birth = (await info('agnes-thorne')).events.find((e) => e.eventType === 'birth');
+      assertEquals([first.created.map((c) => c.person), first.events, first.citations], [[`${PEOPLE_ROOT}/Agnes_Thorne`], 1, 0]);
+      const birth = (await info('Agnes_Thorne')).events.find((e) => e.eventType === 'birth');
       assertEquals([birth?.date, birth?.citations], ['1850-02-02', [{ title: 'C0012345_00067', page: 'p. 4' }]]);
 
       const more = await client.execJson<GedcomImportResult>(`gedcom-import ${await stage('cited-more.ged', CITED_MORE)}`);
       assertEquals([more.events, more.citations], [1, 1]);
-      const events = (await info('agnes-thorne')).events.map((e) => [e.eventType, e.citations]).sort();
+      const events = (await info('Agnes_Thorne')).events.map((e) => [e.eventType, e.citations]).sort();
       assertEquals(events, [
         ['birth', [{ title: 'C0012345_00067', page: 'p. 4' }, { title: 'Census 1870' }]],
         ['generic', [{ title: 'Census 1870' }]],
       ]);
       // The timeline's birth carries them, folded from the event onto the life date.
-      const timeline = await client.execJson<PersonTimeline>(`person-timeline ${PEOPLE_ROOT}/agnes-thorne`);
+      const timeline = await client.execJson<PersonTimeline>(`person-timeline ${PEOPLE_ROOT}/Agnes_Thorne`);
       assertEquals(timeline.entries.find((e) => e.kind === 'birth')?.citations?.length, 2);
       assertEquals(timeline.entries.find((e) => e.kind === 'event')?.citations, [{ title: 'Census 1870' }]);
 
@@ -304,22 +304,22 @@ Deno.test({
 
     await t.step('an approximate date is kept with how sure it is', async () => {
       const result = await client.execJson<GedcomImportResult>(`gedcom-import ${await stage('rough.ged', ROUGH)}`);
-      assertEquals(result.created.map((c) => c.person), [`${PEOPLE_ROOT}/clara-pole`, `${PEOPLE_ROOT}/walter-pole`]);
+      assertEquals(result.created.map((c) => c.person), [`${PEOPLE_ROOT}/Clara_Pole`, `${PEOPLE_ROOT}/Walter_Pole`]);
       // The census for Clara; the marriage, which the relation cannot date, on Walter.
       assertEquals(result.events, 2);
 
-      const clara = await info('clara-pole');
+      const clara = await info('Clara_Pole');
       // Died only before a year: no age to give.
       assertEquals([clara.born, clara.bornQualifier, clara.died, clara.diedQualifier, clara.age], ['1890', 'about', '1960', 'before', undefined]);
-      assertEquals((await info('walter-pole')).age?.approx, true);
+      assertEquals((await info('Walter_Pole')).age?.approx, true);
       assertEquals(clara.events.map((e) => [e.name, e.date, e.dateQualifier]).sort(), [['Census', '1920', 'after']]);
       assertEquals(clara.details, [{ key: 'Occupation', value: 'Seamstress (about 1910)' }]);
-      const walter = await info('walter-pole');
+      const walter = await info('Walter_Pole');
       assertEquals([walter.born, walter.bornQualifier], ['1887', 'about']);
       assertEquals(walter.events.map((e) => [e.eventType, e.date, e.dateQualifier]), [['marriage', '1912', 'about']]);
       assertEquals(walter.relations.find((r) => r.role === 'partner')?.from, undefined);
 
-      const timeline = await client.execJson<PersonTimeline>(`person-timeline ${PEOPLE_ROOT}/clara-pole`);
+      const timeline = await client.execJson<PersonTimeline>(`person-timeline ${PEOPLE_ROOT}/Clara_Pole`);
       const life = timeline.entries.filter((e) => e.kind === 'birth' || e.kind === 'death').map((e) => [e.kind, e.date, e.dateQualifier]);
       assertEquals(life.sort(), [['birth', '1890', 'about'], ['death', '1960', 'before']]);
 
@@ -357,14 +357,14 @@ Deno.test({
       // Run as the pipeline runs it, with administrative access.
       const result = await client.execJson<GedcomImportResult>(`gedcom-import ${staged}`);
       assertEquals(result.matched.map((m) => m.person), [`${PEOPLE_ROOT}/harold`]);
-      assertEquals(result.created.map((c) => c.person), [`${PEOPLE_ROOT}/lily-wrenfield`]);
+      assertEquals(result.created.map((c) => c.person), [`${PEOPLE_ROOT}/Lily_Wrenfield`]);
       assertEquals(result.parents, 0);
       assertEquals(result.skipped.map((s) => s.reason), [
         `may not change ${PEOPLE_ROOT}/harold`,
-        `may not change ${PEOPLE_ROOT}/harold, not relating ${PEOPLE_ROOT}/lily-wrenfield`,
+        `may not change ${PEOPLE_ROOT}/harold, not relating ${PEOPLE_ROOT}/Lily_Wrenfield`,
       ]);
-      assertEquals((await ctx.vfs.get(ADMIN_ACCESS, `${PEOPLE_ROOT}/lily-wrenfield`)).props.uid, 3400);
-      assertEquals((await info('lily-wrenfield')).sources.map((s) => s.path), [`${GENEALOGY_SOURCES}/lily.ged`]);
+      assertEquals((await ctx.vfs.get(ADMIN_ACCESS, `${PEOPLE_ROOT}/Lily_Wrenfield`)).props.uid, 3400);
+      assertEquals((await info('Lily_Wrenfield')).sources.map((s) => s.path), [`${GENEALOGY_SOURCES}/lily.ged`]);
       assertEquals((await info('harold')).sources.map((s) => s.name).sort(), ['story.ged', 'tree.ged']);
     });
 
@@ -430,10 +430,10 @@ Deno.test({
 
       const result = await client.execJson<GedcomImportResult>(`gedcom-import ${waiting.path} --match @I2@=ruby --new @I1@ --skip @I3@`);
       assertEquals(result.matched.map((m) => [m.xref, m.person, m.how]), [['@I2@', `${PEOPLE_ROOT}/ruby`, 'chosen']]);
-      assertEquals(result.created.map((c) => [c.xref, c.person]), [['@I1@', `${PEOPLE_ROOT}/harold-wrenfield`]]);
+      assertEquals(result.created.map((c) => [c.xref, c.person]), [['@I1@', `${PEOPLE_ROOT}/Harold_Wrenfield`]]);
       assertEquals(result.skipped.find((s) => s.xref === '@I3@')?.reason, 'left out');
       assertEquals(result.source, `${GENEALOGY_SOURCES}/family.ged`);
-      assertEquals(await ctx.vfs.exists(ADMIN_ACCESS, `${PEOPLE_ROOT}/clara-wrenfield`), false);
+      assertEquals(await ctx.vfs.exists(ADMIN_ACCESS, `${PEOPLE_ROOT}/Clara_Wrenfield`), false);
       assertEquals(await trees(), []);
     });
 

@@ -1,10 +1,12 @@
 /**
  * geocode-position against a stub reverse geocoder on loopback: the address lands on the position
  * node, with the named place the point is at (`poi`) and its neighbourhood (`suburb`); a node
- * geocoded already, or with no point yet, is skipped.
+ * geocoded already, or with no point yet, is skipped, and a geocoder that is away leaves the node to
+ * be asked about again.
  */
 import { assertEquals } from '@std/assert';
 import type { GeocodePositionResult } from '@archive/location/api';
+import { STEP_EXIT_TEMPORARY } from '@ein/client';
 import { createTestContext, testCommands } from '@ein/testing';
 
 const testCtx = createTestContext({ modules: ['archive'] });
@@ -33,8 +35,8 @@ Deno.test({ name: 'geocode-position', sanitizeResources: false, sanitizeOps: fal
     const lat = new URL(req.url).searchParams.get('lat') ?? '';
     return new Response(JSON.stringify(ANSWERS[lat] ?? {}), { headers: { 'content-type': 'application/json' } });
   });
-  const url = `http://localhost:${(server.addr as Deno.NetAddr).port}/reverse`;
-  const geocode = (path: string) => client.execJson<GeocodePositionResult>(`NOMINATIM_REVERSE_URL=${url} geocode-position ${path}`);
+  const url = `http://localhost:${(server.addr as Deno.NetAddr).port}`;
+  const geocode = (path: string) => client.execJson<GeocodePositionResult>(`CFG_NOMINATIM_URL=${url} geocode-position ${path}`);
   const place = async (name: string, lat: number) => {
     await cmd.shouldSucceed(`mkdir -p /geo && mknode -t file /geo/${name}.jpg && mknode -t position /geo/${name}.jpg/position`);
     await cmd.shouldSucceed(`position-set /geo/${name}.jpg/position --lat=${lat} --lng=12.5`);
@@ -66,6 +68,13 @@ Deno.test({ name: 'geocode-position', sanitizeResources: false, sanitizeOps: fal
     await t.step('a position with no point yet is skipped', async () => {
       await cmd.shouldSucceed('mknode -t file /geo/blank.jpg && mknode -t position /geo/blank.jpg/position');
       assertEquals(await geocode('/geo/blank.jpg/position'), { skipped: 'no position data' });
+    });
+
+    await t.step('a geocoder that cannot be reached is waited for: the step exits 75 and the node stays unread', async () => {
+      const position = await place('later', 57.1);
+      const answer = await client.execString(`CFG_NOMINATIM_URL=http://127.0.0.1:1 geocode-position ${position}; echo $?`);
+      assertEquals(answer.trim().split('\n').at(-1), String(STEP_EXIT_TEMPORARY));
+      assertEquals((await client.execJson<Record<string, string>>(`attrs ${position}`)).geocodedAt, undefined);
     });
   } finally {
     await server.shutdown();

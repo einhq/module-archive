@@ -1,9 +1,9 @@
 {
   "name": "archive",
-  "version": "0.22.15",
+  "version": "0.22.16",
   "description": "The archive: people and their family tree, locations and the trips devices make, cameras, photos, videos and documents, and finding things among them",
   "license": "MIT",
-  "coreApi": "^0.16.17",
+  "coreApi": "^0.16.19",
   "exports": {
     "./labels/api": "./lib/labels/api.ts",
     "./location/api": "./lib/location/api.ts",
@@ -19,6 +19,7 @@
     "./people/genealogy": "./lib/people/genealogy.ts",
     "./people/person": "./lib/people/person.ts",
     "./people/residence": "./lib/people/residence.ts",
+    "./people/slug": "./lib/people/slug.ts",
     "./staging": "./lib/staging/staging.ts",
     "./staging/api": "./lib/staging/api.ts",
     "./staging/init": "./lib/staging/init.ts",
@@ -29,7 +30,7 @@
   },
   "dependencies": {
     "ems": "^0.15.0",
-    "media": "^0.5.0"
+    "media": "^0.5.2"
   },
   "imports": {
     "@archive/camera/api": "./lib/camera/api.ts",
@@ -390,6 +391,15 @@
         ]
       },
       {
+        "key": "CFG_NOMINATIM_URL",
+        "scope": "system",
+        "type": "string",
+        "default": "https://nominatim.openstreetmap.org",
+        "label": "Address lookup servers",
+        "description": "The Nominatim servers EiN asks for addresses and places, separated by spaces, from the one that covers least to the one that covers most. A picture's position, or an address in a country, is asked of each in turn until one knows it; a place name that can be anywhere is asked of the last. OpenStreetMap's own server is shared by everyone, answers one question a second, and blocks an installation that asks too much: for a large archive, put a server of your own first.",
+        "group": "Places"
+      },
+      {
         "key": "CFG_WEATHER",
         "scope": "system",
         "type": "boolean",
@@ -410,18 +420,6 @@
     ]
   },
   "environment": [
-    {
-      "key": "NOMINATIM_SEARCH_URL",
-      "kind": "option",
-      "default": "https://nominatim.openstreetmap.org/search",
-      "description": "Where geocoding asks Nominatim for an address, as geocode-location and location-region do. Point it at your own server to avoid the public one's rate limit."
-    },
-    {
-      "key": "NOMINATIM_REVERSE_URL",
-      "kind": "option",
-      "default": "https://nominatim.openstreetmap.org/reverse",
-      "description": "Where Nominatim is asked for the address at a point: a picture's street address (geocode-position), and the town around a stay that has no harbour, island or bay nearby (track-places)."
-    },
     {
       "key": "OVERPASS_URL",
       "kind": "option",

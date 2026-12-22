@@ -20,7 +20,7 @@ import { CHILDREN_DIR, createRelationPair, datePart, makeCtx, PARENTS_DIR, PARTN
 import { type Gedcom, type GedcomDate, type GedcomEvent, type GedcomIndividual, readGedcom } from '@archive/people/gedcom';
 import { createResidence, homeLink } from '@archive/people/residence';
 import { type DateQualifier, isDateQualifier, QUALIFIER_ATTRS } from '@archive/people/date-qualifier';
-import { slugifyName } from '@archive/people/person';
+import { slugifyName } from '@archive/people/slug';
 import type { PersonAttrs } from '@archive/people/types';
 import type { EventCitation } from '@archive/timeline/api';
 import type { GedcomChoice, GedcomImportResult, GedcomMatchHow, GedcomPlan, GedcomPlanPerson } from '@archive/people/api';
@@ -744,7 +744,7 @@ export async function importGedcom(vfs: Vfs, access: Access, gedcom: Gedcom, kep
       result.skipped.push({ xref: indi.xref, reason: 'no name' });
       continue;
     }
-    let slug = slugifyName(attrs.name) || 'person';
+    let slug = slugifyName(attrs.name) || 'Person';
     slug = freeName(slug, slugs);
     slugs.add(slug);
     if (!opts.dryRun) {

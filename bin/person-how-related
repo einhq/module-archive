@@ -83,8 +83,8 @@ personHowRelated.spec = {
     { name: 'json', type: 'bool' as const, description: 'JSON output' },
   ],
   examples: [
-    'person-how-related /archive/people/anna-exempel /archive/people/bo-exempel',
-    'person-how-related --lang sv /archive/people/anna-exempel /archive/people/bo-exempel',
+    'person-how-related /archive/people/Anna_Exempel /archive/people/Bo_Exempel',
+    'person-how-related --lang sv /archive/people/Anna_Exempel /archive/people/Bo_Exempel',
   ],
   returns: 'the kinship term in English and Swedish, as a sentence to repeat as it comes.',
 };

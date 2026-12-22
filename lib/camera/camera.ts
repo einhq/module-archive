@@ -163,8 +163,8 @@ const UNSAFE_SEGMENT_CHARS = new Set([...'/\\\'"`$*?<>|:;&()[]{}!#%^~,']);
  *
  * The names every camera in an existing archive already has:
  * `Canon EOS 5D Mark III` → `Canon_EOS_5D_Mark_III`. Case is preserved and
- * hyphens survive (`DMC-TZ60`, `PENTAX_K-3_II`) — unlike `slugifyName`, which
- * lowercases and would leave `/cameras` holding two naming conventions.
+ * hyphens survive (`DMC-TZ60`, `PENTAX_K-3_II`), where `slugifyName` would write
+ * `Dmc-Tz60`.
  */
 export const slugifyCameraName = (name: string): string => {
   let out = '';

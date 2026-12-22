@@ -10,7 +10,8 @@
  * imports, but the import map resolves the alias to this file).
  */
 import type { Command } from '@ein/client';
-import { slugifyName, uniqueSlug } from '@archive/people/person';
+import { uniqueSlug } from '@archive/people/person';
+import { hyphenSlug } from '@archive/people/slug';
 import { type DateQualifier, EVENT_QUALIFIER_ATTR, QUALIFIER_ATTRS } from '@archive/people/date-qualifier';
 import type { EventCitation } from '@archive/timeline/api';
 
@@ -99,7 +100,7 @@ export const newEventName = async (
   eventType: string | undefined,
   date: string | undefined,
 ): Promise<string> => {
-  const kind = (eventType && eventType !== 'generic' && slugifyName(eventType)) || 'event';
+  const kind = (eventType && eventType !== 'generic' && hyphenSlug(eventType)) || 'event';
   const day = date ? /^\d{4}(-\d{2}){0,2}/.exec(date)?.[0] : undefined;
   return await uniqueSlug(vfs, access, `${ownerPath}/${EVENTS_DIR}`, day ? `${kind}-${day}` : kind);
 };

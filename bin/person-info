@@ -202,7 +202,7 @@ personInfo.spec = {
   ],
   flags: [],
   examples: [
-    'person-info /archive/people/bo-exempel',
+    'person-info /archive/people/Bo_Exempel',
   ],
   returns: "the person's name, birth and death dates, their parents, partners and children, and their events.",
 };
