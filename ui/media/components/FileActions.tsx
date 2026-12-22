@@ -166,7 +166,7 @@ export function useFileActions(options: FileActionsOptions): FileActions {
     actions.push({ key: 'rotate-right', icon: 'rotate-clockwise-2', label: 'Rotate right', disabled: orienting, onClick: () => void onTurn({ rotate: 'cw' }) });
     actions.push({
       key: 'mirror',
-      icon: 'flip-vertical',
+      icon: 'flip-horizontal',
       label: 'Mirror horizontally',
       checked: details?.mirror ?? false,
       disabled: orienting,

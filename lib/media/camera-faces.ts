@@ -28,7 +28,7 @@
  */
 
 import type { DeviceAttrs, EndpointAttrs } from '@ein/api';
-import { ADMIN_ACCESS, type Command, shq } from '@ein/client';
+import { ADMIN_ACCESS, type Command, shq, withoutHidden } from '@ein/client';
 import { DEV_PATH, devicePath } from '@ein/paths';
 import { basename, dirname } from '@std/path';
 import { clipBody, deleteWatch, dropClip, listWatches, putWatch, requestClip, type WatchEvent, watchEvents, type WatchSpec } from '@ems/client';
@@ -201,12 +201,13 @@ const sweepClips = async (cmd: Command, now = new Date()): Promise<string[]> => 
 
 /**
  * What a face is called on the camera's log: the person's name, or `unknown` for nobody and for an
- * unnamed person, whom recognition knows again but the household has not named.
+ * unnamed person, whom recognition knows again but the household has not named. The log is read by
+ * whoever reads the camera, so a hidden person is `unknown` too.
  */
 const faceName = async (cmd: Command, embedding: number[]): Promise<string> => {
   const match = embedding.length > 0 ? await matchFace(cmd.sys.vfs, ADMIN_ACCESS, embedding) : undefined;
   if (!match) return UNKNOWN_FACE;
-  const person = (await cmd.sys.vfs.getNodesByIds<{ name?: string; unnamed?: boolean }>(ADMIN_ACCESS, [match.personId])).get(match.personId);
+  const person = (await cmd.sys.vfs.getNodesByIds<{ name?: string; unnamed?: boolean }>(withoutHidden(ADMIN_ACCESS), [match.personId])).get(match.personId);
   return person && !person.attrs.unnamed && person.attrs.name ? person.attrs.name : UNKNOWN_FACE;
 };
 

@@ -1,5 +1,4 @@
 import { Badge } from '@mantine/core';
-import { useNavigate } from 'react-router-dom';
 import type { AlbumEntry } from '@ein/ui/hooks';
 import type { TimelineEntry } from '@archive/timeline/api';
 import { CardTextParts, formatRange, plainMarkdown } from '@ein/ui/lib';
@@ -46,11 +45,10 @@ export function yearEntryCardText(entry: TimelineEntry): CardTextParts {
  * badge saying which.
  */
 export function YearEntryCard({ entry, personName }: YearEntryCardProps) {
-  const navigate = useNavigate();
-  const open = () => navigate(entryRoute(entry));
+  const href = entryRoute(entry);
 
   if (isAlbum(entry)) {
-    return <AlbumCard album={albumOf(entry)} onClick={open} />;
+    return <AlbumCard album={albumOf(entry)} href={href} />;
   }
 
   const { label, color } = KIND_STYLE[entry.kind];
@@ -64,7 +62,7 @@ export function YearEntryCard({ entry, personName }: YearEntryCardProps) {
       timeStart={entry.exactDate ?? entry.date}
       description={entry.description && plainMarkdown(entry.description)}
       hoverText={entry.path}
-      onClick={open}
+      href={href}
       badges={<Badge size='xs' variant='light' color={color}>{label}{aged}</Badge>}
     />
   );

@@ -119,6 +119,10 @@ waits for rather than by a shared DAG:
    in the share kept for the work after ingest); the media module names the reading, the
    renditions, the picture vectors and the fingerprints. A `kind` no worker takes does not run slowly — it
    never runs at all, so `test/media/model-slots.test.ts` holds every step's kind to a drop-in.
+   Matching runs for everyone, so `assign-faces`, `cluster-faces`, a camera's faces and a face seen
+   speaking all search the vectors as an access that does not see hidden things (`withoutHidden`): a
+   face on a hidden file has no vote. It may join a person, but starts none: `assign-faces` marks it
+   `awaitsUnhide`, and the bridge announces it as `face.detected` again when its file's mode changes.
    `assign-faces` also declares `exclusive: person-mint`, so two faces of the same
    new person cannot each mint one — previously only the worker's concurrency
    prevented that, and only by accident.

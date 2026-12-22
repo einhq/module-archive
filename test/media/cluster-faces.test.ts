@@ -7,6 +7,7 @@
 import { PEOPLE_ROOT } from '@archive/paths';
 import { assertEquals } from '@std/assert';
 import { ADMIN_ACCESS } from '@ein/testing';
+import { MODE_HIDDEN } from '@ein/client';
 import { createTestContext } from '@ein/testing';
 
 const testCtx = createTestContext({ modules: ['archive'] });
@@ -106,6 +107,17 @@ Deno.test({
       assertEquals(res.dryRun, true);
       assertEquals(await unknownPeople(), []);
       assertEquals((await attrsOf(aPaths[0])).personId ?? null, null);
+    });
+
+    await t.step('a face on a hidden file is in no cluster, though the caller sees hidden things', async () => {
+      const photo = '/img/a0.jpg';
+      const { mode } = (await vfs.get(ADMIN_ACCESS, photo)).props;
+      await vfs.update(ADMIN_ACCESS, photo, { props: { mode: mode | MODE_HIDDEN } });
+      await client.execString('hidden on --password=admin');
+      const res = await client.execJson<Summary>('cluster-faces --create-people --dry-run');
+      assertEquals([res.faces, res.created], [4, 0]);
+      await client.execString('hidden off');
+      await vfs.update(ADMIN_ACCESS, photo, { props: { mode } });
     });
 
     let personId = '';

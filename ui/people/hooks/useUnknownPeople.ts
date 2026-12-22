@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { execCommand, noteOutsideEdit } from '@ein/ui/signals';
 import { shq } from '@ein/ui/lib';
 import type { PersonFace } from './usePersonFaces.ts';
-import { type BeforeBirth, noticeBeforeBirth } from '../lib/before-birth.ts';
+import { type MergedPerson, mergeMoved, noticeBeforeBirth } from '../lib/before-birth.ts';
 import type { UnknownFaceThumb, UnknownListResult, UnknownPerson } from '@archive/people/api';
 export type { UnknownPerson } from '@archive/people/api';
 
@@ -63,8 +63,8 @@ type UseUnknownPeopleResult = {
   refetch: () => void;
   /** Name a person and move them into /people. Returns the new path. */
   namePerson: (path: string, name: string, gender?: string) => Promise<string>;
-  /** Fold this person into an existing one. */
-  mergeInto: (srcPath: string, dstPath: string) => Promise<void>;
+  /** Fold this person into an existing one; false when nothing moved, which it has said why. */
+  mergeInto: (srcPath: string, dstPath: string) => Promise<boolean>;
   /** Say these people are not a person at all, and drop them from the list. */
   discard: (paths: string[]) => Promise<void>;
   /** Apply a successful face move without replacing the whole unidentified grid. */
@@ -171,14 +171,14 @@ export function useUnknownPeople({ faces = 4, pageSize = 200, sort = 'faces', mi
   }, [dropped]);
 
   const mergeInto = useCallback(async (srcPath: string, dstPath: string) => {
-    const result = await execCommand<{ merged: ({ dstName: string } & BeforeBirth)[] }>(`person-merge ${shq(srcPath)} ${shq(dstPath)}`);
+    const result = await execCommand<{ merged: MergedPerson[] }>(`person-merge ${shq(srcPath)} ${shq(dstPath)}`);
     noteOutsideEdit();
     const report = result.merged[0];
     if (report?.beforeBirth?.length) {
       // The faces from before the destination was born stayed, and so did the person holding them.
       noticeBeforeBirth(execCommand, report, { path: dstPath, name: report.dstName }, () => void fetchPeople());
       void fetchPeople();
-      return;
+      return mergeMoved(report);
     }
     setPeople((current) => {
       const source = current.find((person) => person.path === srcPath);
@@ -195,6 +195,7 @@ export function useUnknownPeople({ faces = 4, pageSize = 200, sort = 'faces', mi
         );
     });
     dropped(1);
+    return true;
   }, [faces, dropped, fetchPeople]);
 
   const discard = useCallback(async (paths: string[]) => {

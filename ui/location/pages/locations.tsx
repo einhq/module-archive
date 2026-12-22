@@ -19,7 +19,6 @@ import { countOf, matchesText } from '@ein/ui/lib';
 import { type LocationEntry, useLocations } from '../hooks/useLocations.ts';
 import { usePersistedState, useUrlParam } from '@ein/ui/hooks';
 import { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 
 type Scope = 'all' | 'unplaced';
 type LocationSort = 'name' | 'name-desc';
@@ -36,7 +35,6 @@ export default function LocationsPage() {
   const [scope, setScope] = useState<Scope>('all');
   const [sortBy, setSortBy] = usePersistedState<LocationSort>('locations.list.sort', 'name');
   const { locations, loading } = useLocations();
-  const navigate = useNavigate();
 
   const unplaced = locations.filter((p) => p.lat === undefined);
   const scoped = scope === 'unplaced' ? unplaced : locations;
@@ -103,7 +101,7 @@ export default function LocationsPage() {
                       icon={placed ? undefined : <TablerIcon name='map-pin-off' size={48} stroke={1} />}
                       // No photo chosen for it, a placed location shows where it is.
                       coverArt={location.lat !== undefined && location.lng !== undefined ? <StaticMap lat={location.lat} lng={location.lng} /> : undefined}
-                      onClick={() => navigate(`/locations/${location.id}`)}
+                      href={`/locations/${location.id}`}
                       badges={!locationHasBadge(location)
                         ? undefined
                         : placed && location.locationSource

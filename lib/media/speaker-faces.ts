@@ -17,7 +17,7 @@
  * `see-speakers` once the video's faces are there.
  */
 
-import type { Command } from '@ein/client';
+import { type Command, withoutHidden } from '@ein/client';
 import { type ActiveSpeaker, activeSpeakers } from '@ems/client';
 import { cosine, parseVector } from '@archive/media/near-duplicates';
 import { DEFAULT_ASSIGN_OPTIONS } from '@archive/media/face-assign';
@@ -32,9 +32,9 @@ const SPEAKER_FACE_MATCH_THRESHOLD = DEFAULT_ASSIGN_OPTIONS.voteThreshold;
 
 const occ = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v !== 'null';
 
-/** The person a face embedding belongs to: the nearest face that is someone's, or null. */
+/** The person a face embedding belongs to: the nearest face that is someone's, on a file that is not hidden, or null. */
 const personOfFace = async (vfs: Vfs, access: Access, embedding: number[]): Promise<string | null> => {
-  const matches = await vfs.findSimilar(access, FACE_EMBEDDING_TYPE, new TextEncoder().encode(JSON.stringify(embedding)), 8, SPEAKER_FACE_MATCH_THRESHOLD);
+  const matches = await vfs.findSimilar(withoutHidden(access), FACE_EMBEDDING_TYPE, new TextEncoder().encode(JSON.stringify(embedding)), 8, SPEAKER_FACE_MATCH_THRESHOLD);
   if (matches.length === 0) return null;
   const regionOf = await regionsOfEmbeddings(vfs, access, matches.map((m) => m.id));
   const regions = await vfs.getNodesByIds<{ personId?: string | null }>(access, [...new Set(regionOf.values())]);

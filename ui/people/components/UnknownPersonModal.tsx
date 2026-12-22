@@ -38,8 +38,8 @@ type Props = {
   onClose: () => void;
   /** Name the person and move them into /people. Returns the new path. */
   onName: (path: string, name: string) => Promise<string>;
-  /** Fold the person into an existing one. */
-  onMerge: (srcPath: string, dstPath: string) => Promise<void>;
+  /** Fold the person into an existing one; false when nothing moved, which it has said why. */
+  onMerge: (srcPath: string, dstPath: string) => Promise<boolean>;
   /** Say the person is not a person at all: everything they hold is unassigned and locked, and they go. */
   onDiscard: (path: string) => Promise<void>;
   /** Reconcile a successful face move, or refresh after a partial failure or a move of voices. */
@@ -242,7 +242,7 @@ export function UnknownPersonModal({ person, named, onClose, onName, onMerge, on
 
   /**
    * Escape, in the order the reviewer means it: the photo or recording on top of everything, then
-   * what is picked, then the dialog itself.
+   * what is picked, then the dialog itself. An open dropdown keeps its own Escape.
    *
    * A window capture listener, because several listeners answer Escape (this dialog's own
    * `closeOnEscape`, the lightbox's `useHotkeys`, the lightbox modal's) and one press would
@@ -263,7 +263,7 @@ export function UnknownPersonModal({ person, named, onClose, onName, onMerge, on
   useEffect(() => {
     if (!person || confirmOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || (event.target as Element | null)?.getAttribute?.('data-mantine-stop-propagation') === 'true') return;
       event.preventDefault();
       event.stopImmediatePropagation();
       onEscapeRef.current();

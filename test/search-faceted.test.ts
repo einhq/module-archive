@@ -430,6 +430,15 @@ Deno.test({
       assertEquals(names(await client.execJson<Results>('search --tag sea --kind album')), ['regatta', 'walk']);
       // A date is met only through pictures, so the album's own label does not answer it.
       assertEquals(names(await client.execJson<Results>('search --tag sea --kind album --from 2003 --to 2003')), ['walk']);
+      // The counts are of what the page lists, with words or without.
+      const counted = async (args: string) => {
+        const { total, labels } = await client.execJson<{ total: number; labels: { label: string; count: number }[] }>(`search ${args} --kind album --facets`);
+        return { total, labels };
+      };
+      assertEquals(await counted('--tag sea'), { total: 2, labels: [{ label: 'sea', count: 2 }] });
+      for (const args of ['--tag sea --from 2003 --to 2003', '--from 2003 --to 2003', 'walk --from 2003 --to 2003', '--circle=57.7089,11.9746,5000']) {
+        assertEquals(await counted(args), { total: 1, labels: [{ label: 'sea', count: 1 }] }, args);
+      }
     });
   } finally {
     client.close();

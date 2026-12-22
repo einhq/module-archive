@@ -98,6 +98,10 @@ Deno.test({ name: 'camera-faces', sanitizeResources: false, sanitizeOps: false }
       await admin.execString('attrs -J unnamed=true /archive/people/anna-andersson');
       ems.tell(id, { type: 'face', track: 3, box: { x: 0.4, y: 0.2, width: 0.1, height: 0.2 }, confidence: 0.9, frame: { width: 640, height: 360 }, embedding: [0, 1, 0] });
       assertEquals(await told(3), UNKNOWN_FACE);
+      // Named again, but her one photo hidden: the log is everyone's who reads the camera.
+      await admin.execString('attrs -J unnamed=null /archive/people/anna-andersson && access-set /home/admin/photo.jpg --hide');
+      ems.tell(id, { type: 'face', track: 4, box: { x: 0.4, y: 0.2, width: 0.1, height: 0.2 }, confidence: 0.9, frame: { width: 640, height: 360 }, embedding: [0, 1, 0] });
+      assertEquals(await told(4), UNKNOWN_FACE);
     });
 
     await t.step('a face gone is filed under a camera node made for the device and linked to it', async () => {

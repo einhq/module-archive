@@ -66,7 +66,7 @@ import { usePeople } from '../../people/hooks/usePeople.ts';
 import { recentPersonIds } from '../../people/lib/recent-people.ts';
 import { useAlbumPeople } from '../hooks/useAlbumPeople.ts';
 import { useUnknownPerson } from '../../people/hooks/useUnknownPeople.ts';
-import { type BeforeBirth, noticeBeforeBirth } from '../../people/lib/before-birth.ts';
+import { type MergedPerson, mergeMoved, noticeBeforeBirth } from '../../people/lib/before-birth.ts';
 import { useAccessIds, useShortcutHelp, useShowNearby, useShowOn, useSurface, useWakeLock } from '@ein/ui/hooks';
 import { forgetMediaDetails, type MediaDetails, peekMediaDetails, prefetchMediaDetails, type StackMemberRef, useMediaDetails } from '../hooks/useMediaDetails.ts';
 import {
@@ -1203,11 +1203,12 @@ export function MediaLightbox() {
   }, [refetch]);
 
   const mergeReviewedPerson = useCallback(async (sourcePath: string, destinationPath: string) => {
-    const result = await execCommand<{ merged: ({ dstName: string } & BeforeBirth)[] }>(`person-merge ${shq(sourcePath)} ${shq(destinationPath)}`);
+    const result = await execCommand<{ merged: MergedPerson[] }>(`person-merge ${shq(sourcePath)} ${shq(destinationPath)}`);
     noteOutsideEdit();
     const report = result.merged[0];
     if (report) noticeBeforeBirth(execCommand, report, { path: destinationPath, name: report.dstName }, () => void refetch());
     await refetch();
+    return !report || mergeMoved(report);
   }, [refetch]);
 
   const discardReviewedPerson = useCallback(async (personPath: string) => {

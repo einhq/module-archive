@@ -8,18 +8,19 @@
  * only from a family record) after everyone with a real first name.
  *
  * `--sort family` is the People page's: the reader and their close family (`closeFamily`), then the
- * others by name, or everyone by name when the reader's account names no person. It counts no
- * files, which reads every face in the library, unless `--min` asks.
+ * others by name, or everyone by name when the reader's account names no person. What each is to
+ * the reader is said in the archive's language (`CFG_LANGUAGE`). It counts no files, which reads
+ * every face in the library, unless `--min` asks.
  */
 import { PEOPLE_ROOT } from '@archive/paths';
 import type { CmdReturn, Command } from '@ein/client';
-import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
+import { collectUnknownFlags, parseArgs, readSettings, reportUnknownFlags } from '@ein/client';
 import { USERS_PATH } from '@ein/paths';
 import type { PersonListEntry } from '@archive/people/api';
 import { type PersonAttrs, picturesByPerson } from '@archive/people/person';
 import { lifeQualifiers } from '@archive/people/date-qualifier';
 import { closeFamily } from '@archive/people/family';
-import { makeCtx, render } from '@archive/people/genealogy';
+import { type Lang, makeCtx, render } from '@archive/people/genealogy';
 
 const string = (value: unknown): string | undefined => typeof value === 'string' && value !== '' ? value : undefined;
 
@@ -29,7 +30,7 @@ const placeholder = (name: string): boolean => name.startsWith('?');
 const byName = (a: PersonListEntry, b: PersonListEntry): number => Number(placeholder(a.name)) - Number(placeholder(b.name)) || a.name.localeCompare(b.name);
 
 /** What an entry is made of, and the gender a relation is named by: a listing of these alone costs no counting. */
-const ATTRS = ['name', 'fullname', 'born', 'died', 'bornQualifier', 'diedQualifier', 'gender'];
+const ATTRS = ['name', 'fullname', 'birthname', 'born', 'died', 'bornQualifier', 'diedQualifier', 'gender'];
 
 /** The person the reader's account is, from its `person` link (`user-set-person`). */
 const readersPerson = async (cmd: Command): Promise<string | undefined> => {
@@ -44,11 +45,13 @@ const familyFirst = async (cmd: Command, people: PersonListEntry[], children: { 
   const reader = await readersPerson(cmd);
   if (!reader || !byPath.has(reader)) return people;
 
+  const lang: Lang = (await readSettings(cmd, cmd.access, { user: false })).CFG_LANGUAGE === 'sv' ? 'sv' : 'en';
+  const you = lang === 'sv' ? 'du' : 'you';
   const ctx = makeCtx(cmd.sys.vfs, cmd.access);
   for (const { name, node } of children) ctx.genderCache.set(`${PEOPLE_ROOT}/${name}`, node.attrs.gender ?? 'unknown');
   const family = (await closeFamily(ctx, reader, (path) => byPath.get(path))).flatMap(({ path, kin }): PersonListEntry[] => {
     const person = byPath.get(path);
-    return person ? [{ ...person, relation: kin.kind === 'self' ? 'you' : render(kin, 'en') }] : [];
+    return person ? [{ ...person, relation: kin.kind === 'self' ? you : render(kin, lang) }] : [];
   });
   const close = new Set(family.map((person) => person.path));
   return [...family, ...people.filter((person) => !close.has(person.path))];
@@ -85,6 +88,7 @@ const personList = async (cmd: Command): CmdReturn => {
           path: `${PEOPLE_ROOT}/${entry.name}`,
           name: string(attrs.name) ?? entry.name,
           fullname: string(attrs.fullname),
+          birthname: string(attrs.birthname),
           born: string(attrs.born),
           died: string(attrs.died),
           ...lifeQualifiers(attrs),

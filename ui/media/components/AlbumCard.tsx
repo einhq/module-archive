@@ -7,7 +7,8 @@ import { isSuggestedAlbum } from '../lib/album-origin.ts';
 
 type AlbumCardProps = {
   album: AlbumEntry;
-  onClick: () => void;
+  /** The route the card opens. */
+  href: string;
 };
 
 /**
@@ -42,7 +43,7 @@ export function albumCardText(album: AlbumEntry): CardTextParts {
  * trip says how many days it covers, which is the one number that tells a week
  * away from an afternoon.
  */
-export function AlbumCard({ album, onClick }: AlbumCardProps) {
+export function AlbumCard({ album, href }: AlbumCardProps) {
   const { ref, inViewport } = useInViewport();
   const { coverUrl, coverFallbackUrl, itemCount } = useAlbumCover(album, inViewport);
 
@@ -56,7 +57,7 @@ export function AlbumCard({ album, onClick }: AlbumCardProps) {
     <EntityCard
       ref={ref}
       title={album.title}
-      onClick={onClick}
+      href={href}
       kind={suggested ? 'suggested' : 'album'}
       coverUrl={coverUrl}
       coverFallbackUrl={coverFallbackUrl}

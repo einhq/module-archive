@@ -45,7 +45,7 @@ export default function PeoplePage() {
   const { total: unidentified } = useUnknownPeople({ faces: 0, pageSize: 0 });
 
   const filteredPeople = useMemo(() => {
-    const filtered = people.filter((person) => matchesText([person.name, person.fullname], search));
+    const filtered = people.filter((person) => matchesText([person.name, person.fullname, person.birthname], search));
     if (order === 'family') return filtered;
     // A placeholder name (`? Surname`, known only from a family record) goes after the real names.
     const byName = (a: PersonListEntry, b: PersonListEntry) => Number(a.name.startsWith('?')) - Number(b.name.startsWith('?')) || a.name.localeCompare(b.name);
@@ -62,7 +62,7 @@ export default function PeoplePage() {
           description={describe(person)}
           coverPath={`${PEOPLE_ROOT}/${person.id}`}
           kind='person'
-          onClick={() => navigate(`/people/${encodeURIComponent(person.id)}`)}
+          href={`/people/${encodeURIComponent(person.id)}`}
         />
       )}
     </CardGrid>

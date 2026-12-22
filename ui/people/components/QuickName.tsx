@@ -1,4 +1,4 @@
-import { Autocomplete, Button, Group, Loader, type OptionsFilter, Text } from '@mantine/core';
+import { Autocomplete, Button, Group, Loader, Text } from '@mantine/core';
 import { type KeyboardEvent, useMemo, useRef, useState } from 'react';
 import { Dialog, DialogActions } from '@ein/ui/components';
 import { PEOPLE_ROOT } from '@archive/paths';
@@ -13,8 +13,11 @@ import { useEscapeCloses } from '../../media/hooks/useEscapeCloses.ts';
 type Props = {
   /** Everyone already named, offered as the box fills. */
   named: PersonEntry[];
-  /** Someone already named: picked from the list, or their name typed out. */
-  onPick: (person: PersonEntry) => Promise<void>;
+  /**
+   * Someone already named: picked from the list, or their name typed out. False when nothing moved to
+   * them, which the caller has said why: the box then does not say they were added to.
+   */
+  onPick: (person: PersonEntry) => Promise<boolean>;
   /** A name nobody has yet, once its new person is confirmed; the new person's path, when known. */
   onNew: (name: string) => Promise<string | void>;
   /** Told when the question whether to make a new person opens and closes, which owns Escape meanwhile. */
@@ -68,19 +71,23 @@ export function QuickName({ named, onPick, onNew, onDone, onBusy, onConfirming, 
   const byLabel = usePersonLines(named);
   const lines = useMemo(() => [...byLabel.keys()], [byLabel]);
   /**
-   * As the finder matches people: every typed word in one of a person's names, so "Anna Andersson"
-   * offers "Anna B Andersson" — the best match first, so the name typed out is not cut off below
-   * everyone sharing a surname.
+   * The lines offered for what is typed, matched as the finder matches people: every typed word in one
+   * of a person's names, so "Anna Andersson" offers "Anna B Andersson" — the best match first, so the
+   * name typed out is not cut off below everyone sharing a surname. Nothing until something is typed:
+   * the dialog's box has the keyboard as it opens, and a list of unrelated names dropped over the faces
+   * and recordings would hide what it is for.
    */
-  const filter: OptionsFilter = ({ options, search, limit }) => {
-    if (!search.trim()) return [];
-    const words = nameWords(search);
-    const namesOf = (option: (typeof options)[number]) => {
-      const person = 'value' in option ? byLabel.get(option.value) : undefined;
+  const offered = useMemo(() => {
+    if (!value.trim()) return [];
+    const words = nameWords(value);
+    const namesOf = (line: string) => {
+      const person = byLabel.get(line);
       return person ? [person.name, person.fullname, person.birthname] : [];
     };
-    return byNameMatch(options.filter((option) => namesHaveWords(words, namesOf(option))), search, namesOf).slice(0, limit);
-  };
+    return byNameMatch(lines.filter((line) => namesHaveWords(words, namesOf(line))), value, namesOf).slice(0, 8);
+  }, [byLabel, lines, value]);
+  /** The box wants its list; it is open only while there is something in it. */
+  const [listWanted, setListWanted] = useState(false);
   /** Whoever `typed` names: the line of the list it is, or the name they go by. */
   const personFor = (typed: string) => {
     const lower = typed.toLocaleLowerCase();
@@ -108,9 +115,10 @@ export function QuickName({ named, onPick, onNew, onDone, onBusy, onConfirming, 
     onBusy?.(true);
     try {
       if (match) {
-        await onPick(match);
-        rememberPerson(match.id);
-        notify({ message: `Added to ${match.name}`, color: 'green' });
+        if (await onPick(match)) {
+          rememberPerson(match.id);
+          notify({ message: `Added to ${match.name}`, color: 'green' });
+        }
       } else {
         const path = await onNew(typed);
         if (path) rememberPerson(path.split('/').pop()!);
@@ -133,11 +141,14 @@ export function QuickName({ named, onPick, onNew, onDone, onBusy, onConfirming, 
       placeholder={form ? 'A new name, or someone you already have' : 'Who is this?'}
       value={value}
       onChange={setValue}
-      // Nothing until something is typed: the dialog's box has the keyboard as it opens, and a list of
-      // eight unrelated names dropped over the faces and recordings would hide what it is for.
-      data={name ? lines : []}
-      limit={8}
-      filter={filter}
+      data={offered}
+      filter={({ options }) => options}
+      // An open list takes Escape, so one with nothing in it must not count as open.
+      dropdownOpened={listWanted && offered.length > 0}
+      onDropdownOpen={() => setListWanted(true)}
+      onDropdownClose={() => setListWanted(false)}
+      // A box that never showed its list is not told to close it.
+      onBlur={() => setListWanted(false)}
       renderOption={({ option }) => {
         const person = byLabel.get(option.value);
         return person ? <PersonOption path={`${PEOPLE_ROOT}/${person.id}`} name={option.value} /> : option.value;

@@ -18,7 +18,7 @@ type Turn = {
 const TURNS: Turn[] = [
   { key: 'rotate-left', icon: 'rotate-2', label: 'Rotate left', change: { rotate: 'ccw' }, doing: 'Rotating left', done: 'rotated left' },
   { key: 'rotate-right', icon: 'rotate-clockwise-2', label: 'Rotate right', change: { rotate: 'cw' }, doing: 'Rotating right', done: 'rotated right' },
-  { key: 'mirror', icon: 'flip-vertical', label: 'Mirror horizontally', change: { mirror: 'toggle' }, doing: 'Mirroring', done: 'mirrored' },
+  { key: 'mirror', icon: 'flip-horizontal', label: 'Mirror horizontally', change: { mirror: 'toggle' }, doing: 'Mirroring', done: 'mirrored' },
 ];
 
 /**

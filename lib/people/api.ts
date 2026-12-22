@@ -188,12 +188,14 @@ export type PersonListEntry = {
   path: string;
   name: string;
   fullname?: string;
+  /** The name they were born with, where it is not the one they go by: a surname taken at marriage. */
+  birthname?: string;
   born?: string;
   died?: string;
   /** How sure `born` and `died` are; absent when exact. */
   bornQualifier?: DateQualifier;
   diedQualifier?: DateQualifier;
-  /** With `--sort family`: what they are to the reader (`mother`), for the reader and their close family. */
+  /** With `--sort family`: what they are to the reader (`mother`), in the archive's language (`mor`), for the reader and their close family. */
   relation?: string;
   /** Files of the library with a face, box or voice of theirs, each once (`picturesByPerson`); not counted for `--sort family`. */
   pictures?: number;

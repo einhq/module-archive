@@ -4,6 +4,7 @@
  */
 
 import { PEOPLE_ROOT } from '@archive/paths';
+import { MODE_HIDDEN } from '@ein/client';
 import { assignFacesForFile } from '@archive/media/face-assign';
 import { assertEquals } from '@std/assert';
 import { ADMIN_ACCESS } from '@ein/testing';
@@ -332,6 +333,63 @@ Deno.test({
       const results = await assignFacesForFile(racing('update', gone, () => removeRegion(gone)), ADMIN_ACCESS, '/img/redo-mint.jpg');
       assertEquals(results, []);
       assertEquals((await unknownPeople()).length, before);
+    });
+
+    /** Hide a file, or show it again, its other bits kept. */
+    const setHidden = async (path: string, hidden: boolean) => {
+      const mode = (await vfs.get(ADMIN_ACCESS, path)).props.mode;
+      await vfs.update(ADMIN_ACCESS, path, { props: { mode: hidden ? mode | MODE_HIDDEN : mode & ~MODE_HIDDEN } });
+    };
+    // As the pipeline does it: the administrator seeing hidden things.
+    const assign = (path: string) => assignFacesForFile(vfs, ADMIN_ACCESS, path);
+
+    await t.step('a face on a hidden file has no vote, itself hidden or in a hidden folder', async () => {
+      const stranger = Array.from({ length: DIM }, (_, i) => (i % 2 ? 1 : -1));
+      await makeImage('/img/hid-1.jpg');
+      const known = await addFace('/img/hid-1.jpg', 'face-0', near(stranger, 1));
+      const [first] = await assign('/img/hid-1.jpg');
+      assertEquals(first.reason, 'created');
+
+      await setHidden('/img/hid-1.jpg', true);
+      await makeImage('/img/hid-2.jpg');
+      const later = await addFace('/img/hid-2.jpg', 'face-0', near(stranger, 2));
+      assertEquals((await assignFacesForFile(vfs, ADMIN_ACCESS, '/img/hid-2.jpg', { create: false }))[0].reason, 'skipped-no-match');
+
+      await setHidden('/img/hid-1.jpg', false);
+      await setHidden('/img', true);
+      await client.exec('mkdir -p /seen');
+      await client.exec('echo x > /seen/hid-3.jpg');
+      await vfs.update(ADMIN_ACCESS, '/seen/hid-3.jpg', { attrs: { mimetype: 'image/jpeg', width: 1000, height: 1000 } });
+      await client.exec('mkdir -p /seen/hid-3.jpg/regions');
+      await addFace('/seen/hid-3.jpg', 'face-0', near(stranger, 3));
+      assertEquals((await assignFacesForFile(vfs, ADMIN_ACCESS, '/seen/hid-3.jpg', { create: false }))[0].reason, 'skipped-no-match');
+      await setHidden('/img', false);
+
+      // Not hidden, it votes again.
+      const [joined] = await assign('/img/hid-2.jpg');
+      assertEquals([joined.facePath, joined.reason, joined.personId], [later, 'attached', (await attrsOf(known)).personId!]);
+    });
+
+    await t.step('a face on a hidden file joins a person, but starts one only once shown', async () => {
+      const waits = (path: string) => vfs.get<{ awaitsUnhide?: boolean }>(ADMIN_ACCESS, path).then((n) => n.attrs.awaitsUnhide ?? null);
+      await makeImage('/img/hid-4.jpg');
+      const joins = await addFace('/img/hid-4.jpg', 'face-0', near(BOB, 9));
+      const alone = await addFace('/img/hid-4.jpg', 'face-1', Array.from({ length: DIM }, (_, i) => (i % 4 < 2 ? 1 : -1)));
+      await setHidden('/img/hid-4.jpg', true);
+      const before = (await unknownPeople()).length;
+
+      const hidden = await assign('/img/hid-4.jpg');
+      assertEquals(Object.fromEntries(hidden.map((r) => [r.facePath, r.reason])), { [joins]: 'attached', [alone]: 'skipped-hidden' });
+      assertEquals([(await attrsOf(alone)).personId ?? null, await waits(alone)], [null, true]);
+      assertEquals((await unknownPeople()).length, before);
+
+      await setHidden('/img/hid-4.jpg', false);
+      await setHidden('/img', true);
+      assertEquals((await assign('/img/hid-4.jpg')).map((r) => r.reason), ['skipped-hidden'], 'its folder hidden alone');
+      await setHidden('/img', false);
+      const [shown] = await assign('/img/hid-4.jpg');
+      assertEquals([shown.facePath, shown.reason, await waits(alone)], [alone, 'created', null]);
+      assertEquals((await unknownPeople()).length, before + 1);
     });
 
     await t.step('person-detach --rematch places a face again, never back on the person it left', async () => {

@@ -157,6 +157,31 @@ Deno.test('rule: a position node reports availability without reading coordinate
   assertEquals(facts[0].data?.filePath, IMG);
 });
 
+Deno.test('rule: a mode change announces the faces waiting for their file to be no longer hidden', async () => {
+  const face = (id: string, attrs: Record<string, unknown>): NodeSnapshot => ({ id, type: 'media-region', attrs: { fileId: 'f1', confidence: 0.9, ...attrs } });
+  const asked: string[] = [];
+  const ctx = tree({
+    [IMG]: file('f1', { facesAt: '2026-09-07T07:00:00Z', faceCount: 2 }),
+    [`${IMG}/metadata/exif`]: { id: 'e1', type: 'exif', attrs: { indexedAt: 'now', sourceSha256: 'abc' } },
+  }, {
+    awaitingFacesOf: (path) => {
+      asked.push(path);
+      return Promise.resolve([
+        { path: `${IMG}/regions/face-0`, node: face('rg0', { awaitsUnhide: true }) },
+        { path: `${IMG}/regions/face-1`, node: face('rg1', { awaitsUnhide: true, personId: 'p1' }) },
+      ]);
+    },
+  });
+
+  const facts = await deriveEvents({ ...event('file', IMG, 'updated'), changedAttrs: [], changedProps: ['mode'] }, ctx, 100);
+  assertEquals(facts.map((fact) => [fact.type, fact.subject, fact.nodeId, fact.data?.filePath]), [[MEDIA_EVENTS.faceDetected, `${IMG}/regions/face-0`, 'rg0', IMG]]);
+
+  // Any other change of the file asks for none.
+  await deriveEvents({ ...event('file', IMG, 'updated'), changedAttrs: [], changedProps: ['gid'] }, ctx, 100);
+  await deriveEvents({ ...event('file', IMG, 'updated'), changedAttrs: ['takenAt'] }, ctx, 100);
+  assertEquals(asked, [IMG]);
+});
+
 Deno.test('rule: each face is its own fact', async () => {
   const ctx = tree({
     [IMG]: file('f1'),

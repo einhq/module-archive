@@ -17,7 +17,6 @@ import { useAccessIds, usePersistedState, useUrlParam } from '@ein/ui/hooks';
 import { type CameraEntry, type CameraProposal, useCameras } from '../hooks/useCameras.ts';
 import { mayWrite, openDialog } from '@ein/ui/signals';
 import { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 
 type Scope = 'registered' | 'unregistered';
 type CameraSort = 'name' | 'name-desc' | 'model';
@@ -99,7 +98,6 @@ export default function CamerasPage() {
   const [sortBy, setSortBy] = usePersistedState<CameraSort>('cameras.list.sort', 'name');
   const { cameras, loading, error, scan, scanning, scanError, runScan, adopt } = useCameras();
   const access = useAccessIds();
-  const navigate = useNavigate();
 
   const filtered = useMemo(() => {
     const matching = cameras.filter((camera) => matchesText([camera.name, camera.model, camera.make, camera.serialNumber], search));
@@ -202,7 +200,7 @@ export default function CamerasPage() {
                       description={cameraDescription(camera)}
                       coverPath={camera.path}
                       kind='camera'
-                      onClick={() => navigate(`/cameras/${camera.id}`)}
+                      href={`/cameras/${camera.id}`}
                       badges={cameraHasBadge(camera) && (
                         <>
                           {camera.serialNumber && <Badge size='xs' variant='light' color='marine'>{camera.serialNumber}</Badge>}

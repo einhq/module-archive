@@ -12,7 +12,7 @@ import { ALBUMS_ROOT } from '@archive/paths';
 import { MEDIA_EVENTS } from '@archive/media/event-rules';
 import { assertEquals, assertStringIncludes } from '@std/assert';
 import { ADMIN_ACCESS } from '@ein/testing';
-import { EVENTS_ROUTING_KEY } from '@ein/client';
+import { EVENTS_ROUTING_KEY, MODE_HIDDEN } from '@ein/client';
 import { createTestContext } from '@ein/testing';
 
 // boot: true — this test is about the boot-wired chain (engine service, bridge
@@ -305,6 +305,23 @@ Deno.test({
         const nodeId = await nodeIdOf(path);
         await waitFor(() => hasInstance('media-ingest', nodeId), `media-ingest instance for ${path}`);
       }
+    });
+
+    await t.step('a photo no longer hidden has its waiting faces assigned again', async () => {
+      const photo = `${ALBUMS_ROOT}/t/hidden.jpg`;
+      await makeMedia(photo);
+      await client.exec(`mkdir -p ${photo}/metadata ${photo}/regions`);
+      await vfs.create(ADMIN_ACCESS, 'exif', `${photo}/metadata`, 'exif', { attrs: { indexedAt: '2026-09-07T07:00:00Z', sourceSha256: 'sha-1' } });
+      await vfs.update(ADMIN_ACCESS, photo, { attrs: { facesAt: '2026-09-07T07:00:00Z', faceCount: 2 } });
+      const { mode } = (await vfs.get(ADMIN_ACCESS, photo)).props;
+      await vfs.update(ADMIN_ACCESS, photo, { props: { mode: mode | MODE_HIDDEN } });
+      const waiting = await vfs.create(ADMIN_ACCESS, 'media-region', `${photo}/regions`, 'face-0', { attrs: { awaitsUnhide: true } });
+      const other = await vfs.create(ADMIN_ACCESS, 'media-region', `${photo}/regions`, 'face-1');
+      // As an album shown again does it.
+      await client.exec(`hidden on --password=admin && access-set ${ALBUMS_ROOT}/t/hidden.jpg --unhide`);
+
+      await waitFor(() => hasInstance('media-face-assign', waiting.id), 'media-face-assign for the waiting face');
+      assertEquals(await hasInstance('media-face-assign', other.id), false, 'a face that does not wait is not assigned again');
     });
 
     await t.step('media-scan walks module container types, not just directories', async () => {

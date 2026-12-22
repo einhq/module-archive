@@ -178,6 +178,11 @@ export type RuleContext = FileRuleContext & {
    */
   containersOf?(filePath: string, nodeId: string): Promise<string[]>;
   /**
+   * The face regions of the file at `filePath` that wait for it to be no longer hidden
+   * (`awaitsUnhide`, `@archive/media/regions`). Bridge only.
+   */
+  awaitingFacesOf?(filePath: string): Promise<{ path: string; node: NodeSnapshot }[]>;
+  /**
    * Whether a sidecar not yet paired with its file (`@archive/media/sidecars`) lies within the
    * folder at `path`. Bridge only: a media file landing beside one is what it may pair with.
    */
@@ -463,6 +468,30 @@ export async function deriveGaps(
   return events;
 }
 
+/** `media.face.detected` for the face region at `regionPath`, a direct child of its file's `regions/`. */
+const faceFact = (regionPath: string, region: NodeSnapshot, now: number): Omit<DomainEvent, 'id'> => ({
+  type: MEDIA_EVENTS.faceDetected,
+  subject: regionPath,
+  nodeId: region.id,
+  time: now,
+  source: MEDIA_EVENT_SOURCE,
+  data: {
+    filePath: parentOf(parentOf(regionPath)),
+    fileId: str(region.attrs.fileId) ?? '',
+    confidence: num(region.attrs.confidence) ?? null,
+  },
+});
+
+/**
+ * The faces of a file whose mode changed that wait for it to be no longer hidden before they start
+ * a person (`awaitsUnhide`), announced as just found. One still hidden is left waiting by
+ * `assign-faces`.
+ */
+async function deriveAwaitingFaces(event: VfsEventInput, file: NodeSnapshot, ctx: RuleContext, now: number): Promise<Omit<DomainEvent, 'id'>[]> {
+  if (event.type !== 'updated' || !(event.changedProps ?? []).includes('mode') || !num(file.attrs.faceCount)) return [];
+  return ((await ctx.awaitingFacesOf?.(event.path)) ?? []).filter(({ node }) => !str(node.attrs.personId)).map(({ path, node }) => faceFact(path, node, now));
+}
+
 /** Facts derivable from an embedding node: a face's. */
 async function deriveForEmbedding(
   path: string,
@@ -482,20 +511,7 @@ async function deriveForEmbedding(
   if (embeddingType === FACE_EMBEDDING_TYPE && nameOf(path) === 'embedding' && nameOf(parentOf(parent)) === 'regions') {
     const region = await ctx.getNode(parent);
     if (!region) return [];
-    const filePath = parentOf(parentOf(parent));
-
-    return [{
-      type: MEDIA_EVENTS.faceDetected,
-      subject: parent,
-      nodeId: region.id,
-      time: now,
-      source: MEDIA_EVENT_SOURCE,
-      data: {
-        filePath,
-        fileId: str(region.attrs.fileId) ?? '',
-        confidence: num(region.attrs.confidence) ?? null,
-      },
-    }];
+    return [faceFact(parent, region, now)];
   }
 
   return [];
@@ -730,6 +746,7 @@ export async function deriveEvents(
         ...retimed,
         ...fingerprinted,
         ...reshared,
+        ...await deriveAwaitingFaces(event, file, ctx, now),
       ];
     }
     case 'embedding':

@@ -7,7 +7,6 @@ import { useAlbums } from '../hooks/useAlbums.ts';
 import { countOf, matchesText } from '@ein/ui/lib';
 import { compareByDate, facetsFromItems, indexAtDate, sectionsForItems } from '../lib/album-facets.ts';
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { TimelineScrubber } from '../../components/TimelineScrubber.tsx';
 import { buildScrubberModel, offsetAtPosition, scrollAnchorsForSections, scrollAnchorsWithBounds, type ScrubberSelection } from '../../lib/timeline-scrubber.ts';
 import { albumRoute } from '../lib/album-path.ts';
@@ -20,7 +19,6 @@ type AlbumSort = 'newest' | 'oldest' | 'name' | 'size';
 export const handle = { fullBleed: true };
 
 export default function AlbumsPage() {
-  const navigate = useNavigate();
   const [search, setSearch] = useUrlParam('q');
   // Persisted: these belong to the reader, not to one visit.
   const [sortBy, setSortBy] = usePersistedState<AlbumSort>('albums.list.sort', 'newest');
@@ -132,7 +130,7 @@ export default function AlbumsPage() {
                 textParts={albumCardText}
                 onGeometry={setGeometry}
               >
-                {(album) => <AlbumCard album={album} onClick={() => navigate(albumRoute(album.path))} />}
+                {(album) => <AlbumCard album={album} href={albumRoute(album.path)} />}
               </CardGrid>
             </div>
           )}

@@ -85,6 +85,8 @@ export type RegionAttrs = {
   assignLocked?: boolean;
   /** People a human said this region is not; recognition never votes it back to them. */
   rejectedPersonIds?: string[];
+  /** Set on a face of a hidden file that matched nobody: it starts a person once the file is no longer hidden. */
+  awaitsUnhide?: boolean | null;
   /** Set when somebody questions the face's person, or an audit of the named faces finds another person nearer; see `liveDoubt`. */
   doubt?: FaceDoubt | null;
 };

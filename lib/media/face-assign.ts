@@ -17,9 +17,15 @@
  * over embeddings, each hit is mapped to its region in one batched parent lookup,
  * and the person is read from and written to the region. Votes are keyed by
  * embedding id, since that is what the search returns.
+ *
+ * **Hidden files.** Recognition runs for everyone, so a face on a file that is hidden, or in a
+ * hidden album, decides nothing outside it: it never votes and never starts a person. It may still
+ * join a person other files' faces make, since only who sees the file sees that. One that would
+ * have started somebody is marked `awaitsUnhide`, and is decided again once the file is no longer
+ * hidden (`@archive/media/event-rules`).
  */
 
-import { type Command, NodeNotFoundError } from '@ein/client';
+import { type Command, NodeAccessDeniedError, NodeNotFoundError, withoutHidden } from '@ein/client';
 import { toText } from '@std/streams/to-text';
 import { type FaceEdge, propagateLabels } from '@archive/media/face-cluster';
 import { type Dims, displayDims, toPixels } from '@media/orientation';
@@ -106,6 +112,7 @@ type AssignReason =
   | 'skipped-no-vector'
   | 'skipped-assigned'
   | 'skipped-gate'
+  | 'skipped-hidden'
   | 'skipped-no-match';
 
 type AssignResult = {
@@ -156,12 +163,6 @@ const readVector = async (vfs: Vfs, access: Access, path: string): Promise<Uint8
 };
 
 /**
- * Whether a face being decided is no longer the one read: a redo of the file's faces
- * (`detect-faces -f`) removed its region, kept the region as a tag, or gave it a new embedding.
- * The redo announces what it writes — a new embedding is a new `media.face.detected` — so a face
- * that went is skipped as one that was never there (ein/core#987).
- */
-/**
  * The person a face's vector votes for: its `k` nearest stored faces that belong to someone, each
  * a vote as strong as their likeness, decided by the same rules as every assignment
  * (`propagateLabels`). `faceId` is the face's own embedding, never its own neighbour; `counts` says
@@ -169,7 +170,8 @@ const readVector = async (vfs: Vfs, access: Access, path: string): Promise<Uint8
  * does, and nobody born after `taken` gets a vote: a look-alike older
  * sibling's faces would otherwise put a child on photos from before the child was born
  * (ein/core#1587). A person with a name wins only when one of their voters is a face a person
- * decided. Undefined when no person wins clearly enough.
+ * decided. A face on a hidden file has no vote, whatever `access` sees. Undefined when no person
+ * wins clearly enough.
  */
 const voteForPerson = async (
   vfs: Vfs,
@@ -182,7 +184,7 @@ const voteForPerson = async (
   taken: TakenAttrs = {},
   barred: ReadonlySet<string> = new Set(),
 ): Promise<{ personId: string; confidence: number } | undefined> => {
-  const matches = (await vfs.findSimilar(access, FACE_EMBEDDING_TYPE, vector, opts.k, opts.voteThreshold)).filter((m) => m.id !== faceId);
+  const matches = (await vfs.findSimilar(withoutHidden(access), FACE_EMBEDDING_TYPE, vector, opts.k, opts.voteThreshold)).filter((m) => m.id !== faceId);
   const regionOf = await regionsOfEmbeddings(vfs, access, matches.map((m) => m.id));
   const regionIds = [...new Set(regionOf.values())];
   const neighbours = regionIds.length > 0 ? await vfs.getNodesByIds<FaceAttrs>(access, regionIds) : new Map();
@@ -230,9 +232,27 @@ const voteForPerson = async (
 export const matchFace = async (vfs: Vfs, access: Access, vector: number[]): Promise<{ personId: string; confidence: number } | undefined> =>
   await voteForPerson(vfs, access, new TextEncoder().encode(JSON.stringify(vector)), 'live', DEFAULT_ASSIGN_OPTIONS, () => true);
 
+/**
+ * Whether a face being decided is no longer the one read: a redo of the file's faces
+ * (`detect-faces -f`) removed its region, kept the region as a tag, or gave it a new embedding.
+ * The redo announces what it writes — a new embedding is a new `media.face.detected` — so a face
+ * that went is skipped as one that was never there (ein/core#987).
+ */
 const vanished = async (vfs: Vfs, access: Access, facePath: string, embeddingId: string, error: unknown): Promise<boolean> =>
   error instanceof NodeNotFoundError &&
   await vfs.get(access, faceEmbeddingPathOf(facePath)).then((embedding) => embedding.id !== embeddingId, () => true);
+
+/** Whether only seeing hidden things reads the file: it is hidden itself, or lies in a hidden folder. One that is gone is not. */
+const isHiddenFile = async (vfs: Vfs, access: Access, filePath: string): Promise<boolean> => {
+  try {
+    await vfs.get(withoutHidden(access), filePath);
+    return false;
+  } catch (error) {
+    if (error instanceof NodeAccessDeniedError) return true;
+    if (error instanceof NodeNotFoundError) return false;
+    throw error;
+  }
+};
 
 /**
  * Whether two of a video's faces are on screen at once. Only then are they surely two people:
@@ -297,6 +317,8 @@ export const assignFacesForFile = async (
     // no dimensions — the gate below is skipped rather than guessed
   }
 
+  const hidden = await isHiddenFile(vfs, access, filePath);
+
   // Persons already on this file: a person cannot be two faces in one photo, nor two faces on
   // screen together in a video. Kept current as this run assigns.
   const personOf = new Map(children.map((c) => [c.node.id, c.node.attrs.personId]));
@@ -337,6 +359,7 @@ export const assignFacesForFile = async (
 
     const decide = async (): Promise<AssignResult> => {
       const takenPersonIds = takenFor(child);
+      const settled = attrs.awaitsUnhide === true ? { awaitsUnhide: null } : {};
       const vector = await readVector(vfs, access, faceEmbeddingPathOf(facePath));
       if (!vector) {
         return { facePath, faceId, personId: null, created: false, confidence: 0, reason: 'skipped-no-vector' };
@@ -373,6 +396,7 @@ export const assignFacesForFile = async (
               personSource: 'auto',
               personConfidence: winner.confidence,
               personAssignedAt: nowIso(),
+              ...settled,
             },
           });
         }
@@ -406,6 +430,11 @@ export const assignFacesForFile = async (
         return { facePath, faceId, personId: null, created: false, confidence: 0, reason: 'skipped-gate' };
       }
 
+      if (hidden) {
+        if (!opts.dryRun && attrs.awaitsUnhide !== true) await vfs.update(access, facePath, { attrs: { awaitsUnhide: true } });
+        return { facePath, faceId, personId: null, created: false, confidence: 0, reason: 'skipped-hidden' };
+      }
+
       if (opts.dryRun) {
         return { facePath, faceId, personId: null, created: true, confidence: 0, reason: 'created' };
       }
@@ -418,6 +447,7 @@ export const assignFacesForFile = async (
             personSource: 'auto',
             personConfidence: null,
             personAssignedAt: nowIso(),
+            ...settled,
           },
         });
       } catch (error) {

@@ -91,6 +91,12 @@ Deno.test('genealogy kinship rendering', async () => {
     assertEquals(await term('ch', 'sib', 'sv'), 'moster');
     assertEquals(await term('sib', 'ch', 'en'), 'niece');
     assertEquals(await term('sib', 'ch', 'sv'), 'systerdotter');
+    assertEquals(await term('sib', 'stepdad', 'sv'), 'svåger');
+
+    // a generation further: gm2 is the grandmother's sister
+    assertEquals(await term('ch', 'gm2', 'en'), 'grandaunt');
+    assertEquals(await term('gm2', 'ch', 'en'), 'grandniece');
+    assertEquals(await term('gm2', 'ch', 'sv'), 'systerdotters dotter');
 
     // partner + step (gender follows the described person)
     assertEquals(await term('m', 'stepdad', 'en'), 'partner');

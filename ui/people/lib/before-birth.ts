@@ -8,6 +8,14 @@ import { DETACH_CHUNK } from './person-detach.ts';
  */
 export type BeforeBirth = { beforeBirth?: string[]; born?: string | null };
 
+/** What `person-merge` answers for each person folded into another. */
+export type MergedPerson = { dstName: string; faces: number; voices: number } & BeforeBirth;
+
+/** Whether the merge added anything to the destination: false when every face stayed and no voice went. */
+export function mergeMoved(merged: MergedPerson): boolean {
+  return !merged.beforeBirth?.length || merged.faces + merged.voices > 0;
+}
+
 /** `execCommand`, taken as a parameter as `person-detach.ts` does. */
 type Exec = <T>(command: string) => Promise<T>;
 

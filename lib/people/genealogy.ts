@@ -305,7 +305,8 @@ export type Kinship =
   | { kind: 'sibling'; gender: PersonGender; half: boolean }
   /** `via`: the gender of the parent (of a) or sibling (of a) the tie runs through — moster or faster, systerson or brorson. */
   | { kind: 'pibling'; gender: PersonGender; greats: number; via: PersonGender }
-  | { kind: 'nibling'; gender: PersonGender; greats: number; via: PersonGender }
+  /** `genders`: from the sibling's child down to b, so one for a niece and two for her child. */
+  | { kind: 'nibling'; genders: PersonGender[]; via: PersonGender }
   | { kind: 'cousin'; degree: number; removed: number }
   | { kind: 'inlaw'; via: 'spouse-relative' | 'relative-spouse'; base: Kinship; gender: PersonGender }
   | { kind: 'path'; length: number };
@@ -351,10 +352,12 @@ const bloodKinship = async (ctx: Ctx, a: string, b: string): Promise<Kinship> =>
     const shared = pb.filter((p) => pa.has(p)).length;
     return { kind: 'sibling', gender: genderB, half: shared < 2 };
   }
-  // The side is the first step up from the lower of the two: a's parent for an aunt, b's
-  // parent — a's sibling — for a niece.
+  // The side is a's parent for an aunt, and a's sibling for a niece.
   if (dB === 1) return { kind: 'pibling', gender: genderB, greats: dA - 2, via: await getGender(ctx, (await pathUp(ctx, a, ca))?.[1] ?? '') };
-  if (dA === 1) return { kind: 'nibling', gender: genderB, greats: dB - 2, via: await getGender(ctx, (await pathUp(ctx, b, ca))?.[1] ?? '') };
+  if (dA === 1) {
+    const [via, ...genders] = await gendersAlong(ctx, ((await pathUp(ctx, b, ca)) ?? [b, '', ca]).slice(0, -1).reverse());
+    return { kind: 'nibling', genders, via };
+  }
   return { kind: 'cousin', degree: Math.min(dA, dB) - 1, removed: Math.abs(dA - dB) };
 };
 
@@ -501,9 +504,11 @@ const renderEn = (k: Kinship): string => {
     case 'sibling':
       return `${k.half ? 'half-' : ''}${siblingEn(k.gender)}`;
     case 'pibling':
-      return greatsEn(k.greats, k.greats > 0 ? `grand${piblingEn(k.gender)}` : piblingEn(k.gender));
-    case 'nibling':
-      return greatsEn(k.greats, k.greats > 0 ? `grand${niblingEn(k.gender)}` : niblingEn(k.gender));
+      return greatsEn(k.greats - 1, k.greats > 0 ? `grand${piblingEn(k.gender)}` : piblingEn(k.gender));
+    case 'nibling': {
+      const term = niblingEn(lastGender(k.genders));
+      return k.genders.length > 1 ? greatsEn(k.genders.length - 2, `grand${term}`) : term;
+    }
     case 'cousin': {
       const removed = k.removed > 0 ? ` ${timesEn(k.removed)} removed` : '';
       return `${ordinalEn(k.degree)} cousin${removed}`;
@@ -527,6 +532,7 @@ const renderEnInlaw = (k: Extract<Kinship, { kind: 'inlaw' }>): string => {
   if (base.kind === 'ancestor' && base.genders.length === 1) return `step${parentTermEn(g)}`;
   if (base.kind === 'descendant' && base.genders.length === 1) return `${childTermEn(g)}-in-law`;
   if (base.kind === 'sibling') return `${siblingEn(g)}-in-law`;
+  if (base.kind === 'nibling' || base.kind === 'descendant') return `${renderEn(base)}'s partner`;
   return `${renderEn(base)}-in-law`;
 };
 
@@ -586,8 +592,13 @@ const renderSv = (k: Kinship): string => {
       return `${k.half ? 'halv' : ''}${svSibling(k.gender)}`;
     case 'pibling':
       return k.greats > 0 ? `${'gammel'.repeat(k.greats)}${svPibling(k.gender, k.via)}` : svPibling(k.gender, k.via);
-    case 'nibling':
-      return k.greats > 0 ? `${'gammel'.repeat(k.greats)}${svNibling(k.gender, k.via)}` : svNibling(k.gender, k.via);
+    case 'nibling': {
+      const [child, ...further] = k.genders;
+      if (further.length === 0) return svNibling(child, k.via);
+      // A child whose side or gender is not known is a syskonbarn, not a choice of words in the genitive.
+      const first = k.via === 'male' || k.via === 'female' ? svNibling(child, k.via) : 'syskonbarn';
+      return `${first}s ${svLineal(further.map(svDown))}`;
+    }
     case 'cousin': {
       const term = svCousin(k.degree);
       return k.removed > 0 ? `${term} (${k.removed} generation${k.removed > 1 ? 'er' : ''} förskjutet)` : term;
@@ -614,6 +625,7 @@ const renderSvInlaw = (k: Extract<Kinship, { kind: 'inlaw' }>): string => {
   if (base.kind === 'ancestor' && base.genders.length === 1) return `styv${svUp(g)}`;
   if (base.kind === 'descendant' && base.genders.length === 1) return svärChild;
   if (base.kind === 'sibling') return svåger;
+  if (base.kind === 'nibling' || base.kind === 'descendant') return `${renderSv(base)}s partner`;
   return `ingift (${renderSv(base)})`;
 };
 

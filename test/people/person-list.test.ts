@@ -28,7 +28,7 @@ Deno.test({ name: 'person-list', sanitizeResources: false, sanitizeOps: false },
 
   try {
     const anna = await mkperson('anna', { name: 'Anna Andersson', born: '1950-03-01' });
-    const bert = await mkperson('bert', { name: 'Bert Berg', died: '2001' });
+    const bert = await mkperson('bert', { name: 'Bert Berg', birthname: 'Bert Ek', died: '2001' });
     await mkperson('placeholder', { name: '? Carlsson' });
     await vfs.ensure(ADMIN_ACCESS, 'directory', PEOPLE_ROOT, 'unknown');
     await faces('a.jpg', anna.id, 2);
@@ -39,6 +39,7 @@ Deno.test({ name: 'person-list', sanitizeResources: false, sanitizeOps: false },
       const people = await client.execJson<PersonListEntry[]>('person-list');
       assertEquals(people.map((p) => p.id), ['anna', 'bert', 'placeholder']);
       assertEquals(people[0], { id: 'anna', path: `${PEOPLE_ROOT}/anna`, name: 'Anna Andersson', born: '1950-03-01', pictures: 1 });
+      assertEquals(people[1].birthname, 'Bert Ek');
       assertEquals(people[2].pictures, 0);
     });
 
@@ -80,6 +81,13 @@ Deno.test({ name: 'person-list', sanitizeResources: false, sanitizeOps: false },
       await add('half', 'Hilda Halv', 'female', '1990');
       await add('grandchild', 'Gry Grand', 'female', '2035');
       await add('grandfather', 'Gustav Gammal', 'male', '1920');
+      await add('brothers-wife', 'Svea Inga', 'female', '1986');
+      await add('brothers-ex', 'Xenia Ex', 'female', '1984');
+      await add('niece', 'Nina Niece', 'female', '2008');
+      await add('nieces-husband', 'Nils Man', 'male', '2007');
+      await add('nieces-son', 'Noel Son', 'male', '2034');
+      await add('son-in-law', 'Sven Svärson', 'male', '2009');
+      await add('grandchilds-husband', 'Hugo Husband', 'male', '2034');
       await add('great', 'Greta Gammelmormor', 'female', '1890');
       const path = (slug: string) => `${PEOPLE_ROOT}/${slug}`;
       const parent = (child: string, of: string) =>
@@ -94,6 +102,11 @@ Deno.test({ name: 'person-list', sanitizeResources: false, sanitizeOps: false },
         });
       await couple('me', 'partner');
       await couple('me', 'former', '2005');
+      await couple('brother', 'brothers-wife');
+      await couple('brother', 'brothers-ex', '2006');
+      await couple('niece', 'nieces-husband');
+      await couple('old', 'son-in-law');
+      await couple('grandchild', 'grandchilds-husband');
       for (
         const [child, of] of [
           ['young', 'me'],
@@ -104,6 +117,9 @@ Deno.test({ name: 'person-list', sanitizeResources: false, sanitizeOps: false },
           ['brother', 'father'],
           ['half', 'father'],
           ['grandchild', 'old'],
+          ['niece', 'brother'],
+          ['niece', 'brothers-wife'],
+          ['nieces-son', 'niece'],
           ['mother', 'grandfather'],
           ['grandfather', 'great'],
         ]
@@ -118,17 +134,47 @@ Deno.test({ name: 'person-list', sanitizeResources: false, sanitizeOps: false },
         ['partner', 'partner'],
         ['old', 'daughter'],
         ['young', 'son'],
+        ['son-in-law', 'son-in-law'],
         ['father', 'father'],
         ['mother', 'mother'],
         ['brother', 'brother'],
         ['half', 'half-sister'],
         ['grandchild', 'granddaughter'],
+        ['grandchilds-husband', "granddaughter's partner"],
         ['grandfather', 'grandfather'],
+        ['brothers-wife', 'sister-in-law'],
+        ['niece', 'niece'],
+        ['nieces-husband', "niece's partner"],
+        ['nieces-son', 'grandnephew'],
         ['anna', undefined],
         ['bert', undefined],
         ['former', undefined],
         ['great', undefined],
+        ['brothers-ex', undefined],
         ['placeholder', undefined],
+      ]);
+    });
+
+    await t.step('--sort family names the relatives in the language of the archive', async () => {
+      await client.exec(`echo "export CFG_LANGUAGE='sv'" >> /etc/config`);
+      const people = await client.execJson<PersonListEntry[]>('person-list --sort family');
+      assertEquals(people.filter((p) => p.relation).map((p) => [p.id, p.relation]), [
+        ['me', 'du'],
+        ['partner', 'partner'],
+        ['old', 'dotter'],
+        ['young', 'son'],
+        ['son-in-law', 'svärson'],
+        ['father', 'far'],
+        ['mother', 'mor'],
+        ['brother', 'bror'],
+        ['half', 'halvsyster'],
+        ['grandchild', 'dotterdotter'],
+        ['grandchilds-husband', 'dotterdotters partner'],
+        ['grandfather', 'morfar'],
+        ['brothers-wife', 'svägerska'],
+        ['niece', 'brorsdotter'],
+        ['nieces-husband', 'brorsdotters partner'],
+        ['nieces-son', 'brorsdotters son'],
       ]);
     });
 

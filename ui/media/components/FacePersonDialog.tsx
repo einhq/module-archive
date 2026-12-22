@@ -8,6 +8,7 @@ import type { MediaFace } from '../hooks/useMediaDetails.ts';
 import { useEscapeCloses } from '../hooks/useEscapeCloses.ts';
 import type { PersonEntry } from '../../people/hooks/usePeople.ts';
 import { useUnknownPerson } from '../../people/hooks/useUnknownPeople.ts';
+import { noticeBeforeBirth } from '../../people/lib/before-birth.ts';
 import { detachFromPerson, type RematchedFace, rematchFaces } from '../../people/lib/person-detach.ts';
 import { FaceCrop } from '../../people/components/FaceCrop.tsx';
 import { QuickName, usePersonLines } from '../../people/components/QuickName.tsx';
@@ -41,7 +42,8 @@ type Props = {
   onChanged: (change: FacePersonChange) => Promise<void> | void;
   /** The whole unidentified person: name them, fold them into someone, or say they are not a person. */
   onNamePerson: (path: string, name: string) => Promise<string>;
-  onMergePerson: (srcPath: string, dstPath: string) => Promise<void>;
+  /** Resolves to false when nothing moved, which it has said why. */
+  onMergePerson: (srcPath: string, dstPath: string) => Promise<boolean>;
   onDiscardPerson: (path: string) => Promise<void>;
   /** Opens the review of every face and recording of the unidentified person. */
   onReview: (personId: string) => void;
@@ -140,12 +142,20 @@ export function FacePersonDialog(
     }
   };
 
-  const toPerson = async (person: PersonEntry) => {
-    if (!face) return;
+  /** Give the face, or its whole person, to someone already named; false when nothing moved. */
+  const toPerson = async (person: PersonEntry): Promise<boolean> => {
+    if (!face) return false;
     const to = `${PEOPLE_ROOT}/${person.id}`;
-    if (all && face.personPath) await onMergePerson(face.personPath, to);
-    else await detachFromPerson(execCommand, [face.facePath], { kind: 'person', path: to });
+    let moved: boolean;
+    if (all && face.personPath) {
+      moved = await onMergePerson(face.personPath, to);
+    } else {
+      const landed = await detachFromPerson(execCommand, [face.facePath], { kind: 'person', path: to });
+      moved = !landed?.beforeBirth?.length;
+      if (landed) noticeBeforeBirth(execCommand, landed, { path: to, name: person.name }, () => void onChanged({ kind: 'person' }));
+    }
     await onChanged({ kind: 'person', all });
+    return moved;
   };
   const toNewName = async (name: string) => {
     if (!face) return;
@@ -167,9 +177,10 @@ export function FacePersonDialog(
     setPicked(person.id);
     setError(null);
     try {
-      await toPerson(person);
-      rememberPerson(person.id);
-      notify({ message: `Added to ${person.name}`, color: 'green' });
+      if (await toPerson(person)) {
+        rememberPerson(person.id);
+        notify({ message: `Added to ${person.name}`, color: 'green' });
+      }
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
