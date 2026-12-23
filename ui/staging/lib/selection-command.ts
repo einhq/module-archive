@@ -10,6 +10,7 @@
  */
 import type { SectionSelection } from '@ein/ui/lib';
 import * as commands from './decision-commands.ts';
+import { foldedByFront, type StackMember, withFolded } from './group-stacks.ts';
 
 /** A suggested group as a command names it, and as a run counts it. */
 export type GroupRef = { name: string; path: string; title: string; memberCount?: number; staging: { memberKey: string } };
@@ -29,7 +30,7 @@ const REGROUP_PER_COMMAND = 2000;
 export type SelectionParts<G extends GroupRef = GroupRef> = {
   /** Groups selected whole. */
   groups: G[];
-  /** Groups selected whole but for some of their pictures. */
+  /** Groups selected whole but for some of their pictures, a stack left out with every photo in it. */
   partial: { group: G; except: string[] }[];
   /** Pictures selected one by one, by the group they are in. */
   files: { group: G; paths: string[] }[];
@@ -51,9 +52,15 @@ const members = (groups: readonly GroupRef[]) => groups.reduce((sum, group) => s
 
 /**
  * The selection by what acts on it, for the groups `rowOf` still knows: a group that left the
- * stream is passed over with what was selected of it.
+ * stream is passed over with what was selected of it. A tile taken out of a whole group leaves out
+ * the photos folded under it too, by the group's members as `membersOf` knows them; while it does
+ * not, the tile's own alone.
  */
-export function selectionParts<G extends GroupRef>(selection: SectionSelection, rowOf: (name: string) => G | undefined): SelectionParts<G> {
+export function selectionParts<G extends GroupRef>(
+  selection: SectionSelection,
+  rowOf: (name: string) => G | undefined,
+  membersOf: (group: G) => readonly StackMember[] | undefined,
+): SelectionParts<G> {
   const parts: SelectionParts<G> = { groups: [], partial: [], files: [] };
   const except = new Map<string, string[]>();
   for (const [path, section] of selection.excluded) except.set(section, [...(except.get(section) ?? []), path]);
@@ -61,7 +68,7 @@ export function selectionParts<G extends GroupRef>(selection: SectionSelection, 
     const group = rowOf(name);
     if (!group) continue;
     const left = except.get(name);
-    if (left && left.length > 0) parts.partial.push({ group, except: left });
+    if (left && left.length > 0) parts.partial.push({ group, except: withFolded(left, foldedByFront(membersOf(group) ?? [])) });
     else parts.groups.push(group);
   }
   const files = new Map<string, string[]>();

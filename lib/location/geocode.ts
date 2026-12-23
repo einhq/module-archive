@@ -39,6 +39,12 @@ export const nominatimServers = (setting: string | undefined): string[] => {
   return servers.length > 0 ? servers : [PUBLIC_NOMINATIM];
 };
 
+/** The servers that are asked before the public instance's turn comes: all of them when it is not among them. */
+export const serversBeforePublic = (servers: string[]): string[] => {
+  const at = servers.findIndex(isPublicNominatim);
+  return at < 0 ? servers : servers.slice(0, at);
+};
+
 /** The usage policy asks for an agent that identifies the application, with where to reach it. */
 const NOMINATIM_USER_AGENT = 'EiN/1.0 (+https://einhq.eu)';
 
@@ -177,7 +183,7 @@ export const nominatimFetch = async (url: URL, { background = false, attempts = 
  * Whether a reverse answer names something below the country. A server with a part of the world
  * knows of the rest at most which country a point is in.
  */
-const namesPlace = (answer: Record<string, unknown>): boolean =>
+export const namesPlace = (answer: Record<string, unknown>): boolean =>
   Object.keys((answer.address ?? {}) as Record<string, unknown>).some((key) => key !== 'country' && key !== 'country_code');
 
 /**

@@ -21,6 +21,9 @@ import { createJournalEntry, finishJournalEntry, type JournalDraft, type Journal
 import { forgetStaged, markTrashed, refreshReferences } from '@archive/staging/duplicates';
 import { idsAt, nodesAt } from '@archive/staging/nodes-at';
 import { takenNames } from '@archive/sources';
+import { withAlbumLock } from '@archive/media/album-lock';
+import { everyonesAccess } from '@archive/media/album-members';
+import { carryMediaStacks, MEDIA_STACKS_ATTR, mediaStackSource, parseAlbumMediaStacks } from '@archive/media/media-stacks';
 
 const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
@@ -110,23 +113,58 @@ export const planFiling = async (cmd: Command, files: string[], albumDir: string
   return { albumDir, moves, groups, inboxes };
 };
 
+/** The library album a filing goes into. */
+type FiledAlbum = { id: string; path: string };
+
+/**
+ * Bring what a person chose about the stacks of the files just filed into `album` (`ids`) from the
+ * groups they left: a stack made by hand or with a chosen front, of its photos that were filed, and
+ * each photo kept separate. A hidden photo comes into none, since everyone who reads the album reads
+ * its manifest. A caller who may not change the album leaves its stacks as they are.
+ *
+ * A group that became the album (its id is the album's) has its own stacks there already. They are
+ * put back when a refresh dropped them while the album had neither its member links nor its files.
+ *
+ * The caller holds the album's lock.
+ */
+const bringStacks = async (cmd: Command, plan: FilingPlan, album: FiledAlbum, ids: string[]): Promise<void> => {
+  const { vfs } = cmd.sys;
+  const chosen = plan.groups.filter((group) => mediaStackSource(group.attrs, []));
+  if (chosen.length === 0 || ids.length === 0) return;
+  const node = await vfs.get<Record<string, unknown>>(cmd.access, album.path);
+  if (!verifyAccess(cmd.access, node.props, 'w')) return;
+
+  const shown = await vfs.getNodesByIds(await everyonesAccess(cmd, album.path), ids);
+  const became = plan.groups.find((group) => group.id === album.id);
+  const own = new Set(became?.links.map((link) => link.id));
+  const arriving = new Set(ids.filter((id) => shown.has(id) && !own.has(id)));
+  const sources = chosen.filter((group) => group !== became).flatMap((group) => mediaStackSource(group.attrs, arriving) ?? []);
+
+  const now = parseAlbumMediaStacks(node.attrs[MEDIA_STACKS_ATTR]);
+  const before = became && chosen.includes(became) ? parseAlbumMediaStacks(became.attrs[MEDIA_STACKS_ATTR]) : undefined;
+  const into = before && before.computedAt !== now?.computedAt ? before : now;
+  const stacks = carryMediaStacks(into, sources, arriving) ?? into;
+  if (stacks !== now) await vfs.update(cmd.access, album.path, { attrs: { [MEDIA_STACKS_ATTR]: stacks } });
+};
+
 /** What carrying out a filing plan did. */
 type Filed = { filed: FiledFile[]; failed: Failure[]; groupsRemoved: string[]; groupsChanged: string[] };
 
 /**
- * Carry out `plan`, whose `albumDir` exists by now:
+ * Carry out `plan` into `album`, whose `albumDir` exists by now:
  *
  * 1. each file is shared as `albumDir` is (`access-set --reference`), so a file that cannot be stays
  *    private where it was;
  * 2. the files leave their inbox's suggested albums, which group only what is still in the inbox;
  * 3. they move as planned in one `renameMany`, and the links to each — and to anything under it —
- *    follow in the same transactions;
+ *    follow in the same transactions, and what a person chose about their stacks comes along
+ *    (`bringStacks`), both under the album's lock, so no refresh between them drops it;
  * 4. the files that moved lose their duplicate findings, and their byte twins left in the inbox
  *    are decided again (`forgetStaged`).
  *
  * A move that fails is answered in `failed`; the files that moved stay filed.
  */
-export const applyFiling = async (cmd: Command, plan: FilingPlan): Promise<Filed> => {
+export const applyFiling = async (cmd: Command, plan: FilingPlan, album: FiledAlbum): Promise<Filed> => {
   const { vfs } = cmd.sys;
   const files = plan.moves.map((move) => move.from);
   for (let i = 0; i < files.length; i += COMMAND_CHUNK) {
@@ -142,7 +180,11 @@ export const applyFiling = async (cmd: Command, plan: FilingPlan): Promise<Filed
     result.groupsChanged.push(...left.changed);
   }
 
-  const settled = await vfs.renameMany(cmd.access, plan.moves.map(({ from, to }) => ({ from, to })), { failIfExists: true });
+  const settled = await withAlbumLock(album.id, async () => {
+    const outcomes = await vfs.renameMany(cmd.access, plan.moves.map(({ from, to }) => ({ from, to })), { failIfExists: true });
+    await bringStacks(cmd, plan, album, plan.moves.filter((_, i) => outcomes[i].status === 'fulfilled').map((move) => move.id));
+    return outcomes;
+  });
   settled.forEach((outcome, i) => {
     const { from, to } = plan.moves[i];
     if (outcome.status === 'fulfilled') result.filed.push({ path: from, to, relinked: outcome.value.relinked });
@@ -168,7 +210,7 @@ export const fileStagedMany = async (
   cmd: Command,
   files: string[],
   albumDir: string,
-  album: { id: string; title: string; created: boolean },
+  album: FiledAlbum & { title: string; created: boolean },
 ): Promise<{ filed: FiledFile[]; journal: string[] }> => {
   const byCategory = new Map<string, { user: string; category: string; files: string[] }>();
   for (const file of new Set(files)) {
@@ -196,7 +238,7 @@ export const fileStagedMany = async (
     journal.push(entry.id);
     let state: 'done' | 'partial' = 'partial';
     try {
-      const result = await applyFiling(cmd, plan);
+      const result = await applyFiling(cmd, plan, album);
       filed.push(...result.filed);
       failed.push(...result.failed);
       if (result.failed.length === 0) state = 'done';

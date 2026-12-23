@@ -1,24 +1,9 @@
 import type { SearchResponse } from '@ein/api';
-import { mediaItemFrom, shq } from '@ein/ui/lib';
+import { shq } from '@ein/ui/lib';
 import { execCommand, type MediaItem } from '@ein/ui/signals';
 import { useEffect, useState } from 'react';
 import { dayAfter, seekDay } from '../lib/album-days.ts';
-
-/** A search hit as a picture of a grid. */
-const itemOf = (hit: SearchResponse['results'][number]): MediaItem =>
-  mediaItemFrom({
-    path: hit.path,
-    ...(hit.memberPath ? { memberPath: hit.memberPath } : {}),
-    name: hit.name,
-    ...(hit.mimetype ? { mimetype: hit.mimetype } : {}),
-    ...(hit.takenAt ? { takenAt: hit.takenAt } : {}),
-    ...(hit.width ? { width: hit.width } : {}),
-    ...(hit.height ? { height: hit.height } : {}),
-    ...(hit.angle ? { angle: hit.angle } : {}),
-    ...(hit.duration ? { duration: hit.duration } : {}),
-    ...(hit.stackCount ? { stackCount: hit.stackCount } : {}),
-    ownership: hit.ownership,
-  });
+import { itemOf } from '../lib/hit-item.ts';
 
 /** The reads `useAlbumSample` tries in turn, until one finds pictures: each a `search --under <album>`. */
 const sampleReads = (timeStart: string | undefined, timeEnd: string | undefined): string[] => {

@@ -48,7 +48,7 @@ Deno.test('nothing is said of a short backlog, of a burst, or without the public
 Deno.test('the geocoder service takes the kinds the lookups queue under, and answers this check', async () => {
   const read = (path: string) => Deno.readTextFile(new URL(path, moduleRoot));
   const worker = await read('services/geocoder/start.sh');
-  for (const [file, step] of [['media-geocode', 'geocode'], ['track-trips', 'places']]) {
+  for (const [file, step] of [['media-geocode', 'own'], ['media-geocode', 'geocode'], ['track-trips', 'places']]) {
     const definition = parseYaml(await read(`pipelines/${file}.yaml`)) as { steps: Record<string, { pool: string; kind: string }> };
     const { pool, kind } = definition.steps[step];
     assertStringIncludes(worker, `/${pool}"`);

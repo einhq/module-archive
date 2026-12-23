@@ -928,7 +928,7 @@ staging.spec = {
       description:
         'organize --queue: only for a category something waits for: changes since its last run, edits, a first run, or a week since its last full build (administrator only)',
     },
-    { name: 'at', type: 'path' as const, description: 'split: the first file of the new group' },
+    { name: 'at', type: 'path' as const, description: 'split: the first file of the new group; the front of a stack takes the whole stack along' },
     { name: 'new', type: 'bool' as const, description: 'regroup: the files make a new group of their own' },
     { name: 'to', type: 'string' as const, description: 'promote: the directory a new album is made in (default /archive/albums)' },
     {

@@ -8,13 +8,17 @@
  *
  * | verb                    | now                                           | from then on                                                    |
  * | ----------------------- | --------------------------------------------- | --------------------------------------------------------------- |
- * | `split <g> --at <f>`    | `f` and the members after it make a new group | a cut before `f` (a seed: both pieces pinned)                    |
+ * | `split <g> --at <f>`    | `f` and the members after it make a new group | a cut before the first of them (a seed: both pieces pinned)      |
  * | `regroup <g> <f>…`      | the files move into `g`                       | they go with `g`'s members                                      |
  * | `regroup --new <f>…`    | the files make a new group                    | a run bounded both sides, when nothing else lies between; else pinned |
  * | `merge <keep> <other>…` | the others' members move into `keep`          | no cut inside them, when nothing else lies between; else pinned |
  * | `delete <g>`            | its members go to their lanes                 | no group of mostly them is one                                  |
  * | `rename <g> <name>`     | its name, locked                              | —                                                               |
  * | `pin <g> [--off]`       | it is pinned, or not                          | —                                                               |
+ *
+ * What a person chose about the stacks of the photos that move goes with them into the group that
+ * takes them (`carryMediaStacks`): a stack made by hand or with a chosen front that moves whole,
+ * and the photos kept apart.
  *
  * Lanes (Everyday, clutter, undated) are not split, merged or deleted: a picture leaves a lane by
  * `regroup`. A group named with its member key (`--expect`) is edited only while its key is still
@@ -23,6 +27,8 @@
 import type { GroupSnapshot, StagingEdit, StagingEditResult } from '@archive/staging/api';
 import type { Command } from '@ein/client';
 import { basename, dirname } from '@std/path';
+import { withAlbumLock } from '@archive/media/album-lock';
+import { carryMediaStacks, indexAlbumMediaStacks, MEDIA_STACKS_ATTR, type MediaStackSource, mediaStackSource, parseAlbumMediaStacks } from '@archive/media/media-stacks';
 import { AUTO_ORIGIN, type AutoAlbumMeta, COVER_LINK_NAME, groupSpec, memberKeyOf, memberLinkSpecs, toggleMembers } from '@archive/staging/auto-album';
 import { type CategoryEntry, readCategories } from '@archive/staging/category';
 import { compareItems } from '@archive/staging/cluster';
@@ -188,30 +194,64 @@ const journaled = async (
   }
 };
 
-/** Add the members `adding` (link targets and their ids) to `group`, its key and count kept right. */
-const addMembers = async (vfs: Vfs, access: Access, group: Group, adding: { target: string; id: string }[], owner: Place['owner'], attrs: Record<string, unknown> = {}) => {
+/** `groups`, which photos leave, as the stacks to carry are read from them (`carryMediaStacks`). */
+const sourcesOf = (groups: Group[]): MediaStackSource[] => groups.flatMap((group) => mediaStackSource(group.attrs, group.links.map((link) => link.id)) ?? []);
+
+/** `sourcesOf` the groups snapshots name, read whole where a person chose something in their stacks: a snapshot has only the links that leave. */
+const sourcesAt = async (vfs: Vfs, access: Access, holders: GroupSnapshot[], place: Place): Promise<MediaStackSource[]> => {
+  const groups: Group[] = [];
+  for (const holder of holders) if (mediaStackSource(holder.attrs, [])) groups.push(await readGroup(vfs, access, holder.path, place));
+  return sourcesOf(groups);
+};
+
+/** The stacks attr of a group made of `members`, whose photos leave `sources`; empty when nothing comes along. */
+const stacksAttr = (sources: MediaStackSource[], members: { id: string }[]): Record<string, unknown> => {
+  const stacks = carryMediaStacks(undefined, sources, new Set(members.map((member) => member.id)));
+  return stacks ? { [MEDIA_STACKS_ATTR]: stacks } : {};
+};
+
+/**
+ * Add the members `adding` (link targets and their ids) to `group`, its key and count kept right,
+ * with what a person chose about the stacks of the photos `arriving` from `sources`.
+ */
+const addMembers = async (
+  vfs: Vfs,
+  access: Access,
+  group: Group,
+  adding: { target: string; id: string }[],
+  owner: Place['owner'],
+  sources: MediaStackSource[],
+  arriving: ReadonlySet<string>,
+  attrs: Record<string, unknown> = {},
+) => {
   const names = new Set([COVER_LINK_NAME, ...group.links.map((link) => link.name)]);
   const fresh = adding.filter((member) => !group.links.some((link) => link.target === member.target));
-  if (fresh.length > 0) await vfs.createTree(access, group.path, memberLinkSpecs(fresh.map((member) => member.target), names, owner));
-  const node = await vfs.get<{ autoAlbum?: AutoAlbumMeta }>(access, group.path, { follow: false });
-  const meta = node.attrs.autoAlbum ?? group.meta;
-  await vfs.update(access, group.path, {
-    attrs: {
-      ...attrs,
-      autoAlbum: {
-        ...meta,
-        memberKey: toggleMembers(meta.memberKey, fresh.map((member) => member.id)),
-        memberCount: meta.memberCount + fresh.length,
-        ...(attrs.autoAlbum as object | undefined ?? {}),
+  // Links and manifest under one lock: a refresh between them would drop the stacks or write over them.
+  await withAlbumLock(group.id, async () => {
+    if (fresh.length > 0) await vfs.createTree(access, group.path, memberLinkSpecs(fresh.map((member) => member.target), names, owner));
+    const node = await vfs.get<{ autoAlbum?: AutoAlbumMeta; [MEDIA_STACKS_ATTR]?: unknown }>(access, group.path, { follow: false });
+    const meta = node.attrs.autoAlbum ?? group.meta;
+    const stacks = carryMediaStacks(parseAlbumMediaStacks(node.attrs[MEDIA_STACKS_ATTR]), sources, arriving);
+    await vfs.update(access, group.path, {
+      attrs: {
+        ...attrs,
+        ...(stacks ? { [MEDIA_STACKS_ATTR]: stacks } : {}),
+        autoAlbum: {
+          ...meta,
+          memberKey: toggleMembers(meta.memberKey, fresh.map((member) => member.id)),
+          memberCount: meta.memberCount + fresh.length,
+          ...(attrs.autoAlbum as object | undefined ?? {}),
+        },
       },
-    },
+    });
   });
 };
 
 /**
  * `staging split <group> --at <file>`: `file` and the members after it, in time order, become a
- * new group, named `name` or by their dates. The organizer keeps the cut from then on, and both
- * pieces count as a person's; a seed splits into two pinned groups.
+ * new group, named `name` or by their dates. When `file` is the front of a stack, the cut is before
+ * the earliest photo of the stack, so it stays whole. The organizer keeps the cut from then on, and
+ * both pieces count as a person's; a seed splits into two pinned groups.
  */
 export const splitGroup = async (cmd: Command, path: string, at: string, options: { name?: string; expect?: string[] } = {}): Promise<StagingEditResult> => {
   const place = await placeOf(cmd, path);
@@ -222,9 +262,17 @@ export const splitGroup = async (cmd: Command, path: string, at: string, options
     if (options.expect?.length && group.meta.memberKey !== options.expect[0]) return refused([path]);
     if (isLane(group.meta)) throw new Error('a lane is not split; move pictures out of it with staging regroup');
     const ordered = await readOrdered(vfs, cmd.access, group.links.map((link) => ({ id: link.id, target: link.target })));
-    const index = ordered.findIndex((member) => member.path === at);
-    if (index < 0) throw new Error(`not a member of ${path}: ${at}`);
-    if (index === 0) throw new Error('split needs a member after the first: the group would be left empty');
+    const named = ordered.find((member) => member.path === at);
+    if (!named) throw new Error(`not a member of ${path}: ${at}`);
+    const { frontByMemberId } = indexAlbumMediaStacks(parseAlbumMediaStacks(group.attrs[MEDIA_STACKS_ATTR]));
+    const index = ordered.findIndex((member) => member === named || frontByMemberId.get(member.id) === named.id);
+    if (index === 0) {
+      throw new Error(
+        ordered[0] === named
+          ? 'split needs a member after the first: the group would be left empty'
+          : `the stack of ${at} holds the first member: the group would be left empty`,
+      );
+    }
     const piece = ordered.slice(index);
     const seed = group.meta.kind === 'seed';
     const edit: StagingEdit | undefined = seed ? undefined : { category: place.category.name, op: 'cut', after: ordered[index - 1].id };
@@ -238,7 +286,9 @@ export const splitGroup = async (cmd: Command, path: string, at: string, options
         ...(seed ? { pinned: true, ...(group.meta.seed ? { seed: group.meta.seed } : {}) } : {}),
         ...(group.meta.folderId ? { folderId: group.meta.folderId } : {}),
       });
-      await vfs.createTree(cmd.access, place.albumsPath, [groupSpec(slug, { name, autoAlbum: meta }, piece.map((member) => member.path), place.owner, piece[0].path)]);
+      await vfs.createTree(cmd.access, place.albumsPath, [
+        groupSpec(slug, { name, autoAlbum: meta, ...stacksAttr(sourcesOf([group]), piece) }, piece.map((member) => member.path), place.owner, piece[0].path),
+      ]);
       if (seed) {
         const node = await vfs.get<{ autoAlbum: AutoAlbumMeta }>(cmd.access, path, { follow: false });
         await vfs.update(cmd.access, path, { attrs: { autoAlbum: { ...node.attrs.autoAlbum, pinned: true } } });
@@ -313,10 +363,20 @@ export const regroupInto = async (cmd: Command, path: string, files: string[], o
     const anchor = group.links.find((link) => !moving.has(link.id));
     if (!anchor) throw new Error(`${path} has no member of its own for the files to go with`);
     const holders = await snapshotGroups(vfs, cmd.access, members.map((member) => member.path), place.albumsPath);
+    const sources = await sourcesAt(vfs, cmd.access, holders.filter((holder) => holder.path !== path), place);
+    const arriving = new Set(members.filter((member) => !group.links.some((link) => link.id === member.id)).map((member) => member.id));
     const edit: StagingEdit = { category: place.category.name, op: 'assign', items: members.map((member) => member.id), with: anchor.id };
     return await journaled(cmd, place, `${members.length} moved into “${group.name}”`, members.length, holders.filter((holder) => holder.path !== path), edit, async () => {
       const left = await leaveGroups(vfs, cmd.access, members.map((member) => member.path), place.albumsPath);
-      await addMembers(vfs, cmd.access, await readGroup(vfs, cmd.access, path, place), members.map((member) => ({ target: member.path, id: member.id })), place.owner);
+      await addMembers(
+        vfs,
+        cmd.access,
+        await readGroup(vfs, cmd.access, path, place),
+        members.map((member) => ({ target: member.path, id: member.id })),
+        place.owner,
+        sources,
+        arriving,
+      );
       return { groupsCreated: [], groupsChanged: [...new Set([path, ...left.changed.filter((each) => each !== path)])], groupsRemoved: left.removed };
     });
   });
@@ -336,6 +396,7 @@ export const regroupNew = async (cmd: Command, files: string[], options: { name?
     const members = await readFiles(cmd, files, place);
     const run = members.every(onTimeline) && await onlyThese(cmd, place, members);
     const holders = await snapshotGroups(vfs, cmd.access, members.map((member) => member.path), place.albumsPath);
+    const sources = await sourcesAt(vfs, cmd.access, holders, place);
     const edit: StagingEdit | undefined = run
       ? { category: place.category.name, op: 'join', first: members[0].id, last: members[members.length - 1].id, bounded: true }
       : undefined;
@@ -348,7 +409,9 @@ export const regroupNew = async (cmd: Command, files: string[], options: { name?
         ...(options.name?.trim() ? { nameLocked: true } : {}),
         ...(run ? {} : { pinned: true }),
       });
-      await vfs.createTree(cmd.access, place.albumsPath, [groupSpec(slug, { name, autoAlbum: meta }, members.map((member) => member.path), place.owner, members[0].path)]);
+      await vfs.createTree(cmd.access, place.albumsPath, [
+        groupSpec(slug, { name, autoAlbum: meta, ...stacksAttr(sources, members) }, members.map((member) => member.path), place.owner, members[0].path),
+      ]);
       return { groupsCreated: [`${place.albumsPath}/${slug}`], groupsChanged: left.changed, groupsRemoved: left.removed };
     });
   });
@@ -393,7 +456,7 @@ export const mergeGroups = async (cmd: Command, keep: string, others: string[], 
         const moving = gone.flatMap((group) => group.links.map((link) => ({ target: link.target, id: link.id })));
         const left = await leaveGroups(vfs, cmd.access, moving.map((member) => member.target), place.albumsPath);
         const dated = members.filter((member) => member.attrs.takenAtUtc);
-        await addMembers(vfs, cmd.access, await readGroup(vfs, cmd.access, keep, place), moving, place.owner, {
+        await addMembers(vfs, cmd.access, await readGroup(vfs, cmd.access, keep, place), moving, place.owner, sourcesOf(gone), new Set(moving.map((member) => member.id)), {
           ...(name ? { name } : {}),
           autoAlbum: {
             ...(dated.length > 0 ? { timeStart: dated[0].attrs.takenAtUtc, timeEnd: dated[dated.length - 1].attrs.takenAtUtc } : {}),
@@ -429,7 +492,7 @@ export const deleteGroup = async (cmd: Command, path: string, options: { expect?
         return node ? [{ id: link.id, path: link.target, mode: node.props.mode, attrs: node.attrs as FileRow['attrs'] }] : [];
       });
       const edits = [...await liveEdits(vfs, cmd.access, place.user, place.category.name), edit];
-      const lanes = await fileIntoLanes(cmd, place.user, place.category, place.owner, rows, edits);
+      const lanes = await fileIntoLanes(cmd, place.user, place.category, place.owner, rows, edits, sourcesOf([group]));
       return { groupsCreated: lanes.created, groupsChanged: lanes.changed, groupsRemoved: left.removed };
     });
   });

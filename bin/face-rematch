@@ -1,0 +1,97 @@
+#!ts
+/**
+ * face-rematch — put faces without a named person back on the named people they match.
+ *
+ * Reads every face recognition left without a person or put on an unnamed one, and decides it
+ * again by the rules a new face is decided by (@archive/media/face-assign). One that wins somebody
+ * with a name joins them, and an unnamed person left without faces goes. Every other face stays as
+ * it is, nobody new is started, and what a person decided is never touched.
+ *
+ * Says what it would do unless `--apply` is given. What it has done it does not do again, so a run
+ * that was stopped is run again, or carried on from the last file it named (`--after`).
+ */
+import type { CmdReturn, Command } from '@ein/client';
+import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
+import { assignFacesForFile, type AssignOptions } from '@archive/media/face-assign';
+import { allRegions } from '@archive/media/regions';
+
+const PROGRESS_EVERY = 1000;
+
+const occ = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
+
+const faceRematch = async (cmd: Command): CmdReturn => {
+  const unknown: string[] = [];
+  const flags = parseArgs(cmd.args, {
+    string: ['after', 'limit'],
+    boolean: ['apply', 'verbose'],
+    alias: { v: 'verbose' },
+    unknown: collectUnknownFlags(unknown),
+  });
+  if (await reportUnknownFlags(cmd, unknown)) return 1;
+  const limit = flags.limit ? Number(flags.limit) : Infinity;
+  if (!(limit > 0)) {
+    await cmd.writeError('face-rematch: --limit must be a number of files above 0\n');
+    return 1;
+  }
+  const apply = !!flags.apply;
+  const vfs = cmd.sys.vfs;
+
+  const unnamed = new Set(
+    (await vfs.query(cmd.access, { types: ['person'], where: [{ ref: 'unnamed', op: 'exists' }], limit: 500000 })).map((p) => p.id),
+  );
+  const waiting = new Set<string>();
+  for (const { attrs, regionPath } of (await allRegions(vfs, cmd.access)).faces) {
+    if (attrs.assignLocked === true) continue;
+    if (occ(attrs.personId) && !(attrs.personSource === 'auto' && unnamed.has(attrs.personId))) continue;
+    waiting.add(regionPath.slice(0, regionPath.lastIndexOf('/regions/')));
+  }
+  const after = flags.after;
+  const files = [...waiting].sort().filter((file) => !after || file > after).slice(0, limit === Infinity ? undefined : limit);
+
+  const options: Partial<AssignOptions> = { create: false, namedOnly: true, dryRun: !apply };
+  let faces = 0, joined = 0, failed = 0, done = 0;
+  for (const file of files) {
+    try {
+      for (const result of await assignFacesForFile(vfs, cmd.access, file, options)) {
+        faces++;
+        if (result.reason !== 'attached') continue;
+        joined++;
+        if (flags.verbose) await cmd.writeLn(`${apply ? 'joined' : 'would join'} ${result.facePath} -> ${result.personId}`);
+      }
+    } catch (error) {
+      failed++;
+      await cmd.writeError(`face-rematch: ${file}: ${error instanceof Error ? error.message : String(error)}\n`);
+    }
+    if (++done % PROGRESS_EVERY === 0 && !cmd.json) await cmd.writeLn(`${done} of ${files.length} files, ${joined} faces, last ${file}`);
+  }
+
+  const summary = { files: files.length, faces, joined, failed, applied: apply };
+  if (cmd.json) await cmd.writeJSON(summary);
+  else {
+    await cmd.writeLn(
+      `${joined} of ${faces} faces on ${files.length} files ${apply ? 'joined' : 'would join'} a named person` +
+        (failed ? `, ${failed} files failed` : '') + (apply ? '' : ' (nothing written: --apply writes)'),
+    );
+  }
+  return failed ? 1 : 0;
+};
+
+faceRematch.spec = {
+  name: 'face-rematch',
+  effect: 'write' as const,
+  description: 'Decide faces without a named person again, and put the ones that match somebody named on them',
+  args: [],
+  flags: [
+    { name: 'apply', type: 'bool' as const, description: 'write; without it the command only says what it would do' },
+    { name: 'after', type: 'string' as const, description: 'carry on after this file, the last one an earlier run named' },
+    { name: 'limit', type: 'string' as const, description: 'read at most this many files' },
+    { name: 'verbose', type: 'bool' as const, description: 'print each face that joins somebody' },
+  ],
+  examples: [
+    'face-rematch',
+    'face-rematch --apply',
+  ],
+  returns: 'how many faces joined, or would join, somebody with a name; exits 1 when a file could not be read.',
+};
+
+export default faceRematch;

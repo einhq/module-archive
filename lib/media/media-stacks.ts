@@ -83,3 +83,54 @@ export function indexAlbumMediaStacks(stacks: AlbumMediaStacks | undefined): Med
   }
   return { frontByMemberId, countByFrontId };
 }
+
+/** An album photos leave: its manifest, and the ids of every photo it held before they left. */
+export type MediaStackSource = { stacks: AlbumMediaStacks; held: ReadonlySet<string> };
+
+/** Whether a person made `group` or chose its front: found by similarity, it shows its first photo. */
+const isCurated = (group: MediaStackGroup): boolean => group.manual === true || group.frontId !== group.memberIds[0];
+
+/** `group` with only the photos `keep` says, the first of them the front when its own went; undefined below two. */
+const trimGroup = (group: MediaStackGroup, keep: (id: string) => boolean): MediaStackGroup | undefined => {
+  const memberIds = group.memberIds.filter(keep);
+  if (memberIds.length < 2) return undefined;
+  return { ...group, frontId: memberIds.includes(group.frontId) ? group.frontId : memberIds[0], memberIds };
+};
+
+/** The album `attrs` belong to as one photos leave, `ids` being all it held; undefined when a person chose nothing in its stacks. */
+export function mediaStackSource(attrs: Record<string, unknown>, ids: Iterable<string>): MediaStackSource | undefined {
+  const stacks = parseAlbumMediaStacks(attrs[MEDIA_STACKS_ATTR]);
+  if (!stacks || (stacks.excludedIds.length === 0 && !stacks.groups.some(isCurated))) return undefined;
+  return { stacks, held: new Set(ids) };
+}
+
+/**
+ * The manifest `into` of the album that takes the photos `arriving`, with what a person chose
+ * about them in the albums they leave: a stack made by hand, or whose front was chosen, when all
+ * of it that its album still held arrives, and each photo kept apart. What `into` says about an
+ * arriving photo gives way. Undefined when nothing comes along, and `into` stays as it is.
+ *
+ * The answer has no source signature, so the next `album-stack refresh` works the album out anew,
+ * keeping these choices, and makes the stacks' links.
+ */
+export function carryMediaStacks(
+  into: AlbumMediaStacks | undefined,
+  sources: readonly MediaStackSource[],
+  arriving: ReadonlySet<string>,
+): AlbumMediaStacks | undefined {
+  const excludedIds = new Set(sources.flatMap(({ stacks }) => stacks.excludedIds.filter((id) => arriving.has(id))));
+  const carried = sources.flatMap(({ stacks, held }) =>
+    stacks.groups.filter(isCurated).flatMap((group) => trimGroup(group, (id) => held.has(id)) ?? []).filter((group) => group.memberIds.every((id) => arriving.has(id)))
+  );
+  if (carried.length === 0 && excludedIds.size === 0) return undefined;
+  const base = into ?? sources[0].stacks;
+  return {
+    version: MEDIA_STACKS_VERSION,
+    threshold: base.threshold,
+    maxGapSeconds: base.maxGapSeconds,
+    sourceSignature: '',
+    computedAt: new Date().toISOString(),
+    excludedIds: [...into?.excludedIds.filter((id) => !arriving.has(id)) ?? [], ...excludedIds].sort(),
+    groups: [...into?.groups.flatMap((group) => trimGroup(group, (id) => !arriving.has(id)) ?? []) ?? [], ...carried],
+  };
+}

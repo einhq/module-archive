@@ -52,6 +52,7 @@ const assignFaces = async (cmd: Command): CmdReturn => {
     minCreateConfidence: num(flags['min-create-confidence'], cmd.env.CFG_FACE_MIN_CREATE_CONFIDENCE, DEFAULT_ASSIGN_OPTIONS.minCreateConfidence),
     minCreateSize: num(flags['min-create-size'], cmd.env.CFG_FACE_MIN_CREATE_SIZE, DEFAULT_ASSIGN_OPTIONS.minCreateSize),
     reassign: !!flags.reassign,
+    namedOnly: false,
     allowDuplicatePerson: !!flags['allow-duplicate-person'],
     dryRun: !!flags['dry-run'],
   };
@@ -110,7 +111,7 @@ assignFaces.spec = {
       description: "what a face recognition tagged itself counts for in the vote, against 1 for a person's (default 0.25)",
     },
     { name: 'min-attach-size', type: 'string' as const, description: 'min face box side in px to join anyone (default 40)' },
-    { name: 'k', type: 'string' as const, description: 'neighbours to consider per face (default 24)' },
+    { name: 'k', type: 'string' as const, description: 'how many of the nearest faces that belong to someone vote (default 24)' },
     { name: 'min-create-confidence', type: 'string' as const, description: 'min detection confidence to seed a new person (default 0.7)' },
     { name: 'min-create-size', type: 'string' as const, description: 'min face box side in px to seed a new person (default 48)' },
     { name: 'no-create', type: 'bool' as const, description: 'attach only; never create an unnamed person' },

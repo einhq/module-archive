@@ -12,7 +12,7 @@ import { POOLS_PATH } from '@ein/paths';
 import { nominatimServers, publicNominatimState } from '@archive/location/geocode';
 import { lookupChecks } from '@archive/location/geocode-status';
 
-/** The kind `media-geocode`'s step queues under in the media pool. */
+/** The kind of `media-geocode`'s lookups that may need the public server, in the media pool. */
 const KIND = 'geocode';
 
 /** How many of the pictures' lookups are not done; 0 before the pool exists. */

@@ -16,7 +16,8 @@
  *    or trip by its members (the same, or at least half in common). A group keeps its path, a
  *    name a person gave it, and its other attrs.
  * 4. **Write** only what differs: groups no plan claimed deleted, stale links unlinked, attrs
- *    rewritten, new links and groups created, each in as few calls as the VFS takes them.
+ *    rewritten, new links and groups created, each in as few calls as the VFS takes them. What a
+ *    person chose about the stacks of photos that change group goes with them (`stackMoves`).
  * 5. **Checkpoint** `albums/<category>/.organizer`, a db-tier JSON file of the home's owner, 0600:
  *    its attrs hold the summary `staging status` shows; its body what the next run starts from (the
  *    timeline's segments and each day's shots, the seeds, the pinned groups' members, the lanes split
@@ -57,6 +58,8 @@ import { getChildren, getPartners, makeCtx } from '@archive/people/genealogy';
 import { heldScope, isUnnamed, type PersonNodeAttrs } from '@archive/people/person';
 import { NODE_TYPE_PERSON } from '@archive/people/types';
 import { LOCATION_LINK_NAME, POSITION_CHILD } from '@archive/location/location-link';
+import { withAlbumLock } from '@archive/media/album-lock';
+import { carryMediaStacks, MEDIA_STACKS_ATTR, type MediaStackSource, mediaStackSource, parseAlbumMediaStacks } from '@archive/media/media-stacks';
 import { REGIONS_DIR } from '@archive/media/regions';
 import { SIDECAR_CHILD } from '@archive/media/paired-sidecar';
 import {
@@ -881,6 +884,47 @@ const pair = (planned: PlannedGroup[], existing: ExistingGroup[]): (ExistingGrou
   return out;
 };
 
+/** What a person chose about the stacks of photos that change group: the groups they leave, and which photos come. */
+type StackMove = { sources: MediaStackSource[]; arriving: Set<string> };
+
+/**
+ * For each planned group, what its new photos bring from the groups of `existing` they leave;
+ * undefined for one they bring nothing to. A stack stays in its group while a photo of it does.
+ * One all of whose photos leave goes with them, and when they part, those that go to the same
+ * group stay a stack there.
+ */
+const stackMoves = (planned: PlannedGroup[], paired: (ExistingGroup | undefined)[], existing: ExistingGroup[]): (StackMove | undefined)[] => {
+  const holder = new Map<string, ExistingGroup>();
+  for (const group of existing) {
+    if (mediaStackSource(group.attrs, [])) { for (const id of group.memberIds) if (id) holder.set(id, group); }
+  }
+  if (holder.size === 0) return planned.map(() => undefined);
+  const staying = new Map<ExistingGroup, string[]>();
+  planned.forEach((group, i) => {
+    const target = paired[i];
+    if (target) staying.set(target, group.items.map((item) => item.id).filter((id) => holder.get(id) === target));
+  });
+  return planned.map((group, i) => {
+    const arriving = new Set<string>();
+    const left = new Set<ExistingGroup>();
+    for (const { id } of group.items) {
+      const from = holder.get(id);
+      if (!from || from === paired[i]) continue;
+      arriving.add(id);
+      left.add(from);
+    }
+    const sources = [...left].flatMap((from) => mediaStackSource(from.attrs, [...staying.get(from) ?? [], ...arriving]) ?? []);
+    return carryMediaStacks(undefined, sources, arriving) ? { sources, arriving } : undefined;
+  });
+};
+
+/** The stacks attr of the group at `path` with what `move` brings, empty when that is nothing. The caller holds the group's album lock. */
+const stacksWith = async (vfs: Vfs, access: Access, path: string, move: StackMove): Promise<Record<string, unknown>> => {
+  const node = await vfs.get<Record<string, unknown>>(access, path, { follow: false });
+  const stacks = carryMediaStacks(parseAlbumMediaStacks(node.attrs[MEDIA_STACKS_ATTR]), move.sources, move.arriving);
+  return stacks ? { [MEDIA_STACKS_ATTR]: stacks } : {};
+};
+
 // ── planning and writing ────────────────────────────────────────────────────
 
 type OrganizeOptions = { dryRun?: boolean; members?: boolean; full?: boolean };
@@ -1023,17 +1067,18 @@ type Written = { kinds: GroupKind[]; created: string[] };
  * Pair `planned` with `existing` (the groups the plan may take the place of, and the pinned groups
  * to keep up), and write what differs: links to nothing out of pinned groups (and a pinned group
  * left with no member, whole), a hand-edited group marked pinned, each planned group made or
- * rewritten, and each free group of `existing` no plan claimed deleted. Counts into `result`; a dry
- * run writes nothing.
+ * rewritten, with what a person chose about the stacks of the photos it gains, and each free group
+ * of `existing` no plan claimed deleted. Counts into `result`; a dry run writes nothing.
  */
 const writePlan = async (ctx: WriteContext, planned: PlannedGroup[], existing: ExistingGroup[], result: OrganizeResult): Promise<Written> => {
   const { vfs, access, albumsPath } = ctx;
   const paired = pair(planned, existing);
+  const moves = stackMoves(planned, paired, existing);
   const now = new Date().toISOString();
   const removing = existing.filter((group) => !group.pinned && !group.claimed);
   const unlink: string[] = [];
   const updates: { ref: string; attrs: Record<string, unknown> }[] = [];
-  const linkWrites: { path: string; specs: ReturnType<typeof memberLinkSpecs> }[] = [];
+  const linkWrites: { id: string; path: string; specs: ReturnType<typeof memberLinkSpecs>; move?: StackMove }[] = [];
   const creates: ReturnType<typeof groupSpec>[] = [];
   const kinds: GroupKind[] = [];
 
@@ -1065,7 +1110,11 @@ const writePlan = async (ctx: WriteContext, planned: PlannedGroup[], existing: E
       const slug = freeSlug(slugBase(group, ctx.folders), ctx.used);
       result.created++;
       result.groups.push(reportOf('create', group.kind, name, members, { path: `${albumsPath}/${slug}`, ...describe(meta, group) }, ctx.members));
-      creates.push(groupSpec(slug, { name, autoAlbum: { ...meta, generatedAt: now } }, members, ctx.owner.owner, cover.path));
+      const move = moves[i];
+      const stacks = move && carryMediaStacks(undefined, move.sources, move.arriving);
+      creates.push(
+        groupSpec(slug, { name, autoAlbum: { ...meta, generatedAt: now }, ...(stacks ? { [MEDIA_STACKS_ATTR]: stacks } : {}) }, members, ctx.owner.owner, cover.path),
+      );
       return;
     }
 
@@ -1096,7 +1145,7 @@ const writePlan = async (ctx: WriteContext, planned: PlannedGroup[], existing: E
     if (coverChanges) {
       specs.push({ type: 'softlink', name: COVER_LINK_NAME, props: { uid: ctx.owner.owner.uid, gid: ctx.owner.owner.gid, mode: 0o777, softlink: cover.path } });
     }
-    if (specs.length > 0) linkWrites.push({ path: target.path, specs });
+    if (specs.length > 0) linkWrites.push({ id: target.id, path: target.path, specs, move: moves[i] });
   });
 
   for (const group of removing) {
@@ -1116,7 +1165,17 @@ const writePlan = async (ctx: WriteContext, planned: PlannedGroup[], existing: E
     // Whole: a pipeline may have given a group children of its own (its `metadata/`).
     for (const group of removing) await vfs.unlink(access, group.path, albumsPath, { recursive: true, follow: false });
     if (updates.length > 0) await settle(vfs.updateEach(access, updates));
-    for (const write of linkWrites) await vfs.createTree(access, write.path, write.specs);
+    for (const { id, path, specs, move } of linkWrites) {
+      if (!move) {
+        await vfs.createTree(access, path, specs);
+        continue;
+      }
+      // Links and manifest under one lock: a refresh between them would drop the stacks or write over them.
+      await withAlbumLock(id, async () => {
+        await vfs.createTree(access, path, specs);
+        await vfs.update(access, path, { attrs: await stacksWith(vfs, access, path, move) });
+      });
+    }
     if (creates.length > 0) created.push(...(await vfs.createTree(access, albumsPath, creates)).map((node) => node.id));
   }
   return { kinds, created };
@@ -2099,7 +2158,8 @@ export const recordFailure = async (cmd: Command, owner: OwnerContext, category:
 /**
  * Put the staged media `paths` of `category`, which a person just said are no group of their own,
  * into the lanes the organizer would give them, holding the category's lock (the caller holds
- * it): each joins its lane's group, and a lane not there yet is made. Answers the groups made and
+ * it): each joins its lane's group, and a lane not there yet is made. What a person chose about
+ * their stacks in `sources`, the groups they left, goes with them. Answers the groups made and
  * changed.
  */
 export const fileIntoLanes = async (
@@ -2109,6 +2169,7 @@ export const fileIntoLanes = async (
   owner: { uid: number; gid: number },
   rows: FileRow[],
   edits: StagingEdit[],
+  sources: MediaStackSource[],
 ): Promise<{ created: string[]; changed: string[] }> => {
   const { vfs } = cmd.sys;
   const access = cmd.access;
@@ -2133,17 +2194,21 @@ export const fileIntoLanes = async (
       const have = new Set(into.links.map((link) => link.target));
       const adding = group.items.filter((item) => !have.has(item.path));
       if (adding.length === 0) continue;
-      await vfs.createTree(access, into.path, memberLinkSpecs(adding.map((item) => item.path), names, owner));
       const meta = into.attrs.autoAlbum;
-      await vfs.update(access, into.path, {
-        attrs: {
-          autoAlbum: {
-            ...meta,
-            memberKey: toggleMembers(meta.memberKey, adding.map((item) => item.id)),
-            memberCount: meta.memberCount + adding.length,
-            generatedAt: now,
+      await withAlbumLock(into.id, async () => {
+        await vfs.createTree(access, into.path, memberLinkSpecs(adding.map((item) => item.path), names, owner));
+        const stacks = await stacksWith(vfs, access, into.path, { sources, arriving: new Set(adding.map((item) => item.id)) });
+        await vfs.update(access, into.path, {
+          attrs: {
+            ...stacks,
+            autoAlbum: {
+              ...meta,
+              memberKey: toggleMembers(meta.memberKey, adding.map((item) => item.id)),
+              memberCount: meta.memberCount + adding.length,
+              generatedAt: now,
+            },
           },
-        },
+        });
       });
       out.changed.push(into.path);
       continue;
@@ -2151,8 +2216,10 @@ export const fileIntoLanes = async (
     const name = group.lane ? laneName(group.lane) : formatDates(group.items.flatMap((item) => item.takenAt ?? [])) ?? basename(group.items[0].folder);
     const slug = freeSlug(slugBase(group, media.folders), used);
     const cover = coverOf(group);
+    const stacks = carryMediaStacks(undefined, sources, new Set(group.items.map((item) => item.id)));
+    const autoAlbum = { ...metaOf(group, name, undefined, cover.rule), generatedAt: now };
     await vfs.createTree(access, albumsPath, [
-      groupSpec(slug, { name, autoAlbum: { ...metaOf(group, name, undefined, cover.rule), generatedAt: now } }, members, owner, cover.path),
+      groupSpec(slug, { name, autoAlbum, ...(stacks ? { [MEDIA_STACKS_ATTR]: stacks } : {}) }, members, owner, cover.path),
     ]);
     out.created.push(`${albumsPath}/${slug}`);
   }

@@ -241,6 +241,66 @@ Deno.test({
       assertEquals((await attrsOf(face)).personId, erik.id);
     });
 
+    await t.step('faces that belong to nobody take no place in the vote', async () => {
+      // Vera's one tagged face lies behind seventy nearer ones without a person, more than a first search reads.
+      const VERA = Array.from({ length: DIM }, (_, i) => (i % 8 < 4 ? 1 : -1));
+      const off = (seed: number, by: number) => VERA.map((v, i) => (i % 32 === seed % 32 ? v + by : v));
+      await client.exec(`person-create ${PEOPLE_ROOT}/vera --name Vera`);
+      const vera = await vfs.get(ADMIN_ACCESS, `${PEOPLE_ROOT}/vera`);
+      await makeImage('/img/vera-tagged.jpg');
+      const tagged = await addFace('/img/vera-tagged.jpg', 'face-0', off(0, 3));
+      await vfs.update(ADMIN_ACCESS, tagged, { attrs: { personId: vera.id, personSource: 'manual' } });
+      await makeImage('/img/vera-crowd.jpg');
+      for (let n = 0; n < 70; n++) await addFace('/img/vera-crowd.jpg', `face-${n}`, off(n, 0.01));
+
+      await makeImage('/img/vera-new.jpg');
+      const face = await addFace('/img/vera-new.jpg', 'face-0', VERA);
+      const res = await client.execJson<Summary>('assign-faces /img/vera-new.jpg');
+      assertEquals([res.attached, res.created], [1, 0]);
+      assertEquals((await attrsOf(face)).personId, vera.id);
+
+      // With more faces recognition gave her than vote, the tagged one behind them still vouches.
+      for (let n = 0; n < 70; n++) {
+        await vfs.update(ADMIN_ACCESS, `/img/vera-crowd.jpg/regions/face-${n}`, { attrs: { personId: vera.id, personSource: 'auto', personConfidence: 0.9 } });
+      }
+      await makeImage('/img/vera-later.jpg');
+      const later = await addFace('/img/vera-later.jpg', 'face-0', VERA);
+      await client.execJson<Summary>('assign-faces /img/vera-later.jpg');
+      assertEquals((await attrsOf(later)).personId, vera.id);
+    });
+
+    await t.step('face-rematch puts faces back on named people and leaves every other face as it is', async () => {
+      const vera = await vfs.get(ADMIN_ACCESS, `${PEOPLE_ROOT}/vera`);
+      const VERA = Array.from({ length: DIM }, (_, i) => (i % 8 < 4 ? 1 : -1));
+      type Rematch = { faces: number; joined: number; applied: boolean };
+      // Hers without a person, hers on an unnamed person it started, and one a person took off her.
+      await makeImage('/img/rematch-1.jpg');
+      const loose = await addFace('/img/rematch-1.jpg', 'face-0', VERA);
+      await makeImage('/img/rematch-2.jpg');
+      const alone = await addFace('/img/rematch-2.jpg', 'face-0', VERA);
+      await client.exec('mkdir -p /archive/people/unknown');
+      await client.exec(`person-create ${PEOPLE_ROOT}/unknown/stray --name Stray`);
+      await vfs.update(ADMIN_ACCESS, `${PEOPLE_ROOT}/unknown/stray`, { attrs: { unnamed: true } });
+      const stray = await vfs.get(ADMIN_ACCESS, `${PEOPLE_ROOT}/unknown/stray`);
+      await vfs.update(ADMIN_ACCESS, alone, { attrs: { personId: stray.id, personSource: 'auto' } });
+      await makeImage('/img/rematch-3.jpg');
+      const refused = await addFace('/img/rematch-3.jpg', 'face-0', VERA);
+      await vfs.update(ADMIN_ACCESS, refused, { attrs: { rejectedPersonIds: [vera.id] } });
+      const anna = await attrsOf('/img/1.jpg/regions/face-0');
+
+      const dry = await client.execJson<Rematch>('face-rematch');
+      assertEquals([dry.joined, dry.applied], [2, false]);
+      assertEquals((await attrsOf(loose)).personId ?? null, null);
+
+      const res = await client.execJson<Rematch>('face-rematch --apply');
+      assertEquals([res.joined, res.applied], [2, true]);
+      assertEquals([(await attrsOf(loose)).personId, (await attrsOf(alone)).personId], [vera.id, vera.id]);
+      assertEquals(await vfs.exists(ADMIN_ACCESS, `${PEOPLE_ROOT}/unknown/stray`), false, 'the unnamed person left with nothing is gone');
+      assertEquals((await attrsOf(refused)).personId ?? null, null);
+      assertEquals((await attrsOf('/img/1.jpg/regions/face-0')).personId, anna.personId, 'a face nobody named wins keeps its unnamed person');
+      assertEquals((await client.execJson<Rematch>('face-rematch --apply')).joined, 0);
+    });
+
     await t.step('--reassign leaves a face that no longer wins its person unidentified', async () => {
       // A face an older run put on Anna that looks like nobody: it loses her and starts nobody.
       await makeImage('/img/re-1.jpg');

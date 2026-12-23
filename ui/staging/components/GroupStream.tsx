@@ -1,4 +1,3 @@
-import type { ContainerListing } from '@ein/api';
 import type { AlbumAddResult, DuplicateResolveResult, DuplicateSet } from '@archive/media/api';
 import type {
   MatchConfidence,
@@ -52,14 +51,17 @@ import { TimelineScrubber } from '../../components/TimelineScrubber.tsx';
 import { railFacets, seekIndex } from '../lib/scrubber-facets.ts';
 import { type GroupRow, useGroupIndex } from '../hooks/useGroupIndex.ts';
 import { useGroupDetails } from '../hooks/useGroupDetails.ts';
+import { loadGroupMembers, loadWithFolded } from '../lib/load-group.ts';
 import { useDuplicateSets } from '../hooks/useDuplicateSets.ts';
 import { useFileDuplicates } from '../hooks/useFileDuplicates.ts';
+import { useGroupMembers } from '../hooks/useGroupMembers.ts';
 import { useSetActions } from '../hooks/useSetActions.ts';
 import { groupDuplicates } from '../lib/duplicate-sets.ts';
 import { cardTitle } from '../lib/group-title.ts';
 import * as commands from '../lib/decision-commands.ts';
 import { type AlbumTarget, CONFIDENCE_WORDS, proposalLabel } from '../lib/destinations.ts';
 import { inLane, isLaneGroup, laneCounts, LANES, shownLane, type StagingLane } from '../lib/lanes.ts';
+import { fileCount, foldedByFront, hasStack, type StackMember, withFolded } from '../lib/group-stacks.ts';
 import { type PartSection, stepPart } from '../lib/part-sections.ts';
 import { nextAfterDecision, stepFrom, streamOrder } from '../lib/stream-order.ts';
 import { TRIAGE_HELP, type TriageAction, type TriageScope } from '../lib/triage-keys.ts';
@@ -681,17 +683,76 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
   const across = selection.selection.sections.size > 0 || [...selection.selection.items.values()].some((section) => section !== cursor);
   const selected = across ? [] : picked?.keys ?? [];
   /** The selection by what acts on it (`lib/selection-command.ts`). */
-  const chosen = useMemo(() => selectionParts(selection.selection, (name) => byName.get(name)), [selection.selection, byName]);
+  const chosenFrom = selection.selection;
+  /** The groups selected whole but for some pictures, whose members say what is folded under those. */
+  const excepting = useMemo(
+    () => [...new Set(chosenFrom.excluded.values())].flatMap((name) => chosenFrom.sections.has(name) ? byName.get(name) ?? [] : []),
+    [chosenFrom, byName],
+  );
+  const { membersOf, read: readMembers } = useGroupMembers(excepting);
+  const exceptionsRead = excepting.every((row) => membersOf(row) !== undefined);
+  const chosen = useMemo(() => selectionParts(chosenFrom, (name) => byName.get(name), membersOf), [chosenFrom, byName, membersOf]);
   const chosenCount = useMemo(() => partsCount(chosen), [chosen]);
   /** Groups the selection holds, whole or but for some pictures. */
   const selectedGroups = useMemo(() => [...chosen.groups, ...chosen.partial.map(({ group }) => group)], [chosen]);
   // What is selected of groups that left the view (decided, gone, another lane) is let go.
   useEffect(() => selection.keep((section) => byName.has(section)), [byName]);
   const partPaths = useMemo(() => part?.items.map((item) => item.path) ?? [], [part]);
-  /** What Enter, N, A and X act on inside the open group: the selection, else the part; none for the whole group. */
+  /** What Enter, N, A and X act on inside the open group, as its tiles: the selection, else the part; none for the whole group. */
   const filing = selected.length > 0 ? selected : partPaths;
+  /** How many pictures that is: a stack's tile selected is its front alone, a part's stacks count whole. */
+  const filingCount = selected.length > 0 ? selected.length : fileCount(part?.items ?? []);
   /** What S, `<`, `>` and G act on: those, or the picture under the arrows' cursor. */
   const regrouping = filing.length > 0 ? filing : tileCursor !== null ? [tileCursor] : [];
+
+  const cannotRead = useCallback((row: GroupRow, error: unknown) => {
+    say(`Couldn't read “${row.title}”: ${error instanceof Error ? error.message : String(error)}`, undefined, 'red');
+  }, [say]);
+  // One action at a time waits for a group's stacks: a key pressed again meanwhile does nothing.
+  const readingStacks = useRef(false);
+  /** Run `act` on the pictures of `items`, tiles of `row`, with those folded under each stack's front: at once when no tile is a stack. */
+  const withStacks = useCallback((row: GroupRow, items: readonly MediaItem[], act: (files: string[]) => void) => {
+    const paths = items.map((item) => item.path);
+    if (!hasStack(items)) {
+      act(paths);
+      return;
+    }
+    if (readingStacks.current) return;
+    readingStacks.current = true;
+    loadGroupMembers(row.path)
+      .then((members) => act(withFolded(paths, foldedByFront(members))))
+      .catch((error) => cannotRead(row, error))
+      .finally(() => readingStacks.current = false);
+  }, [cannotRead]);
+  /** Run `act` on what `filing` stands for: the pictures selected as they are, a part with its stacks whole, none for the whole group. */
+  const onFiling = useCallback((act: (files: string[]) => void) => {
+    if (selected.length === 0 && part && cursorRow) withStacks(cursorRow, part.items, act);
+    else act(filing);
+  }, [selected.length, part, cursorRow, filing, withStacks]);
+
+  /** Run `act` on the selection by what acts on it, once the stacks left out of its groups are read. */
+  const onChosen = useCallback(async (act: (what: SelectionParts<GroupRow>) => void) => {
+    if (exceptionsRead) {
+      act(chosen);
+      return;
+    }
+    if (readingStacks.current) return;
+    readingStacks.current = true;
+    const read = new Map<string, readonly StackMember[]>();
+    try {
+      for (const row of excepting) {
+        try {
+          read.set(row.name, await readMembers(row));
+        } catch (error) {
+          cannotRead(row, error);
+          return;
+        }
+      }
+    } finally {
+      readingStacks.current = false;
+    }
+    act(selectionParts(chosenFrom, (name) => byName.get(name), (row) => read.get(row.name)));
+  }, [exceptionsRead, chosen, excepting, readMembers, cannotRead, chosenFrom, byName]);
 
   /** File the group, or the pictures selected in it, into the album `album`. */
   const fileInto = useCallback((row: GroupRow, album: AlbumTarget, files: readonly string[] = []) => {
@@ -722,8 +783,19 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
   }, [decide, leaveInside]);
 
   /** Make the group, or the pictures selected in it, a new album titled `title`. */
-  const fileNew = useCallback((row: GroupRow, title: string, files: readonly string[] = []) => {
-    const except = files.length > 0 ? openPaths.filter((path) => !files.includes(path)) : [];
+  const fileNew = useCallback(async (row: GroupRow, title: string, files: readonly string[] = []) => {
+    let except: string[] = [];
+    if (files.length > 0) {
+      const taken = new Set(files);
+      try {
+        // Every other member stays, those folded under a stack's front too.
+        const members = hasStack(openItems) ? (await loadGroupMembers(row.path)).map((member) => member.path) : openPaths;
+        except = members.filter((path) => !taken.has(path));
+      } catch (error) {
+        cannotRead(row, error);
+        return;
+      }
+    }
     decide<StagingPromoteResult>({
       row,
       whole: files.length === 0,
@@ -736,7 +808,7 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
     });
     if (files.length > 0) leaveInside();
     else setFiled((value) => value + (row.memberCount ?? 0));
-  }, [decide, leaveInside, openPaths]);
+  }, [decide, leaveInside, openItems, openPaths, cannotRead]);
 
   const discard = useCallback((row: GroupRow, files: readonly string[] = []) => {
     decide<StagingDiscardResult>({
@@ -879,27 +951,36 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
   modalOpen.current = naming !== null || suggestingRow !== null || discarding !== null || deleting !== null || moving !== null || dating !== null || choosingCamera !== null ||
     bulkNaming !== null || bulkPicking !== null || bulkDiscarding !== null || accepting !== null || comparing !== null;
 
-  /** T: set the time of `files` of the group, or of every picture in it; its pictures are read first when it is not the open one. */
-  const dateGroup = useCallback((row: GroupRow, files: readonly string[]) => {
+  /**
+   * T: set the time of `files` of the group, or of every picture in it, those folded under a stack's
+   * front included. What the open group's tiles do not hold is read first.
+   */
+  const dateGroup = useCallback(async (row: GroupRow, files: readonly string[]) => {
+    const chosen = new Set(files);
+    const asked = (items: readonly MediaItem[]) => files.length > 0 ? items.filter((item) => chosen.has(item.path)) : [...items];
     if (row.name === cursor && openItems.length > 0) {
-      const chosen = new Set(files);
-      setDating({ row, items: files.length > 0 ? openItems.filter((item) => chosen.has(item.path)) : [...openItems] });
-      return;
+      const items = asked(openItems);
+      if (files.length > 0 ? items.length === chosen.size : !hasStack(items)) {
+        setDating({ row, items });
+        return;
+      }
     }
-    loadMediaSet(row.path).then((set) => {
+    try {
+      const set = await loadMediaSet(row.path);
       if (set.truncated) say(`“${row.title}” is too large to set the time of at once; select some of its pictures.`, undefined, 'red');
-      else setDating({ row, items: set.items });
-    }).catch((error) => say(`Couldn't read “${row.title}”: ${error instanceof Error ? error.message : String(error)}`, undefined, 'red'));
-  }, [cursor, openItems, say]);
+      else setDating({ row, items: asked(await loadWithFolded(row.path, set.items)) });
+    } catch (error) {
+      cannotRead(row, error);
+    }
+  }, [cursor, openItems, say, cannotRead]);
   /** Say which camera took `files` of the group, or every picture in it, those folded under a stack's front included. */
   const cameraOfGroup = useCallback(async (row: GroupRow, files: string[]) => {
     try {
-      const paths = files.length > 0 ? files : (await execCommand<ContainerListing>(`members-album ${shq(row.path)}`)).members.map((member) => member.path);
-      setChoosingCamera({ row, paths });
+      setChoosingCamera({ row, paths: files.length > 0 ? files : (await loadGroupMembers(row.path)).map((member) => member.path) });
     } catch (error) {
-      say(`Couldn't read “${row.title}”: ${error instanceof Error ? error.message : String(error)}`, undefined, 'red');
+      cannotRead(row, error);
     }
-  }, [say]);
+  }, [cannotRead]);
 
   const askDiscard = useCallback((row: GroupRow, files: string[]) => {
     if (files.length === 0 && (row.memberCount ?? 0) >= DISCARD_ASKS) setDiscarding(row);
@@ -963,7 +1044,7 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
    * propose nothing.
    */
   const enterFor = useCallback((row: GroupRow, files: string[]): { label: string; run: () => void } | undefined => {
-    const dayMatch = files.length > 0 && part && files === partPaths ? details.get(row.path)?.parts.find((each) => each.day === part.key)?.match : undefined;
+    const dayMatch = files.length > 0 && part && selected.length === 0 ? details.get(row.path)?.parts.find((each) => each.day === part.key)?.match : undefined;
     if (dayMatch?.album.writable) {
       const album = { path: dayMatch.album.path, title: dayMatch.album.title };
       return { label: `Add to “${album.title}”`, run: () => fileInto(row, album, files) };
@@ -980,7 +1061,7 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
       return { label, run: () => resolveSets(row, duplicatesView.library.keys, `Keeping the library copies of ${photos(proposal.files)} in “${row.title}”`) };
     }
     return undefined;
-  }, [proposalFor, fileInto, askDiscard, acceptParts, resolveSets, duplicatesView, details, part, partPaths]);
+  }, [proposalFor, fileInto, askDiscard, acceptParts, resolveSets, duplicatesView, details, part, selected.length]);
 
   /** Enter: what `enterFor` proposes, or saying that nothing is. */
   const apply = useCallback((row: GroupRow, files: string[]) => {
@@ -1003,9 +1084,9 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
       title: match.album.title,
       p: match.p,
       writable: match.album.writable,
-      run: (section) => fileInto(row, { path: match.album.path, title: match.album.title }, section.items.map((item) => item.path)),
+      run: (section) => withStacks(row, section.items, (files) => fileInto(row, { path: match.album.path, title: match.album.title }, files)),
     };
-  }, [details, fileInto]);
+  }, [details, fileInto, withStacks]);
 
   /** The albums `row` is suggested for, best first. */
   const candidatesOf = useCallback((row: GroupRow) => details.get(row.path)?.candidates ?? [], [details]);
@@ -1041,23 +1122,24 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
   const actionsFor = useCallback((row: GroupRow): GroupActions => {
     const proposal = proposalFor(row);
     const label = proposalLabel(proposal);
-    const files = row.name === cursor && !across ? filing : [];
+    const inside = row.name === cursor && !across;
+    const onFiles = (act: (files: string[]) => void) => inside ? onFiling(act) : act([]);
     return {
       ...(label && proposal.action !== 'new'
         ? { proposal: { label, run: () => apply(row, []), ...(proposal.action === 'existing' ? { sure: CONFIDENCE_WORDS[proposal.confidence] } : {}) } }
         : {}),
-      ...(files.length > 0 ? { acting: files.length } : {}),
-      newAlbum: () => createAlbum(row, files),
-      suggestions: () => setSuggesting({ name: row.name, files }),
+      ...(inside && filingCount > 0 ? { acting: filingCount } : {}),
+      newAlbum: () => onFiles((files) => createAlbum(row, files)),
+      suggestions: () => onFiles((files) => setSuggesting({ name: row.name, files })),
       ...(row.staging.matchedAt !== undefined && !isLaneGroup(row) ? { suggested: row.staging.candidates ?? 0 } : {}),
-      discard: () => askDiscard(row, files),
+      discard: () => onFiles((files) => askDiscard(row, files)),
       rename: (title) => rename(row, title),
       openPage: () => navigate(albumRoute(row.path)),
-      date: () => dateGroup(row, files),
-      camera: () => void cameraOfGroup(row, files),
+      date: () => onFiles((files) => void dateGroup(row, files)),
+      camera: () => onFiles((files) => void cameraOfGroup(row, files)),
       ...(isLaneGroup(row) ? {} : { remove: () => setDeleting(row) }),
     };
-  }, [cursor, across, filing, proposalFor, apply, createAlbum, askDiscard, rename, navigate, dateGroup, cameraOfGroup]);
+  }, [cursor, across, filingCount, onFiling, proposalFor, apply, createAlbum, askDiscard, rename, navigate, dateGroup, cameraOfGroup]);
 
   /** Bring the open group's part `id` up under its header. */
   const showPart = useCallback((id: string) => {
@@ -1081,30 +1163,30 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
 
   const scope: TriageScope = across ? 'groups' : selected.length > 0 ? 'selection' : part ? 'part' : tileCursor !== null ? 'tile' : 'group';
 
-  /** Decide on a selection across groups: what Enter, N, A and X do in the `groups` scope, and what a drop of it does. */
-  const actOnParts = useCallback((what: SelectionParts<GroupRow>, action: TriageAction): boolean => {
+  /** Decide on a selection across groups: what Enter, N, A and X do in the `groups` scope. False for any other action. */
+  const actOnChosen = useCallback((action: TriageAction): boolean => {
     switch (action) {
       case 'apply':
-        if (what.groups.length === 0) say('Accepting proposals takes groups selected whole.');
-        else setAccepting(what.groups);
+        if (chosen.groups.length === 0) say('Accepting proposals takes groups selected whole.');
+        else setAccepting(chosen.groups);
         return true;
       case 'new':
-        setBulkNaming(what);
+        void onChosen(setBulkNaming);
         return true;
       case 'add-to':
-        setBulkPicking(what);
+        void onChosen(setBulkPicking);
         return true;
       case 'discard':
-        setBulkDiscarding(what);
+        void onChosen(setBulkDiscarding);
         return true;
       default:
         return false;
     }
-  }, [say]);
+  }, [chosen, onChosen, say]);
   const act = useCallback((action: TriageAction) => {
     const items = tiles.current.items;
-    const files = filing;
-    if (scope === 'groups' && actOnParts(chosen, action)) return;
+    const onRegrouping = (run: (files: string[]) => void) => filing.length > 0 ? onFiling(run) : run(regrouping);
+    if (scope === 'groups' && actOnChosen(action)) return;
     // What steps through the group's days or pictures needs them laid out: on a closed group it
     // expands it first.
     if (!cursorOpen && cursor !== null && (action.startsWith('tile-') || action.startsWith('part-') || action === 'open')) {
@@ -1126,16 +1208,16 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
         return;
       }
       case 'apply':
-        if (cursorRow) apply(cursorRow, files);
+        if (cursorRow) onFiling((files) => apply(cursorRow, files));
         return;
       case 'new':
-        if (cursorRow) createAlbum(cursorRow, files);
+        if (cursorRow) onFiling((files) => createAlbum(cursorRow, files));
         return;
       case 'add-to':
-        if (cursorRow) setSuggesting({ name: cursorRow.name, files });
+        if (cursorRow) onFiling((files) => setSuggesting({ name: cursorRow.name, files }));
         return;
       case 'discard':
-        if (cursorRow) askDiscard(cursorRow, files);
+        if (cursorRow) onFiling((files) => askDiscard(cursorRow, files));
         return;
       case 'undo':
         undoLast();
@@ -1156,24 +1238,24 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
         return;
       }
       case 'split':
-        if (cursorRow) cut(cursorRow, regrouping);
+        if (cursorRow) onRegrouping((files) => cut(cursorRow, files));
         return;
       case 'move-up':
       case 'move-down': {
         const to = action === 'move-up' ? previousRow : nextRow;
-        if (cursorRow && to && regrouping.length > 0) moveInto(cursorRow, to, regrouping);
+        if (cursorRow && to && regrouping.length > 0) onRegrouping((files) => moveInto(cursorRow, to, files));
         return;
       }
       case 'move-to':
-        if (cursorRow && regrouping.length > 0) setMoving({ row: cursorRow, files: regrouping });
+        if (cursorRow && regrouping.length > 0) onRegrouping((files) => setMoving({ row: cursorRow, files }));
         return;
       case 'date':
-        if (cursorRow) dateGroup(cursorRow, files);
+        if (cursorRow) onFiling((files) => void dateGroup(cursorRow, files));
         return;
       case 'candidate-1':
       case 'candidate-2':
       case 'candidate-3':
-        if (cursorRow && scope !== 'groups') toCandidate(cursorRow, Number(action.slice(-1)) - 1, files);
+        if (cursorRow && scope !== 'groups') onFiling((files) => toCandidate(cursorRow, Number(action.slice(-1)) - 1, files));
         return;
       case 'open': {
         const from = tileCursor ?? part?.items[0]?.path;
@@ -1205,8 +1287,7 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
       }
     }
   }, [
-    actOnParts,
-    chosen,
+    actOnChosen,
     cursorOpen,
     toggleExpanded,
     stream,
@@ -1217,6 +1298,7 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
     nextRow,
     tileCursor,
     filing,
+    onFiling,
     regrouping,
     scope,
     part,
@@ -1243,7 +1325,8 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
   // selection as it was.
   const dragged = useRef(new WeakMap<MediaDragPayload, SelectionParts<GroupRow>>());
   const selectionPayload = useMemo<MediaDragPayload | undefined>(() => {
-    if (noParts(chosen)) return undefined;
+    // Nothing drags until the stacks left out are known, as the drop acts on what the drag carries.
+    if (noParts(chosen) || !exceptionsRead) return undefined;
     const payload = {
       label: selectionWords(chosenCount),
       count: chosenCount.files,
@@ -1253,7 +1336,7 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
     };
     dragged.current.set(payload, chosen);
     return payload;
-  }, [chosen, chosenCount, selectedGroups]);
+  }, [chosen, chosenCount, selectedGroups, exceptionsRead]);
   /** What a drop carries, by what acts on it: the selection it was dragged from; nothing from elsewhere. */
   const partsOf = useCallback((payload: MediaDragPayload): SelectionParts<GroupRow> => dragged.current.get(payload) ?? { groups: [], partial: [], files: [] }, []);
   const dragPicture = useCallback((item: MediaItem) => picked?.isSelected(item.path) ? selectionPayload : undefined, [picked, selectionPayload]);
@@ -1268,7 +1351,7 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
       const what = partsOf(payload);
       const merging = what.groups.filter((each) => each.name !== row.name);
       if (merging.some((each) => !mergeable(row, each))) return null;
-      const result = intoGroupChunks(what, row, (group) => group.name === cursor ? openPaths : undefined);
+      const result = intoGroupChunks(what, row, (group) => membersOf(group)?.map((member) => member.path));
       return 'refused' in result ? null : result.chunk;
     };
     return {
@@ -1290,7 +1373,7 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
         });
       },
     };
-  }, [phone, partsOf, cursor, openPaths, startRun]);
+  }, [phone, partsOf, membersOf, startRun]);
 
   /**
    * Merge N groups, from the selection bar: two or more groups selected whole merge into the first of them
@@ -1539,11 +1622,11 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
               onParts={open ? onParts : undefined}
               partCut={open
                 ? isLaneGroup(row)
-                  ? { label: 'New group', fromFirst: true, run: (section) => newGroup(row, section.items.map((item) => item.path)) }
+                  ? { label: 'New group', fromFirst: true, run: (section) => withStacks(row, section.items, (files) => newGroup(row, files)) }
                   : { label: 'Split here', fromFirst: false, run: (section) => splitAt(row, section.items[0].path) }
                 : undefined}
               partMatch={open ? partMatchOf(row) : undefined}
-              newGroup={open && !phone && filing.length > 0 ? { count: filing.length, run: () => newGroup(row, filing) } : undefined}
+              newGroup={open && !phone && filing.length > 0 ? { count: filingCount, run: () => onFiling((files) => newGroup(row, files)) } : undefined}
               arriveFrom={arrival?.name === row.name ? arrival.from : undefined}
               selected={selectedIn(row.name)}
               onSelect={phone ? undefined : selectGroup(row)}
@@ -1629,7 +1712,7 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
         onConfirm={(title) => {
           const asked = naming;
           setNaming(null);
-          if (asked) fileNew(asked.row, title, asked.files);
+          if (asked) void fileNew(asked.row, title, asked.files);
         }}
       />
       <AddToExistingDialog

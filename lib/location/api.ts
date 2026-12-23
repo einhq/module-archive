@@ -118,7 +118,8 @@ export type TrackMove = { moved: number; to: string };
 /**
  * `geocode-position <file>/position`: the address its point reverse-geocodes to, as written onto
  * the position node; an empty field was not in the answer. `skipped` when the node holds no point
- * yet, or was geocoded already (at `geocodedAt`) and `--force` was not given.
+ * yet, was geocoded already (at `geocodedAt`) and `--force` was not given, or, with `--own`, has a
+ * point that only the public server may know.
  */
 export type GeocodePositionResult =
   | {
@@ -136,6 +137,7 @@ export type GeocodePositionResult =
     geocodedAt: string;
   }
   | { skipped: 'no position data' }
+  | { skipped: 'left for the public server' }
   | { skipped: 'geocoded already'; geocodedAt: string };
 
 /**

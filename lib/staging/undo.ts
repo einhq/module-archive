@@ -16,7 +16,10 @@ import type { Command } from '@ein/client';
 import { isAdmin, resolveDefaultOwnership, shq, verifyAccess } from '@ein/client';
 import { basename, dirname } from '@std/path';
 import { type AutoAlbumMeta, COVER_LINK_NAME, freeLinkName, isMemberKey, linkSpec, memberKeyOf, toggleMembers } from '@archive/staging/auto-album';
+import { withAlbumLock } from '@archive/media/album-lock';
+import { carryMediaStacks, MEDIA_STACKS_ATTR, mediaStackSource, parseAlbumMediaStacks } from '@archive/media/media-stacks';
 import { withCategoryLock } from '@archive/staging/lock';
+import { idsAt } from '@archive/staging/nodes-at';
 import { PROFILE_NAME } from '@archive/media/album-profile';
 import { leaveGroups } from '@archive/staging/membership';
 
@@ -40,10 +43,29 @@ const attrsFor = (attrs: Record<string, unknown>, ids: string[]): Record<string,
 };
 
 /**
+ * The stacks attr a group gets back with the photos `joining` (their ids): what a person had chosen
+ * in the snapshot about them, and about the photos of their stacks that stayed in the group
+ * (`members`, the paths of its other photos). Empty when that is nothing. The caller holds the
+ * group's album lock.
+ */
+const stacksBack = async (vfs: Vfs, access: Access, snapshot: GroupSnapshot, members: string[], joining: string[]): Promise<Record<string, unknown>> => {
+  if (joining.length === 0 || !mediaStackSource(snapshot.attrs, [])) return {};
+  const held = [...joining, ...(await idsAt(vfs, access, members)).values()];
+  const source = mediaStackSource(snapshot.attrs, held)!;
+  const back = new Set(joining);
+  const broken = source.stacks.groups.filter((group) => group.memberIds.some((id) => back.has(id)));
+  const returning = new Set([...joining, ...broken.flatMap((group) => group.memberIds.filter((id) => source.held.has(id)))]);
+  const node = await vfs.get<Record<string, unknown>>(access, snapshot.path, { follow: false });
+  const stacks = carryMediaStacks(parseAlbumMediaStacks(node.attrs[MEDIA_STACKS_ATTR]), [source], returning);
+  return stacks ? { [MEDIA_STACKS_ATTR]: stacks } : {};
+};
+
+/**
  * Give the groups of `snapshots` back the member links a decision took, for each file now at its
  * staged path again (`now`, by id). A group still there gets its links back, its member key
- * XOR-ed with theirs, its pin as it was and its cover back when it lost it; one deleted is made again
- * from its snapshot. Answers the groups given anything back.
+ * XOR-ed with theirs, its pin as it was, its cover back when it lost it, and what a person had
+ * chosen about the stacks they were in; one deleted is made again from its snapshot. Answers the
+ * groups given anything back.
  */
 const restoreGroups = async (vfs: Vfs, access: Access, snapshots: GroupSnapshot[], now: Map<string, string>): Promise<string[]> => {
   const restored: string[] = [];
@@ -83,17 +105,21 @@ const restoreGroups = async (vfs: Vfs, access: Access, snapshots: GroupSnapshot[
       if (names.has(COVER_LINK_NAME)) await vfs.unlink(access, `${snapshot.path}/${COVER_LINK_NAME}`, snapshot.path, { readlink: true });
       specs.push(linkSpec(COVER_LINK_NAME, cover, owner));
     }
-    if (specs.length > 0) await vfs.createTree(access, snapshot.path, specs);
-
     const meta = existing.attrs.autoAlbum;
     const before = (snapshot.attrs.autoAlbum as AutoAlbumMeta | undefined)?.pinned;
-    if (meta) {
-      const memberKey = isMemberKey(meta.memberKey) ? toggleMembers(meta.memberKey, joining.map((link) => link.id)) : meta.memberKey;
-      const autoAlbum: AutoAlbumMeta = { ...meta, memberKey, memberCount: (meta.memberCount ?? 0) + joining.length };
-      if (before) autoAlbum.pinned = true;
-      else delete autoAlbum.pinned;
-      await vfs.update(access, snapshot.path, { attrs: { autoAlbum } });
-    }
+    const members = [...held].filter((target) => target !== undefined);
+    await withAlbumLock(existing.id, async () => {
+      if (specs.length > 0) await vfs.createTree(access, snapshot.path, specs);
+      const attrs = await stacksBack(vfs, access, snapshot, members, joining.map((link) => link.id));
+      if (meta) {
+        const memberKey = isMemberKey(meta.memberKey) ? toggleMembers(meta.memberKey, joining.map((link) => link.id)) : meta.memberKey;
+        const autoAlbum: AutoAlbumMeta = { ...meta, memberKey, memberCount: (meta.memberCount ?? 0) + joining.length };
+        if (before) autoAlbum.pinned = true;
+        else delete autoAlbum.pinned;
+        attrs.autoAlbum = autoAlbum;
+      }
+      if (Object.keys(attrs).length > 0) await vfs.update(access, snapshot.path, { attrs });
+    });
     restored.push(snapshot.path);
   }
   return restored;

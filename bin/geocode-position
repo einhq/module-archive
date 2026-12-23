@@ -2,7 +2,7 @@
 import type { GeocodePositionResult } from '@archive/location/api';
 import type { CmdReturn, Command } from '@ein/client';
 import { collectUnknownFlags, parseArgs, reportUnknownFlags, shq, STEP_EXIT_TEMPORARY } from '@ein/client';
-import { nominatimServers, NominatimUnavailableError, reverseNominatim } from '@archive/location/geocode';
+import { namesPlace, nominatimServers, NominatimUnavailableError, reverseNominatim, serversBeforePublic } from '@archive/location/geocode';
 
 /** Rejects once the command is interrupted, and never settles otherwise. */
 const interruption = (cmd: Command): Promise<never> => new Promise((_, reject) => cmd.onInterrupt(() => reject(new Error('interrupted'))));
@@ -10,7 +10,7 @@ const interruption = (cmd: Command): Promise<never> => new Promise((_, reject) =
 const geocodePosition = async (cmd: Command): CmdReturn => {
   const unknown: string[] = [];
   const flags = parseArgs(cmd.args, {
-    boolean: ['force', 'verbose'],
+    boolean: ['force', 'own', 'verbose'],
     alias: { f: 'force', v: 'verbose' },
     unknown: collectUnknownFlags(unknown),
   });
@@ -84,14 +84,25 @@ const geocodePosition = async (cmd: Command): CmdReturn => {
   // Its turn there can be minutes away, so an interrupted command stops waiting; the lookup goes on,
   // and answers whoever asks about the place next. A server that is away or blocks us is waited
   // for, not a failure of this picture.
-  let result: Record<string, any>;
+  //
+  // With `--own` the lookup never waits for the public instance: a point that the servers before it
+  // name no place at is left as it is, for a run without the flag.
+  const servers = nominatimServers(cmd.env.CFG_NOMINATIM_URL);
+  const asked = flags.own ? serversBeforePublic(servers) : servers;
+  let result: Record<string, any> = {};
   try {
-    result = await Promise.race([reverseNominatim(nominatimServers(cmd.env.CFG_NOMINATIM_URL), lat, lng), interruption(cmd)]);
+    if (asked.length > 0) result = await Promise.race([reverseNominatim(asked, lat, lng), interruption(cmd)]);
   } catch (error) {
     if (cmd.interrupted) return 130;
     const message = error instanceof Error ? error.message : String(error);
     await cmd.writeError(`geocode-position: ${message}\n`);
     return error instanceof NominatimUnavailableError ? STEP_EXIT_TEMPORARY : 1;
+  }
+
+  if (asked.length < servers.length && !namesPlace(result)) {
+    if (verbose) await cmd.writeLn(`${inputPath}: left for the public server`);
+    if (cmd.json) await cmd.writeJSON({ skipped: 'left for the public server' } satisfies GeocodePositionResult);
+    return 0;
   }
 
   const address = result.address || {};
@@ -149,6 +160,11 @@ geocodePosition.spec = {
   ],
   flags: [
     { name: 'f', type: 'bool' as const, description: 'Force re-geocode even if cached' },
+    {
+      name: 'own',
+      type: 'bool' as const,
+      description: "Ask only the servers listed before OpenStreetMap's public one, and leave a point they have no address for as it is",
+    },
     { name: 'v', type: 'bool' as const, description: 'Verbose output' },
   ],
   examples: [

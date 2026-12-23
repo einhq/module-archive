@@ -79,9 +79,8 @@ type FaceCropFailure = { output: string; reason: string; code: number };
  * against its sensor image, and a HEIC libheif has already turned, are its to reconcile. The
  * node's `angle`/`mirror` are the only orientation authority, exactly as for detection.
  *
- * `file-sync` is what puts `size` on the node, and `size > 0` is what every reader — the sweep
- * in `find-broken-renditions`, the skip in `generate-derivatives` — uses to mean "written".
- * Skipping it leaves a crop that exists on disk and reads as broken.
+ * `file-sync` is what puts `size` on the node, and `size > 0` is what every reader uses to mean
+ * "written". Skipping it leaves a crop that exists on disk and reads as missing.
  */
 export const writeFaceCrops = async (
   cmd: Command,

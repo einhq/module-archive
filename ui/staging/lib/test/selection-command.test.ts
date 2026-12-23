@@ -31,11 +31,20 @@ Deno.test('a selection splits into groups whole, groups but for some pictures, a
     excluded: new Map([['/s/g2-a.jpg', 'g2'], ['/s/gone-a.jpg', 'gone']]),
     items: new Map([['/s/g5-a.jpg', 'g5'], ['/s/g5-b.jpg', 'g5']]),
   };
-  const parts = selectionParts(selection, rowOf);
+  const parts = selectionParts(selection, rowOf, () => undefined);
   assertEquals(parts.groups.map((each) => each.name), ['g1']);
   assertEquals(parts.partial.map(({ group, except }) => [group.name, except]), [['g2', ['/s/g2-a.jpg']]]);
   assertEquals(parts.files.map(({ group, paths }) => [group.name, paths]), [['g5', ['/s/g5-a.jpg', '/s/g5-b.jpg']]]);
   assertEquals(partsCount(parts), { groups: 2, files: 10 + 9 + 2, whole: 1 });
+});
+
+Deno.test("a stack's tile taken out of a group leaves out every photo in the stack, and the count says so", () => {
+  const selection: SectionSelection = { sections: new Set(['g1', 'g2']), excluded: new Map([['/s/b2.jpg', 'g2'], ['/s/a.jpg', 'g2']]), items: new Map() };
+  const members = [{ path: '/s/a.jpg' }, { path: '/s/b1.jpg', front: '/s/b2.jpg' }, { path: '/s/b2.jpg' }, { path: '/s/c1.jpg', front: '/s/c2.jpg' }, { path: '/s/c2.jpg' }];
+  const parts = selectionParts(selection, rowOf, (group) => group.name === 'g2' ? members : undefined);
+  assertEquals(parts.partial.map(({ except }) => except), [['/s/b2.jpg', '/s/b1.jpg', '/s/a.jpg']]);
+  assertEquals(partsCount(parts), { groups: 2, files: 10 + 7, whole: 1 });
+  assertEquals(discardChunks(parts)[1].command, `staging discard '${root}/g2' --except '/s/b2.jpg' --except '/s/b1.jpg' --except '/s/a.jpg' --expect 'k2'`);
 });
 
 Deno.test('filing names at most 20 groups a call, each with its member key, then one call per group with exclusions, then 500 pictures a call', () => {

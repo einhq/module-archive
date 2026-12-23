@@ -9,6 +9,7 @@
 
 import { type CmdReturn, collectUnknownFlags, type Command, parseArgs, reportUnknownFlags } from '@ein/client';
 import { albumMembers, everyonesAccess } from '@archive/media/album-members';
+import { withAlbumLock } from '@archive/media/album-lock';
 import { type AlbumMediaStacks, MEDIA_STACKS_ATTR, MEDIA_STACKS_VERSION, type MediaStackGroup, parseAlbumMediaStacks } from '@archive/media/media-stacks';
 import { basename, dirname, resolve } from '@std/path';
 import type { AlbumStackMutation } from '@archive/media/api';
@@ -57,25 +58,6 @@ type RefreshResult = {
   missingFingerprints: number;
   manifest: AlbumMediaStacks;
 };
-
-const albumLocks = new Map<string, Promise<void>>();
-
-async function withAlbumLock<T>(albumId: string, fn: () => Promise<T>): Promise<T> {
-  const previous = albumLocks.get(albumId) ?? Promise.resolve();
-  let release!: () => void;
-  const current = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const tail = previous.then(() => current);
-  albumLocks.set(albumId, tail);
-  await previous;
-  try {
-    return await fn();
-  } finally {
-    release();
-    if (albumLocks.get(albumId) === tail) albumLocks.delete(albumId);
-  }
-}
 
 const captureTime = (node: NodeLike): { takenAt?: string; takenAtUtc?: string } => ({
   ...(typeof node.attrs.takenAt === 'string' ? { takenAt: node.attrs.takenAt } : {}),

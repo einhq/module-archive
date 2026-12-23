@@ -152,8 +152,9 @@ type PromoteOptions = {
  * from the title and numbered on a clash. Every member but those of `except` is filed
  * (`planFiling`, `applyFiling`); a group whose members all go is deleted, and one that keeps some
  * is pinned. A new album whose first group goes whole is that group's node, so it keeps its id;
- * otherwise a new node. A new album is then shared as its owner's new albums are, or privately.
- * One journal entry, made before anything changes, records it all.
+ * otherwise a new node. What a person chose about the groups' stacks comes along into the album. A
+ * new album is then shared as its owner's new albums are, or privately. One journal entry, made
+ * before anything changes, records it all.
  */
 export const promoteGroups = async (cmd: Command, paths: string[], options: PromoteOptions = {}): Promise<StagingPromoteResult> => {
   if (options.into !== undefined && options.name !== undefined) throw new Error('--into and --name cannot both be given');
@@ -267,7 +268,7 @@ export const promoteGroups = async (cmd: Command, paths: string[], options: Prom
       created.push(albumId);
     }
 
-    const filed = await applyFiling(cmd, plan);
+    const filed = await applyFiling(cmd, plan, { id: albumId!, path: albumPath });
     result.moved = filed.filed.length;
     result.failed = filed.failed;
     result.groupsRemoved = filed.groupsRemoved;
@@ -398,7 +399,7 @@ const fileMatchedDays = async (cmd: Command, group: Group, refs: ReadonlyMap<str
   const journal: string[] = [];
   for (const [albumId, files] of byAlbum) {
     const album = refs.get(albumId)!;
-    const filed = await fileStagedMany(cmd, files, await memberDirOf(vfs, cmd.access, album.path), { id: albumId, title: album.title, created: false });
+    const filed = await fileStagedMany(cmd, files, await memberDirOf(vfs, cmd.access, album.path), { id: albumId, path: album.path, title: album.title, created: false });
     journal.push(...filed.journal);
     await cmd.execute(`album-span ${shq(album.path)}`);
   }

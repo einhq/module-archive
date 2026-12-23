@@ -36,6 +36,7 @@
     "@archive/location/trips": "./lib/location/trips.ts",
     "@archive/location/types": "./types/location/mod.ts",
     "@archive/media/album-devices": "./lib/media/album-devices.ts",
+    "@archive/media/album-lock": "./lib/media/album-lock.ts",
     "@archive/media/album-members": "./lib/media/album-members.ts",
     "@archive/media/album-profile": "./lib/media/album-profile.ts",
     "@archive/media/album-span": "./lib/media/album-span.ts",
@@ -188,7 +189,6 @@
     "@std/streams": "jsr:@std/streams@^1.0.17",
     "@std/ulid": "jsr:@std/ulid@^1.0.0",
     "@std/yaml": "jsr:@std/yaml@^1.0.11",
-    "pg": "npm:pg@^8.16.3",
     "react": "npm:react@^19.3.1",
     "react-dom": "npm:react-dom@^19.3.1",
     "react-router-dom": "npm:react-router-dom@^7.18.6"

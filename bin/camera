@@ -1,8 +1,15 @@
-#!bash
-arg --desc "Camera and recording camera management"
-arg --group
-arg '<subcommand>' string "Subcommand: create, info, update, list, match, scan, link, relink, set-owner, remove-owner, cover, timeline, device"
-arg --rest
-arg --export
+#!ts
+/** camera — `camera <subcommand>` runs `camera-<subcommand>`. */
+import { type CmdReturn, type Command, dispatchSubcommand } from '@ein/client';
 
-camera-$SUBCOMMAND "$@"
+const camera = (cmd: Command): CmdReturn => dispatchSubcommand(cmd, 'camera');
+
+camera.spec = {
+  name: 'camera',
+  json: false,
+  description: 'Camera and recording camera management',
+  args: [{ name: 'subcommand', type: 'subcommand' as const, description: 'Subcommand to run' }],
+  group: true,
+};
+
+export default camera;

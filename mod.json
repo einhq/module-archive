@@ -1,9 +1,9 @@
 {
   "name": "archive",
-  "version": "0.22.17",
+  "version": "0.22.18",
   "description": "The archive: people and their family tree, locations and the trips devices make, cameras, photos, videos and documents, and finding things among them",
   "license": "MIT",
-  "coreApi": "^0.16.26",
+  "coreApi": "^0.16.29",
   "exports": {
     "./labels/api": "./lib/labels/api.ts",
     "./location/api": "./lib/location/api.ts",
@@ -65,6 +65,7 @@
     "@archive/location/trip-weather": "./lib/location/trip-weather.ts",
     "@archive/location/trips": "./lib/location/trips.ts",
     "@archive/location/types": "./types/location/mod.ts",
+    "@archive/media/album-lock": "./lib/media/album-lock.ts",
     "@archive/media/album-members": "./lib/media/album-members.ts",
     "@archive/media/album-profile": "./lib/media/album-profile.ts",
     "@archive/media/album-span": "./lib/media/album-span.ts",
@@ -164,8 +165,7 @@
     "@std/path": "jsr:@std/path@^1.1.3",
     "@std/streams": "jsr:@std/streams@^1.0.17",
     "@std/ulid": "jsr:@std/ulid@^1.0.0",
-    "@std/yaml": "jsr:@std/yaml@^1.0.11",
-    "pg": "npm:pg@^8.16.3"
+    "@std/yaml": "jsr:@std/yaml@^1.0.11"
   },
   "config": {
     "options": [

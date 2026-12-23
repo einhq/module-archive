@@ -1,11 +1,12 @@
 /**
  * geocode-position against a stub reverse geocoder on loopback: the address lands on the position
  * node, with the named place the point is at (`poi`) and its neighbourhood (`suburb`); a node
- * geocoded already, or with no point yet, is skipped, and a geocoder that is away leaves the node to
- * be asked about again.
+ * geocoded already, or with no point yet, is skipped, one that needs the public server is left by
+ * `--own`, and a geocoder that is away leaves the node to be asked about again.
  */
 import { assertEquals } from '@std/assert';
 import type { GeocodePositionResult } from '@archive/location/api';
+import { PUBLIC_NOMINATIM } from '@archive/location/geocode';
 import { STEP_EXIT_TEMPORARY } from '@ein/client';
 import { createTestContext, testCommands } from '@ein/testing';
 
@@ -80,6 +81,19 @@ Deno.test({ name: 'geocode-position', sanitizeResources: false, sanitizeOps: fal
     await t.step('a position with no point yet is skipped', async () => {
       await cmd.shouldSucceed('mknode -t file /geo/blank.jpg && mknode -t position /geo/blank.jpg/position');
       assertEquals(await geocode('/geo/blank.jpg/position'), { skipped: 'no position data' });
+    });
+
+    await t.step('--own asks the servers before the public one, and leaves what they have no address for', async () => {
+      const own = (servers: string, path: string) => client.execJson<GeocodePositionResult>(`CFG_NOMINATIM_URL='${servers}' geocode-position --own ${path}`);
+      const leftOver: GeocodePositionResult = { skipped: 'left for the public server' };
+      const known = await place('own-known', 57.1);
+      const unknown = await place('own-unknown', 57.3);
+      assertEquals('city' in await own(`${url} ${PUBLIC_NOMINATIM}`, known), true);
+      assertEquals(await own(`${url} ${PUBLIC_NOMINATIM}`, unknown), leftOver);
+      assertEquals(await own(PUBLIC_NOMINATIM, unknown), leftOver);
+      assertEquals((await client.execJson<Record<string, string>>(`attrs ${unknown}`)).geocodedAt, undefined);
+      // Without the public one after it, the own server's answer stands whatever it is.
+      assertEquals('country' in await own(url, unknown), true);
     });
 
     await t.step('a geocoder that cannot be reached is waited for: the step exits 75 and the node stays unread', async () => {

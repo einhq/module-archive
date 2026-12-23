@@ -16,8 +16,8 @@ steps:
     command: track-places $NODE_PATH
     description: Put each new stay at the location within 150 m, or at one named after the harbour, island, bay or town there
     dependsOn: [trips]
-    # Claimed by the `geocoder` service, as media-geocode's lookups are: they share the public
-    # server's turns. Tracks are few, so they go before the pictures.
+    # Claimed by the `geocoder` service, in the places of media-geocode's lookups that may wait for
+    # the public server: they share its turns. Tracks are few, so they go before the pictures.
     pool: media
     kind: track-places
     priority: 30

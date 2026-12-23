@@ -38,7 +38,7 @@ waits for rather than by a shared DAG:
    | ------------------------ | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
    | `media-interpret`        | `metadata.extracted`                                                                                   | pool `interpret` (1 cpu, priority 100)                                                                                               |
    | `media-camera`           | `metadata.interpreted` (has camera info)                                                               | inline                                                                                                                               |
-   | `media-geocode`          | `position.available`                                                                                   | pool `geocode` (the `geocoder` service, priority 20)                                                                                 |
+   | `media-geocode`          | `position.available`                                                                                   | pool `geocode-own`, then `geocode` for what that left (the `geocoder` service, priority 20)                                          |
    | `media-stills`           | `metadata.extracted` or `renditions.stale`, not `undecodable`                                          | pool `stills` (1 cpu, priority 60), then a video's hover clip `transcode` (1 cpu)                                                    |
    | `media-transcode`        | `metadata.extracted` or `renditions.stale` (video/audio), or `file.turned` (forced), not `undecodable` | pool `transcode` (2 cpu; the hover clip again when forced), then the storyboard `stills` (1 cpu) and the chapters `shots` (1 models) |
    | `media-camera-cover`     | `renditions.made` (video)                                                                              | inline                                                                                                                               |
@@ -782,8 +782,12 @@ waits for rather than by a shared DAG:
 
       A lookup can so wait minutes, which inside the engine would hold one of the few steps it runs
       at once. The pictures' lookups and the tracks' stays are therefore jobs of the media pool,
-      kinds `geocode` and `track-places`, taken by the `geocoder` service. Its `checkCommand`,
-      `geocode-status`, warns on the system page while more than an hour of pictures waits for the
+      taken by the `geocoder` service. `media-geocode` has two steps: `geocode-position --own`, of
+      the kind `geocode-own`, asks the servers listed before the public one and never waits for it,
+      and only a point they name no place at goes on to the kind `geocode`, which may. The service
+      runs a worker for each, `track-places` beside `geocode`, four at once in both, so pictures
+      from abroad waiting for the public server hold up none that the installation's own server
+      can answer. Its `checkCommand`, `geocode-status`, warns on the system page while more than an hour of pictures waits for the
       public server: how many, how long it can take, and the documentation on a server of one's own.
 
       `CFG_NOMINATIM_URL` lists the servers, from the one that covers least to the one that covers

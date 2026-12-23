@@ -59,7 +59,7 @@ export type AssignOptions = {
   autoVoteWeight: number;
   /** Shortest side of a face, in display-frame pixels, below which it joins nobody. */
   minAttachSize: number;
-  /** Neighbours to fetch per face. */
+  /** How many of the nearest faces that belong to someone vote. */
   k: number;
   /** Mint an unnamed person when nothing matches. */
   create: boolean;
@@ -72,6 +72,11 @@ export type AssignOptions = {
    * person and stays unidentified, unless it started that person itself; nothing starts a new one.
    */
   reassign: boolean;
+  /**
+   * Join people with a name only, and decide again too the faces recognition put on an unnamed
+   * person: one that wins somebody named moves to them, every other face stays as it is.
+   */
+  namedOnly: boolean;
   /** Allow one person on two faces of the same image (collages, mirrors). */
   allowDuplicatePerson: boolean;
   dryRun: boolean;
@@ -100,9 +105,17 @@ export const DEFAULT_ASSIGN_OPTIONS: AssignOptions = {
   minCreateConfidence: 0.7,
   minCreateSize: 48,
   reassign: false,
+  namedOnly: false,
   allowDuplicatePerson: false,
   dryRun: false,
 };
+
+/**
+ * How many of the nearest faces are read for a vote: the first width, and the wider one when the
+ * first does not settle it. Many of them belong to nobody, since recognition leaves the faces it
+ * cannot tell without a person, so both are wider than `k`; most of a search's cost grows with it.
+ */
+const SEARCH_WIDTHS = [64, 400];
 
 type AssignReason =
   | 'attached'
@@ -165,12 +178,12 @@ const readVector = async (vfs: Vfs, access: Access, path: string): Promise<Uint8
 /**
  * The person a face's vector votes for: its `k` nearest stored faces that belong to someone, each
  * a vote as strong as their likeness, decided by the same rules as every assignment
- * (`propagateLabels`). `faceId` is the face's own embedding, never its own neighbour; `counts` says
+ * (`propagateLabels`). A face that belongs to nobody takes none of the `k` places. `faceId` is the face's own embedding, never its own neighbour; `counts` says
  * which neighbours may vote, `barred` who may not win though their votes count against whoever
  * does, and nobody born after `taken` gets a vote: a look-alike older
  * sibling's faces would otherwise put a child on photos from before the child was born
- * (ein/core#1587). A person with a name wins only when one of their voters is a face a person
- * decided. A face on a hidden file has no vote, whatever `access` sees. Undefined when no person
+ * (ein/core#1587). A person with a name wins only when a face a person decided is theirs lies
+ * within the vote threshold, among the voters or behind them. A face on a hidden file has no vote, whatever `access` sees. Undefined when no person
  * wins clearly enough.
  */
 const voteForPerson = async (
@@ -178,50 +191,65 @@ const voteForPerson = async (
   access: Access,
   vector: Uint8Array,
   faceId: string,
-  opts: Pick<AssignOptions, 'k' | 'voteThreshold' | 'margin' | 'attachThreshold' | 'minShare' | 'autoVoteWeight'>,
+  opts: Pick<AssignOptions, 'k' | 'voteThreshold' | 'margin' | 'attachThreshold' | 'minShare' | 'autoVoteWeight' | 'namedOnly'>,
   counts: (neighbour: FaceAttrs & { personId: string }) => boolean,
   rejected?: string[],
   taken: TakenAttrs = {},
   barred: ReadonlySet<string> = new Set(),
 ): Promise<{ personId: string; confidence: number } | undefined> => {
-  const matches = (await vfs.findSimilar(withoutHidden(access), FACE_EMBEDDING_TYPE, vector, opts.k, opts.voteThreshold)).filter((m) => m.id !== faceId);
-  const regionOf = await regionsOfEmbeddings(vfs, access, matches.map((m) => m.id));
-  const regionIds = [...new Set(regionOf.values())];
-  const neighbours = regionIds.length > 0 ? await vfs.getNodesByIds<FaceAttrs>(access, regionIds) : new Map();
-  const labeled = new Map<string, string>();
-  const voterWeight = new Map<string, number>();
-  const vouched = new Set<string>();
-  const edges: FaceEdge[] = [];
-  for (const m of matches) {
-    const regionId = regionOf.get(m.id);
-    const node = regionId ? neighbours.get(regionId) : undefined;
-    if (!node) continue;
-    const personId = node.attrs.personId;
-    if (!occ(personId) || !counts({ ...node.attrs, personId })) continue;
-    labeled.set(m.id, personId);
-    if (MACHINE_SOURCES.has(node.attrs.personSource ?? '')) voterWeight.set(m.id, opts.autoVoteWeight);
-    else vouched.add(personId);
-    edges.push({ a: m.id, b: faceId, sim: m.similarity });
+  for (const width of SEARCH_WIDTHS) {
+    const last = width === SEARCH_WIDTHS.at(-1);
+    const found = await vfs.findSimilar(withoutHidden(access), FACE_EMBEDDING_TYPE, vector, Math.max(opts.k, width), opts.voteThreshold);
+    // Fewer than asked for: every face within the threshold is among them.
+    const all = last || found.length < width;
+    const matches = found.filter((m) => m.id !== faceId);
+    const regionOf = await regionsOfEmbeddings(vfs, access, matches.map((m) => m.id));
+    const regionIds = [...new Set(regionOf.values())];
+    const neighbours = regionIds.length > 0 ? await vfs.getNodesByIds<FaceAttrs>(access, regionIds) : new Map();
+    const labeled = new Map<string, string>();
+    const voterWeight = new Map<string, number>();
+    const vouched = new Set<string>();
+    const edges: FaceEdge[] = [];
+    for (const m of matches) {
+      const regionId = regionOf.get(m.id);
+      const node = regionId ? neighbours.get(regionId) : undefined;
+      if (!node) continue;
+      const personId = node.attrs.personId;
+      if (!occ(personId) || !counts({ ...node.attrs, personId })) continue;
+      const byMachine = MACHINE_SOURCES.has(node.attrs.personSource ?? '');
+      if (!byMachine) vouched.add(personId);
+      if (labeled.size >= opts.k) continue;
+      labeled.set(m.id, personId);
+      if (byMachine) voterWeight.set(m.id, opts.autoVoteWeight);
+      edges.push({ a: m.id, b: faceId, sim: m.similarity });
+    }
+    if (!all && labeled.size < opts.k) continue;
+
+    const refused = new Set([...(rejected ?? []), ...await unbornAt(vfs, access, taken, [...new Set(labeled.values())])]);
+    const { assignments } = propagateLabels(edges, labeled, {
+      threshold: opts.voteThreshold,
+      minMargin: opts.margin,
+      minVotes: opts.attachThreshold,
+      minShare: opts.minShare,
+      voterWeight,
+      rejected: refused.size > 0 ? new Map([[faceId, refused]]) : undefined,
+      barred: barred.size > 0 ? new Map([[faceId, barred]]) : undefined,
+    });
+    const winner = assignments.find((a) => a.faceId === faceId);
+    if (!winner) return undefined;
+    // Someone with a name has faces a person decided, and a face that is theirs lies near one of
+    // them: one only near faces recognition gave them, dark or blurred ones alike, is not (EIN-2108).
+    if (opts.namedOnly || !vouched.has(winner.personId)) {
+      const person = (await vfs.getNodesByIds<PersonNodeAttrs>(access, [winner.personId])).get(winner.personId);
+      if (isUnnamed(person?.attrs)) {
+        if (opts.namedOnly) return undefined;
+      } else if (person && !vouched.has(winner.personId)) {
+        if (all) return undefined;
+        continue;
+      }
+    }
+    return { personId: winner.personId, confidence: winner.confidence };
   }
-  const refused = new Set([...(rejected ?? []), ...await unbornAt(vfs, access, taken, [...new Set(labeled.values())])]);
-  const { assignments } = propagateLabels(edges, labeled, {
-    threshold: opts.voteThreshold,
-    minMargin: opts.margin,
-    minVotes: opts.attachThreshold,
-    minShare: opts.minShare,
-    voterWeight,
-    rejected: refused.size > 0 ? new Map([[faceId, refused]]) : undefined,
-    barred: barred.size > 0 ? new Map([[faceId, barred]]) : undefined,
-  });
-  const winner = assignments.find((a) => a.faceId === faceId);
-  if (!winner) return undefined;
-  // Someone with a name has faces a person decided, and a face that is theirs lies near one of
-  // them: one only near faces recognition gave them, dark or blurred ones alike, is not (EIN-2108).
-  if (!vouched.has(winner.personId)) {
-    const person = (await vfs.getNodesByIds<PersonNodeAttrs>(access, [winner.personId])).get(winner.personId);
-    if (person && !isUnnamed(person.attrs)) return undefined;
-  }
-  return { personId: winner.personId, confidence: winner.confidence };
 };
 
 /**
@@ -260,6 +288,12 @@ export const isHiddenFile = async (vfs: Vfs, access: Access, filePath: string): 
  */
 const together = (a: RegionAttrs['appearances'], b: RegionAttrs['appearances']): boolean =>
   Array.isArray(a) && Array.isArray(b) && a.some(([start, end]) => b.some(([otherStart, otherEnd]) => start < otherEnd && otherStart < end));
+
+/** Which of the people `personIds` names have no name. */
+const unnamedAmong = async (vfs: Vfs, access: Access, personIds: string[]): Promise<Set<string>> => {
+  const people = await vfs.getNodesByIds<PersonNodeAttrs>(access, [...new Set(personIds)]);
+  return new Set([...people].filter(([, person]) => isUnnamed(person.attrs)).map(([id]) => id));
+};
 
 /** The shortest side of a face in display-frame pixels; undefined when the frame or box is unknown. */
 const sideOf = (attrs: FaceAttrs, dims?: Dims): number | undefined => {
@@ -335,11 +369,13 @@ export const assignFacesForFile = async (
     return taken;
   };
 
+  const onUnnamed = opts.namedOnly ? await unnamedAmong(vfs, access, [...personOf.values()].filter(occ)) : new Set<string>();
+
   const candidates = children
     .filter((c) => {
       const a = c.node.attrs;
       if (!embeddingOf.has(c.node.id)) return false;
-      if (occ(a.personId)) return opts.reassign && a.personSource === 'auto';
+      if (occ(a.personId)) return a.personSource === 'auto' && (opts.namedOnly ? onUnnamed.has(a.personId) : opts.reassign);
       return true;
     })
     .sort((x, y) => (y.node.attrs.confidence ?? 0) - (x.node.attrs.confidence ?? 0));
@@ -382,7 +418,7 @@ export const assignFacesForFile = async (
         opts.allowDuplicatePerson ? undefined : takenPersonIds,
       );
 
-      // On a reassign, the person the face had: left behind when it goes to somebody else or nobody.
+      // The person a face decided again had: left behind when it goes to somebody else or nobody.
       const had = occ(attrs.personId) ? attrs.personId : undefined;
       const leave = async () => {
         if (had && !opts.dryRun) await releasePerson(vfs, access, had, new Set([faceId]));
@@ -403,6 +439,10 @@ export const assignFacesForFile = async (
         if (winner.personId !== had) await leave();
         personOf.set(faceId, winner.personId);
         return { facePath, faceId, personId: winner.personId, created: false, confidence: winner.confidence, reason: 'attached' };
+      }
+
+      if (opts.namedOnly) {
+        return { facePath, faceId, personId: had ?? null, created: false, confidence: 0, reason: 'skipped-no-match' };
       }
 
       if (had) {

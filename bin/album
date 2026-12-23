@@ -535,7 +535,7 @@ const albumAdd = async (cmd: Command, path: string, files: string[], flags: Reco
   // The staged ones in one go, each under a name free beside the links just made.
   if (staged.length > 0) {
     const title = typeof album.attrs.name === 'string' && album.attrs.name ? album.attrs.name : basename(path);
-    const filed = await fileStagedMany(cmd, staged, containerPath, { id: album.id, title, created });
+    const filed = await fileStagedMany(cmd, staged, containerPath, { id: album.id, path, title, created });
     for (const { path: from, to } of filed.filed) result.moved.push({ path: from, to });
     result.journal = filed.journal;
   }

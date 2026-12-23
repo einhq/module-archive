@@ -46,6 +46,15 @@ attrs.autoAlbum = { kind, key?, timeStart?, timeEnd?, precision?, folderId?, loc
   are kept apart by when they were taken — so it is a stack to look
   through, never a set to resolve; the same picture twice in other bytes is a look-alike, and its
   tile carries a badge.
+- **What a person chose about stacks follows the photos.** A stack made by hand, one whose front was
+  chosen, and a photo kept apart are carried into the group that takes them by the grouping verbs
+  (`split`, `regroup`, `merge`, and `delete` into the lanes) and back by `staging undo`
+  (`carryMediaStacks`): a stack when all of it moves, else it stays with the photos left behind.
+  The organizer does the same when it moves photos itself (`stackMoves`): a lane divided into months,
+  an unpinned group planned again, a group cut otherwise once photos arrive. When a stack's photos
+  all leave but part, those that go to the same group stay a stack there. Whoever moves them writes
+  the taking group's `mediaStacks` together with its links, holding the album lock `album-stack`
+  works under, and the refresh that follows makes the rest.
 - `album list` gives each group's row with, under `staging`, its `memberKey`, `kind`, `precision`,
   `shots` and `significance`; `album info <path>…` reads up to 50 at once. The row's own `kind` is
   `trip` or nothing, as the albums grid knows them.

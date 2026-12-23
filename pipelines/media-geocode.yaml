@@ -7,12 +7,22 @@ trigger:
   wants: archive
   skipIfAttr: geocodedAt
 
+# Both steps are claimed by this module's `geocoder` service, each kind with places of its own there.
+# A lookup can wait minutes for its turn at the public server, so what the installation's own server
+# can answer is asked first, in a step that never waits for the public one.
 steps:
+  own:
+    command: geocode-position $NODE_PATH --own
+    description: Reverse geocode via the installation's own Nominatim, when it has one
+    pool: media
+    kind: geocode-own
+    priority: 20
   geocode:
     command: geocode-position $NODE_PATH
-    description: Reverse geocode via Nominatim
-    # Claimed by this module's `geocoder` service. A lookup can wait minutes for its turn at the
-    # public server, which inside the engine would hold one of the few steps it runs at once.
+    description: Reverse geocode via the public Nominatim what is not geocoded yet
+    dependsOn: [own]
+    condition: |
+      ! JSON_OUTPUT=1 attrs "$NODE_PATH" | jq -e .geocodedAt > /dev/null
     pool: media
     kind: geocode
     priority: 20

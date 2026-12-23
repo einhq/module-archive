@@ -8,6 +8,7 @@
  * groups by slug with --user. The photos are invented.
  */
 import type { StagingEditResult, StagingJournalPage, StagingOrganizeReport, StagingUndoResult } from '@archive/staging/api';
+import { MEDIA_STACKS_ATTR, parseAlbumMediaStacks } from '@archive/media/media-stacks';
 import { type AutoAlbumMeta, COVER_LINK_NAME } from '@archive/staging/auto-album';
 import { assert, assertEquals } from '@std/assert';
 import { ADMIN_ACCESS, createTestContext, type NodeVFS, type ShellClient, testCommands } from '@ein/testing';
@@ -148,6 +149,98 @@ Deno.test({ name: 'the grouping verbs, as the inbox owner', sanitizeResources: f
       await assertPartition(vfs, files);
       await organize();
       assertEquals((await holderOf(vfs, party[0])).members, party);
+    });
+
+    await t.step('split at the front of a stack takes the shots before it in the stack along; at a folded photo it cuts there', async () => {
+      const group = await holderOf(vfs, party[0]);
+      const stackOf = async (from: number, to: number, front: number) => {
+        await cmd.shouldSucceed(`album-stack stack ${group.path} ${party.slice(from, to).join(' ')}`);
+        await cmd.shouldSucceed(`album-stack front ${group.path} ${party[front]}`);
+      };
+      await cmd.shouldSucceed(`album-stack refresh ${group.path}`);
+      await stackOf(5, 9, 7);
+      const atFront = await edit(`split ${group.slug} --at ${party[7]}`);
+      assertEquals((await holderOf(vfs, party[4])).members, party.slice(0, 5));
+      assertEquals((await holderOf(vfs, party[7])).members, party.slice(5));
+      await organize();
+      assertEquals((await holderOf(vfs, party[7])).members, party.slice(5));
+      await anna.execJson<StagingUndoResult>(`staging undo ${atFront.journal}`);
+
+      const atFolded = await edit(`split ${group.slug} --at ${party[6]}`);
+      assertEquals((await holderOf(vfs, party[6])).members, party.slice(6));
+      await anna.execJson<StagingUndoResult>(`staging undo ${atFolded.journal}`);
+
+      await stackOf(0, 3, 2);
+      await asAnna.shouldFailWith(`staging split ${group.slug} --at ${party[2]}`, 'holds the first member');
+      assertEquals((await holderOf(vfs, party[0])).members, party);
+    });
+
+    await t.step('what a person chose about a stack goes with its photos into the group that takes them, and back with undo', async () => {
+      const idOf = new Map<string, string>();
+      for (const file of files) idOf.set((await vfs.get(ADMIN_ACCESS, file)).id, file);
+      /** The stacks the group holding `file` shows once refreshed: each with its front, and the photos kept apart. */
+      const stacksAt = async (file: string) => {
+        const { path } = await holderOf(vfs, file);
+        const read = async () => {
+          const stacks = parseAlbumMediaStacks((await vfs.get<Record<string, unknown>>(ADMIN_ACCESS, path)).attrs[MEDIA_STACKS_ATTR]);
+          return {
+            stacks: (stacks?.groups ?? []).map((group) => ({ front: idOf.get(group.frontId), photos: group.memberIds.map((id) => idOf.get(id)) })),
+            apart: (stacks?.excludedIds ?? []).map((id) => idOf.get(id)),
+          };
+        };
+        await cmd.shouldSucceed(`album-stack refresh ${path}`);
+        return await read();
+      };
+      const undo = (result: StagingEditResult) => anna.execJson<StagingUndoResult>(`staging undo ${result.journal}`);
+      const made = { stacks: [{ front: party[8], photos: party.slice(6, 10) }], apart: [party[11]] };
+      const none = { stacks: [], apart: [] };
+      const [group, walkGroup] = [await holderOf(vfs, party[0]), await holderOf(vfs, walk[0])];
+
+      await cmd.shouldSucceed(`album-stack unstack ${group.path} ${party[0]}`);
+      await cmd.shouldSucceed(`album-stack unstack ${group.path} ${party[7]}`);
+      await cmd.shouldSucceed(`album-stack stack ${group.path} ${party.slice(6, 10).join(' ')}`);
+      await cmd.shouldSucceed(`album-stack front ${group.path} ${party[8]}`);
+      await cmd.shouldSucceed(`album-stack separate ${group.path} ${party[11]}`);
+      assertEquals(await stacksAt(party[0]), made);
+
+      // Split off.
+      const split = await edit(`split ${group.slug} --at ${party[6]}`);
+      assertEquals(await stacksAt(party[6]), made);
+      assertEquals(await stacksAt(party[0]), none);
+      // Merged back.
+      const merged = await edit(`merge ${group.slug} ${(await holderOf(vfs, party[6])).slug}`);
+      assertEquals(await stacksAt(party[0]), made);
+      await undo(merged);
+      assertEquals(await stacksAt(party[6]), made);
+      assertEquals(await stacksAt(party[0]), none);
+      await undo(split);
+      assertEquals(await stacksAt(party[0]), made);
+
+      // Into a group that is there, and into a new one.
+      for (const verb of [`regroup ${walkGroup.slug}`, 'regroup --new']) {
+        const moved = await edit(`${verb} ${party.slice(6).join(' ')}`);
+        assertEquals(await stacksAt(party[6]), made);
+        assertEquals(await stacksAt(party[0]), none);
+        await undo(moved);
+        assertEquals(await stacksAt(party[0]), made);
+        assertEquals((await holderOf(vfs, walk[0])).members, walk);
+      }
+
+      // One photo of the stack moved: the stack stays with the others, and is whole again with undo.
+      const one = await edit(`regroup ${walkGroup.slug} ${party[8]}`);
+      assertEquals(await stacksAt(walk[0]), none);
+      assertEquals(await stacksAt(party[0]), { ...made, stacks: [{ front: party[6], photos: [party[6], party[7], party[9]] }] });
+      await undo(one);
+      assertEquals(await stacksAt(party[0]), made);
+
+      // Not a group: into the lane.
+      const deleted = await edit(`delete ${group.slug}`);
+      assertEquals(await stacksAt(party[6]), made);
+      await undo(deleted);
+      assertEquals(await stacksAt(party[0]), made);
+      assertEquals(await stacksAt(quiet[0]), none);
+      assertEquals((await holderOf(vfs, party[0])).members, party);
+      await assertPartition(vfs, files);
     });
 
     await t.step('she moves a quiet day into the walk, and it stays with it', async () => {

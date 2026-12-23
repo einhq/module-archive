@@ -30,7 +30,7 @@ Deno.test({
       assertEquals(attrs.born, '1950-04-02');
     });
 
-    await t.step('dispatcher forwards args to subcommands (arg --rest)', async () => {
+    await t.step('person forwards args to its subcommands', async () => {
       await cmd.shouldSucceed(`person create ${PEOPLE_ROOT}/nils --name Nils --gender male`);
       const nils = await client.execJson<{ name: string; gender: string }>(`attrs ${PEOPLE_ROOT}/nils`);
       assertEquals(nils.name, 'Nils');
@@ -42,6 +42,17 @@ Deno.test({
 
       const info = await client.execJson<{ name: string }>(`person info ${PEOPLE_ROOT}/nils`);
       assertEquals(info.name, 'Nils');
+    });
+
+    await t.step('person and camera --help say what each subcommand does, and a subcommand answers its own --help', async () => {
+      for (const [group, sub] of [['person', 'merge'], ['person', 'create'], ['camera', 'scan'], ['camera', 'usage']]) {
+        const { description } = await client.execJson<{ description: string }>(`${group}-${sub} --help`);
+        const help = await client.execString(`${group} --help`, { json: false });
+        assertEquals(help.split('\n').some((line) => line.startsWith(`  ${sub} `) && line.endsWith(` ${description}`)), true, help);
+
+        const own = await client.execJson<{ name: string }>(`${group} ${sub} --help`);
+        assertEquals(own.name, `${group}-${sub}`);
+      }
     });
 
     await t.step('create the rest of the family', async () => {
