@@ -186,13 +186,19 @@ const relinkCamera = async (cmd: Command, cameraPath: string, flags: RelinkFlags
           continue;
         }
 
+        // A person said none of the registered cameras took it (`camera-link --none`).
+        if (!current && (file.attrs as NodeAttrs).cameraManual && !flags.force) {
+          skipped++;
+          continue;
+        }
+
         if (current === cameraPath) {
           skipped++;
           continue;
         }
 
         if (!flags.dryRun) {
-          await vfs.update(access, filePath, { attrs: { cameraPath } });
+          await vfs.update(access, filePath, { attrs: { cameraPath, cameraManual: null } });
           // ln handles VFS softlink creation; there is no direct method for it.
           await cmd.execute(`ln -sf ${shq(cameraPath)} ${shq(`${filePath}/camera`)}`);
         }
@@ -303,7 +309,7 @@ cameraRelink.spec = {
   ],
   flags: [
     { name: 'all', type: 'bool' as const, description: 'sweep every registered camera that has a fingerprint' },
-    { name: 'force', type: 'bool' as const, description: 'relink files already claimed by another camera' },
+    { name: 'force', type: 'bool' as const, description: 'relink files already claimed by another camera, or said by hand to be from none' },
     { name: 'dry-run', dryRun: true, type: 'bool' as const, description: 'report what would change without writing' },
     { name: 'reapply', type: 'bool' as const, description: 'link nothing; only re-date the files already linked (after a clock setting changed)' },
   ],

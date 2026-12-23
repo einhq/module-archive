@@ -9,7 +9,7 @@ import type { MediaHealAnswer } from '@archive/media/api';
 import type { PipelineInstanceStatus } from '@ein/api';
 import { PIPELINE_INSTANCES_PATH } from '@ein/paths';
 import { assertEquals, assertStringIncludes } from '@std/assert';
-import { ADMIN_ACCESS, createTestContext } from '@ein/testing';
+import { ADMIN_ACCESS, createTestContext, PATIENCE_MS } from '@ein/testing';
 import { startStubEms } from '@ems/testing';
 
 /** How long after a pass a fact for the same subject is taken for the pass's own (the engine's self-trigger grace). */
@@ -28,7 +28,7 @@ Deno.test({ name: 'a heal pass is a pipeline instance', sanitizeResources: false
     const instance = `${PIPELINE_INSTANCES_PATH}/media-heal/${rootId}`;
     /** The pass on the albums root once it has finished after `after`. */
     const finished = async (after: number): Promise<PipelineInstanceStatus> => {
-      const deadline = Date.now() + 30_000;
+      const deadline = Date.now() + PATIENCE_MS;
       while (Date.now() < deadline) {
         const attrs = await vfs.get(ADMIN_ACCESS, instance).then((node) => node.attrs as { status: string; completedAt?: number }, () => undefined);
         if (attrs?.status === 'completed' && (attrs.completedAt ?? 0) > after) return await client.execJson<PipelineInstanceStatus>(`pipeline status ${rootId}`);

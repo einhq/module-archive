@@ -7,13 +7,16 @@
  * time. Registering a camera later should re-link its photos without re-running
  * exiftool over all of them — `pipeline rerun media-camera <path>` does that.
  *
- * `--camera <camera>` skips the matching and links the given files to that camera, for files
- * whose exif names no camera at all.
+ * `--camera <camera>` skips the matching and links the given files to that camera: files whose
+ * exif names no camera, or one of two cameras of the same model. `--none` says none of the
+ * registered cameras took them. Either is a person's word (`cameraManual` on the file), which
+ * matching leaves alone from then on; `--clear` takes it back and matches the exif again.
  */
 
 import type { CmdReturn, Command } from '@ein/client';
 import { collectUnknownFlags, parseArgs, reportUnknownFlags, shq } from '@ein/client';
 import { resolve } from '@std/path';
+import type { CameraLinkByHandResult } from '@archive/camera/api';
 import { NODE_TYPE_CAMERA } from '@archive/camera/camera';
 import type { ResolvedTime } from '@archive/media/capture-resolve';
 import { applyFileTime } from '@archive/media/resolve-time';
@@ -21,20 +24,24 @@ import { applyFileTime } from '@archive/media/resolve-time';
 type CameraInfo = { make?: string; model?: string };
 
 /**
- * Write the link and re-resolve the file's time against it. The link changes what the capture
- * time resolves to in ways the indexing pass could not know: the camera carries the timezone its
- * clock was set to and how it keeps a video's `CreateDate`, and a digitizer's camera date is when
- * it scanned the file rather than when the photograph was taken.
+ * Write the link, or with a null camera take it away, and re-resolve the file's time against it.
+ * The link changes what the capture time resolves to in ways the indexing pass could not know: the
+ * camera carries the timezone its clock was set to and how it keeps a video's `CreateDate`, and a
+ * digitizer's camera date is when it scanned the file rather than when the photograph was taken.
+ * `manual` is whether a person said so.
  *
  * `metadata/exif.when` is retained either way, which is what lets linking to an ordinary camera —
  * or clearing the digitizer flag and relinking — restore the derived date without ever running
  * exiftool again.
  */
-const linkFile = async (cmd: Command, filePath: string, cameraPath: string): Promise<ResolvedTime | null> => {
-  await cmd.sys.vfs.update(cmd.access, filePath, { attrs: { cameraPath } });
+const linkFile = async (cmd: Command, filePath: string, cameraPath: string | null, manual: boolean): Promise<ResolvedTime | null> => {
+  const vfs = cmd.sys.vfs;
+  await vfs.update(cmd.access, filePath, { attrs: { cameraPath, cameraManual: manual ? true : null } });
   const resolved = await applyFileTime(cmd, filePath);
+  const link = `${filePath}/camera`;
   // ln handles VFS softlink creation; there is no direct method for it
-  await cmd.execute(`ln -sf ${shq(cameraPath)} ${shq(`${filePath}/camera`)}`);
+  if (cameraPath) await cmd.execute(`ln -sf ${shq(cameraPath)} ${shq(link)}`);
+  else if (await vfs.exists(cmd.access, link, { follow: false })) await vfs.unlink(cmd.access, link, filePath, { follow: false });
   return resolved;
 };
 
@@ -44,24 +51,45 @@ const coverCamera = async (cmd: Command, cameraPath: string): Promise<void> => {
   if (covered.code !== 0) await cmd.writeError(covered.stderr);
 };
 
+/** Which registered camera a file's exif matches; null when it names none, or none that is registered. */
+const matchFile = async (cmd: Command, filePath: string): Promise<{ named: boolean; match: { path: string; matchType: string } | null }> => {
+  const exif = (await cmd.sys.vfs.get(cmd.access, `${filePath}/metadata/exif`)).attrs as Record<string, unknown>;
+  const { make, model } = (exif.deviceinfo ?? {}) as CameraInfo;
+  const serial = typeof exif.deviceSerialNumber === 'string' ? exif.deviceSerialNumber : undefined;
+  if (!serial && !(make && model)) return { named: false, match: null };
+
+  const matchFlags: string[] = [];
+  if (serial) matchFlags.push(`--serial ${shq(serial)}`);
+  if (make) matchFlags.push(`--make ${shq(make)}`);
+  if (model) matchFlags.push(`--model ${shq(model)}`);
+  const result = await cmd.execute(`JSON_OUTPUT=1 camera-match ${matchFlags.join(' ')}`);
+  return { named: true, match: result.code === 0 ? JSON.parse(result.stdout) as { path: string; matchType: string } : null };
+};
+
+/** What a person says took the files: a camera, by path, none of the registered ones, or whatever their exif says. */
+type Said = { camera: string } | 'none' | 'exif';
+
 /**
- * `--camera`: link the named files, and the files directly in the named directories, to a camera
- * chosen by hand. For files whose exif names no camera — a phone that writes no make or model —
- * which matching can never link.
+ * `--camera`, `--none` and `--clear`: what a person says of the named files, and of the files
+ * directly in the named directories.
  */
-const linkByHand = async (cmd: Command, cameraPath: string, inputs: string[], verbose: boolean): CmdReturn => {
-  try {
-    const camera = await cmd.sys.vfs.get(cmd.access, cameraPath);
-    if (camera.type !== NODE_TYPE_CAMERA) {
-      await cmd.writeError(`camera-link: ${cameraPath}: not a camera (${camera.type})\n`);
+const linkByHand = async (cmd: Command, said: Said, inputs: string[], verbose: boolean): CmdReturn => {
+  if (typeof said === 'object') {
+    try {
+      const camera = await cmd.sys.vfs.get(cmd.access, said.camera);
+      if (camera.type !== NODE_TYPE_CAMERA) {
+        await cmd.writeError(`camera-link: ${said.camera}: not a camera (${camera.type})\n`);
+        return 1;
+      }
+    } catch {
+      await cmd.writeError(`camera-link: ${said.camera}: not found\n`);
       return 1;
     }
-  } catch {
-    await cmd.writeError(`camera-link: ${cameraPath}: not found\n`);
-    return 1;
   }
 
-  const files: string[] = [];
+  /** The files, by path, with the camera each is linked to now. */
+  const files = new Map<string, string | undefined>();
+  const cameraOf = (node: { attrs: unknown }): string | undefined => (node.attrs as { cameraPath?: string }).cameraPath;
   for (const input of inputs) {
     let node;
     try {
@@ -72,28 +100,44 @@ const linkByHand = async (cmd: Command, cameraPath: string, inputs: string[], ve
     }
     if (node.type === 'directory') {
       for (const child of await cmd.sys.vfs.children(cmd.access, input)) {
-        if (child.node.type === 'file') files.push(`${input}/${child.name}`);
+        if (child.node.type === 'file') files.set(`${input}/${child.name}`, cameraOf(child.node));
       }
     } else {
-      files.push(input);
+      files.set(input, cameraOf(node));
     }
   }
 
-  for (const file of files) {
-    const resolved = await linkFile(cmd, file, cameraPath);
+  /** The cameras that gained or lost a file, whose cover may be another now. */
+  const touched = new Set<string>();
+  let linked = 0;
+  for (const [file, before] of files) {
+    const camera = typeof said === 'object' ? said.camera : said === 'none' ? null : (await matchFile(cmd, file).catch(() => ({ match: null }))).match?.path ?? null;
+    const resolved = await linkFile(cmd, file, camera, said !== 'exif');
+    if (camera) linked++;
+    for (const each of [before, camera]) if (each) touched.add(each);
     if (verbose) await cmd.writeLn(`${file}: ${resolved ? `${resolved.takenAt} (${resolved.takenAtSource})` : 'no capture time'}`);
   }
-  if (files.length > 0) await coverCamera(cmd, cameraPath);
+  for (const camera of touched) await coverCamera(cmd, camera);
 
-  if (cmd.json) await cmd.writeJSON({ ok: true, cameraPath, linked: files.length });
-  else if (!verbose) await cmd.writeLn(`Linked ${files.length} file${files.length === 1 ? '' : 's'} to ${cameraPath}`);
+  const cameraPath = typeof said === 'object' ? said.camera : undefined;
+  const count = (n: number) => `${n} file${n === 1 ? '' : 's'}`;
+  if (cmd.json) await cmd.writeJSON({ ok: true, ...(cameraPath ? { cameraPath } : {}), files: files.size, linked } satisfies CameraLinkByHandResult);
+  else if (!verbose) {
+    await cmd.writeLn(
+      cameraPath
+        ? `Linked ${count(linked)} to ${cameraPath}`
+        : said === 'none'
+        ? `${count(files.size)} taken by no registered camera`
+        : `Matched ${count(files.size)} again, ${linked} linked`,
+    );
+  }
   return 0;
 };
 
 const cameraLink = async (cmd: Command): CmdReturn => {
   const unknown: string[] = [];
   const flags = parseArgs(cmd.args, {
-    boolean: ['verbose'],
+    boolean: ['verbose', 'none', 'clear'],
     string: ['camera'],
     alias: { v: 'verbose' },
     unknown: collectUnknownFlags(unknown),
@@ -109,51 +153,42 @@ const cameraLink = async (cmd: Command): CmdReturn => {
     return 1;
   }
 
-  if (flags.camera) return await linkByHand(cmd, resolve(cmd.cwd, String(flags.camera)), inputs, verbose);
+  if ([flags.camera, flags.none, flags.clear].filter(Boolean).length > 1) {
+    await cmd.writeError('camera-link: --camera, --none and --clear go one at a time\n');
+    return 1;
+  }
+  if (flags.camera) return await linkByHand(cmd, { camera: resolve(cmd.cwd, String(flags.camera)) }, inputs, verbose);
+  if (flags.none || flags.clear) return await linkByHand(cmd, flags.none ? 'none' : 'exif', inputs, verbose);
 
   if (inputs.length > 1) {
-    await cmd.writeError('camera-link: one file at a time, unless --camera names the camera\n');
+    await cmd.writeError('camera-link: one file at a time, unless with --camera, --none or --clear\n');
     return 1;
   }
   const inputPath = inputs[0];
 
-  let exifAttrs: Record<string, unknown>;
+  const file = await cmd.sys.vfs.get(cmd.access, inputPath).catch(() => undefined);
+  if (file?.attrs.cameraManual) {
+    if (verbose) await cmd.writeLn('Its camera was said by hand, leaving it');
+    if (cmd.json) await cmd.writeJSON({ ok: true, matched: false });
+    return 0;
+  }
+
+  let found;
   try {
-    const exif = await cmd.sys.vfs.get(cmd.access, `${inputPath}/metadata/exif`);
-    exifAttrs = exif.attrs as Record<string, unknown>;
+    found = await matchFile(cmd, inputPath);
   } catch {
     await cmd.writeError(`camera-link: ${inputPath}: no exif metadata\n`);
     return 1;
   }
-
-  const deviceinfo = (exifAttrs.deviceinfo ?? {}) as CameraInfo;
-  const serial = typeof exifAttrs.deviceSerialNumber === 'string' ? exifAttrs.deviceSerialNumber : undefined;
-  const make = deviceinfo.make;
-  const model = deviceinfo.model;
-
-  if (!serial && !(make && model)) {
-    if (verbose) await cmd.writeLn('No camera information in exif');
+  const { named, match } = found;
+  if (!match) {
+    if (verbose) await cmd.writeLn(named ? 'No matching camera found' : 'No camera information in exif');
     if (cmd.json) await cmd.writeJSON({ ok: true, matched: false });
     return 0;
   }
+  const cameraPath = match.path;
 
-  const matchFlags: string[] = [];
-  if (serial) matchFlags.push(`--serial ${shq(serial)}`);
-  if (make) matchFlags.push(`--make ${shq(make)}`);
-  if (model) matchFlags.push(`--model ${shq(model)}`);
-
-  const matchResult = await cmd.execute(`JSON_OUTPUT=1 camera-match ${matchFlags.join(' ')}`);
-
-  if (matchResult.code !== 0) {
-    if (verbose) await cmd.writeLn('No matching camera found');
-    if (cmd.json) await cmd.writeJSON({ ok: true, matched: false });
-    return 0;
-  }
-
-  const match = JSON.parse(matchResult.stdout) as { path: string; matchType: string };
-  const cameraPath: string = match.path;
-
-  const resolved = await linkFile(cmd, inputPath, cameraPath);
+  const resolved = await linkFile(cmd, inputPath, cameraPath, false);
   await coverCamera(cmd, cameraPath);
 
   if (verbose) {
@@ -173,10 +208,16 @@ cameraLink.spec = {
   effect: 'write' as const,
   description: 'Link a file to its capture camera using extracted exif, or to a camera named by hand',
   args: [
-    { name: 'input', type: 'path' as const, description: 'VFS path to media file; with --camera, files or directories (repeatable)' },
+    { name: 'input', type: 'path' as const, description: 'VFS path to media file; with --camera, --none or --clear, files or directories (repeatable)' },
   ],
   flags: [
-    { name: 'camera', type: 'path' as const, description: 'link to this camera instead of matching the exif (directories link the files directly in them)' },
+    {
+      name: 'camera',
+      type: 'path' as const,
+      description: 'link to this camera instead of matching the exif (directories link the files directly in them), and keep it when matching runs again',
+    },
+    { name: 'none', type: 'bool' as const, description: 'none of the registered cameras took them: unlink them, and keep it so when matching runs again' },
+    { name: 'clear', type: 'bool' as const, description: 'forget a camera, or none, said by hand, and match the exif again' },
     { name: 'v', type: 'bool' as const, description: 'Verbose output' },
   ],
 };

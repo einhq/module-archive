@@ -25,6 +25,8 @@ export type GroupActions = {
   rename: (title: string) => void;
   /** Set the time of every picture in it. */
   date: () => void;
+  /** Say which camera took them. */
+  camera: () => void;
   /** As an album page, where a suggested album can also be looked through. */
   openPage: () => void;
   /** Absent for a lane's group, which is where pictures without a group are. */
@@ -78,7 +80,7 @@ const photos = (count: number) => `${count.toLocaleString()} ${count === 1 ? 'ph
  * At its right end: its proposal as a button, what Enter does on it, when that is not a new album
  * (on a phone once it is expanded: closed, the section has it under its grid); Add to existing,
  * then dimmed how many albums it is suggested for; Create album (on a phone that is under its
- * grid); a ⋮ menu with Open as album page, Not a group, Set the time and Discard; and a
+ * grid); a ⋮ menu with Open as album page, Not a group, Set the time, Camera… and Discard; and a
  * chevron that shows its pictures by part, or in one grid again. For the cursor's group with
  * pictures selected, or a part chosen, Create album, Add to existing and the menu act on those
  * (`actions.acting`). It is the same height expanded or not.
@@ -280,6 +282,9 @@ export function GroupHeader(
             {actions.remove && <Menu.Item leftSection={<TablerIcon name='unlink' size={14} />} onClick={actions.remove}>Not a group</Menu.Item>}
             <Menu.Item leftSection={<TablerIcon name='clock-edit' size={14} />} onClick={actions.date}>
               {actions.acting ? `Set the time of ${of}` : 'Set the time'}
+            </Menu.Item>
+            <Menu.Item leftSection={<TablerIcon name='camera' size={14} />} onClick={actions.camera}>
+              {actions.acting ? `Camera of ${of}…` : 'Camera…'}
             </Menu.Item>
             <Menu.Divider />
             <Menu.Item color='red' leftSection={<TablerIcon name='trash' size={14} />} onClick={actions.discard}>

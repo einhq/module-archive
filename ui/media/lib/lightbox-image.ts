@@ -1,5 +1,6 @@
 import type { MediaItem } from '@ein/ui/signals';
 import { bust, bustSrcSet, displayDims, displayUrl, fileUrl, imageSrcSet } from '@ein/ui/lib';
+import type { MediaVersion } from '@archive/media/api';
 
 type LightboxPhoto = Pick<MediaItem, 'path' | 'fullUrl' | 'srcSet'>;
 
@@ -43,4 +44,16 @@ export function itemAtAngle(item: MediaItem, angle: number): MediaItem {
     fullUrl: displayUrl(item.path, item.type, item.hasDerivatives, dims),
     srcSet: imageSrcSet(item.path, item.type, item.hasDerivatives, dims),
   };
+}
+
+/**
+ * `item` drawn from the restored copy shown in its place, when that is larger than the picture. The
+ * picture's own renditions answer with the copy's of the same box, and a small picture has no box as
+ * large as an enlarged copy, so the copy's larger ones are asked for by the copy's own path.
+ */
+export function itemShownLarger(item: MediaItem, versions: MediaVersion[]): MediaItem {
+  const copy = versions.find((version) => version.shown);
+  if (item.type !== 'photo' || !copy?.width || !copy.height || !item.width || copy.width <= item.width) return item;
+  const dims = displayDims({ width: copy.width, height: copy.height, angle: item.angle });
+  return { ...item, fullUrl: displayUrl(copy.path, item.type, true, dims), srcSet: imageSrcSet(copy.path, item.type, true, dims) };
 }

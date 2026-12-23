@@ -18,15 +18,14 @@
  *   `VOCABULARY_FLOOR`. Such a model may sit on a tag directory that links nothing yet, which is
  *   not a label until something carries it.
  *
- * A model is kept for everyone who reads the label, so hidden media (`isHiddenMode`) is no
+ * A model is kept for everyone who reads the label, so hidden media (`withoutHidden`) is no
  * positive, negative or match of it, and no count it keeps counts it.
  */
 import { dirname } from '@std/path';
 import type { Command, StepPhase } from '@ein/client';
-import { isHiddenMode } from '@ein/client';
+import { withoutHidden } from '@ein/client';
 import { TAGS_ROOT } from '@ein/paths';
-import { albumMembers, albumsHolding, withoutPrivateMedia } from '@archive/media/album-members';
-import { nodesAt } from '@archive/staging/nodes-at';
+import { albumMembers, albumsHolding } from '@archive/media/album-members';
 import { fileOfPictureVector, PICTURE_DIR, pictureQuery } from '@media/pictures';
 import { crossValidate, dot, floorAt, passingOf, type Sample, seededRandom, train, unit } from '@archive/labels/classifier';
 import type { LabelModel, LabelModelReason, LabelModelSummary } from '@archive/labels/api';
@@ -121,15 +120,14 @@ const targetsOf = (entries: { node: { props: { softlink?: string } } }[]): strin
 /** The label's carriers; with `shared`, the files but hidden media, as a model is trained on. */
 const carriersOf = async (cmd: Command, tagDir: string, { shared = false } = {}): Promise<Carriers> => {
   const targets = targetsOf(await cmd.sys.vfs.children(cmd.access, tagDir));
+  const access = shared ? withoutHidden(cmd.access) : cmd.access;
   const carriers: Carriers = { files: [], albums: [], targets };
   for (const batch of chunks(targets, 50)) {
-    const nodes = await Promise.all(batch.map((path) => cmd.sys.vfs.get(cmd.access, path).then((node) => ({ path, node }), () => undefined)));
+    const nodes = await Promise.all(batch.map((path) => cmd.sys.vfs.get(access, path).then((node) => ({ path, node }), () => undefined)));
     for (const found of nodes) {
       if (!found) continue;
       if (found.node.type === 'album') carriers.albums.push({ path: found.path, id: found.node.id });
-      else if (found.node.type === 'file' && isPicture(found.node.attrs) && !(shared && isHiddenMode(found.node.props.mode))) {
-        carriers.files.push({ path: found.path, id: found.node.id });
-      }
+      else if (found.node.type === 'file' && isPicture(found.node.attrs)) carriers.files.push({ path: found.path, id: found.node.id });
     }
   }
   return carriers;
@@ -199,7 +197,7 @@ const sampleFiles = async (cmd: Command, count: number, exclude: ReadonlySet<str
   let idle = 0;
   for (let tried = 0; ids.size < count && tried < attempts && idle < IDLE_BATCHES; tried += CURSOR_BATCH) {
     const pages = await Promise.all(Array.from({ length: CURSOR_BATCH }, () =>
-      cmd.sys.vfs.query(cmd.access, {
+      cmd.sys.vfs.query(withoutHidden(cmd.access), {
         types: ['file'],
         // Originals: a rendition has the picture's look but no vector of its own.
         where: [{ ref: 'sourceId', op: 'missing' }],
@@ -208,7 +206,7 @@ const sampleFiles = async (cmd: Command, count: number, exclude: ReadonlySet<str
         limit: PER_CURSOR,
       })));
     const before = ids.size;
-    for (const entry of pages.flat()) if (isPicture(entry.node.attrs) && !isHiddenMode(entry.node.props.mode) && !exclude.has(entry.id)) ids.add(entry.id);
+    for (const entry of pages.flat()) if (isPicture(entry.node.attrs) && !exclude.has(entry.id)) ids.add(entry.id);
     // An archive with fewer pictures than the sample wants soon has all of them.
     idle = ids.size === before ? idle + 1 : 0;
   }
@@ -218,7 +216,7 @@ const sampleFiles = async (cmd: Command, count: number, exclude: ReadonlySet<str
 /** The picture files an album holds, by id, but hidden media. */
 const albumPictures = async (cmd: Command, path: string): Promise<{ path: string; id: string }[]> => {
   try {
-    const members = withoutPrivateMedia((await albumMembers(cmd, path)).members);
+    const { members } = await albumMembers(cmd, path, withoutHidden(cmd.access));
     return members.filter((member) => member.node.type === 'file' && isPicture(member.node.attrs)).map((member) => ({ path: member.path, id: member.node.id }));
   } catch {
     // An album gone or unreadable since it was labeled holds nothing here.
@@ -298,8 +296,9 @@ const vectorBytes = (weights: ArrayLike<number>): Uint8Array => new TextEncoder(
 
 /** The files above a floor in a direction, by path, with their best score; hidden media is none of them. */
 const filesAbove = async (cmd: Command, type: string, weights: ArrayLike<number>, floor: number, limit: number): Promise<{ files: Map<string, number>; capped: boolean }> => {
-  const hits = await cmd.sys.vfs.findSimilar(cmd.access, type, vectorBytes(weights), limit, floor);
-  const paths = hits.length === 0 ? new Map<string, string[]>() : await cmd.sys.vfs.resolveIdPaths(cmd.access, hits.map((hit) => hit.id));
+  const access = withoutHidden(cmd.access);
+  const hits = await cmd.sys.vfs.findSimilar(access, type, vectorBytes(weights), limit, floor);
+  const paths = hits.length === 0 ? new Map<string, string[]>() : await cmd.sys.vfs.resolveIdPaths(access, hits.map((hit) => hit.id));
   const files = new Map<string, number>();
   for (const hit of hits) {
     for (const vectorPath of paths.get(hit.id) ?? []) {
@@ -307,7 +306,6 @@ const filesAbove = async (cmd: Command, type: string, weights: ArrayLike<number>
       if (file && hit.similarity > (files.get(file) ?? -Infinity)) files.set(file, hit.similarity);
     }
   }
-  for (const [file, node] of await nodesAt(cmd.sys.vfs, cmd.access, [...files.keys()])) if (isHiddenMode(node.props.mode)) files.delete(file);
   return { files, capped: hits.length >= limit };
 };
 
@@ -334,15 +332,15 @@ export const trainLabel = async (
   await phase(`${carriers.files.length} files and ${carriers.albums.length} albums carry it`);
   const positives = await weighCarriers(cmd, carriers.files, carriers.albums);
   await phase(`${positives.length} pictures weighed`);
-  const rejectedNodes = rejected.length === 0 ? new Map() : await cmd.sys.vfs.getNodesByIds(cmd.access, rejected);
+  const rejectedNodes = rejected.length === 0 ? new Map() : await cmd.sys.vfs.getNodesByIds(withoutHidden(cmd.access), rejected);
   const rejectedFiles: { path: string; id: string }[] = [];
   const rejectedAlbums: { path: string; id: string }[] = [];
-  const rejectedPaths = rejected.length === 0 ? new Map<string, string[]>() : await cmd.sys.vfs.resolveIdPaths(cmd.access, rejected);
+  const rejectedPaths = rejected.length === 0 ? new Map<string, string[]>() : await cmd.sys.vfs.resolveIdPaths(withoutHidden(cmd.access), rejected);
   for (const [id, rejectedNode] of rejectedNodes) {
     const path = rejectedPaths.get(id)?.[0];
     if (!path) continue;
     if (rejectedNode.type === 'album') rejectedAlbums.push({ path, id });
-    else if (rejectedNode.type === 'file' && isPicture(rejectedNode.attrs) && !isHiddenMode(rejectedNode.props.mode)) rejectedFiles.push({ path, id });
+    else if (rejectedNode.type === 'file' && isPicture(rejectedNode.attrs)) rejectedFiles.push({ path, id });
   }
   const positiveIds = new Set(positives.map((file) => file.id));
   const rejectedWeighed = (await weighCarriers(cmd, rejectedFiles, rejectedAlbums)).filter((file) => !positiveIds.has(file.id));

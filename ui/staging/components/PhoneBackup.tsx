@@ -15,23 +15,26 @@ const HTTPS_GUIDE = '/docs/admin/network#put-ein-behind-https';
 /**
  * How a phone sends its new photos into the category at `path` (called `label`) by itself. In the
  * EiN app, a button that turns the app's photo backup on to send here; its App page has the rest.
- * Elsewhere, what a backup app is given: EiN's WebDAV address and the category's folder, a row each
- * of an Info section with a button that copies it. Such an app takes WebDAV over HTTPS only, so on a
- * page reached over plain HTTP it says what is missing.
+ * Elsewhere, how Nextcloud's app does, whose phone gets the category called what the phone is, and
+ * what another backup app is given: EiN's WebDAV address and the category's folder, a row each of an
+ * Info section with a button that copies it. Such an app takes HTTPS only, so on a page reached over
+ * plain HTTP it says what is missing.
  */
 export function PhoneBackup({ path, label }: { path: string; label: string }) {
   if (inEinApp()) return <AppBackupHere path={path} label={label} />;
   const secure = location.protocol === 'https:';
   return (
     <>
-      <Text size='sm' c='dimmed'>Let an app on your phone send its new photos here by itself, over WebDAV.</Text>
+      <Text size='sm' c='dimmed'>
+        Get the Nextcloud app from your phone's store, sign in at {location.origin} and turn on its automatic upload. Call the phone <b>{label}</b>{' '}
+        when you let it in, and its photos come here. <Anchor component={Link} to={PHONE_GUIDE} size='sm'>How</Anchor>
+      </Text>
+      <Text size='sm' c='dimmed'>Any other app that knows WebDAV can send here too:</Text>
       <InfoFact label='Address'>
         <CopyValue value={`${location.origin}${davUrl()}`} label='Copy the address' />
       </InfoFact>
       <InfoFact label='Folder'>
-        <CopyValue value={`${path}/`} label='Copy the folder'>
-          <Anchor component={Link} to={PHONE_GUIDE} size='sm' style={{ whiteSpace: 'nowrap' }}>How</Anchor>
-        </CopyValue>
+        <CopyValue value={`${path}/`} label='Copy the folder' />
       </InfoFact>
       {!secure && (
         <Text size='sm' c='dimmed'>

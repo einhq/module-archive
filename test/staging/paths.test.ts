@@ -1,7 +1,10 @@
 import { assertEquals, assertThrows } from '@std/assert';
 import {
+  CATEGORY_SLUG,
   categoryAlbumsPath,
   categoryPath,
+  categorySlug,
+  freeSlug,
   groupsDirOf,
   isStagedPath,
   isStagingGroup,
@@ -78,4 +81,25 @@ Deno.test('a staged file at any depth leaves staging for a library album, and st
   assertEquals(leavesStaging('/archive/albums/other/x.jpg', '/archive/albums/trip'), false);
   // Another user's staging is not the file's own.
   assertEquals(leavesStaging('/home/anna/staging/files/inbox/x.jpg', '/home/bertil/staging/albums/inbox/day'), true);
+});
+
+Deno.test('a category name is made from its label', () => {
+  assertEquals(categorySlug('Box 3'), 'box-3');
+  assertEquals(categorySlug('  Google Photos — 2019!  '), 'google-photos-2019');
+  assertEquals(categorySlug('Bilder på ön'), 'bilder-pa-on');
+  assertEquals(categorySlug('Ældre øvelser & Straße'), 'aeldre-ovelser-strasse');
+  assertEquals(categorySlug('***'), '');
+  const long = categorySlug('a'.repeat(47) + ' b');
+  assertEquals(long, 'a'.repeat(47));
+  for (const label of ['Box 3', 'Scans från vinden', 'x'.repeat(80)]) assertEquals(CATEGORY_SLUG.test(categorySlug(label)), true, label);
+});
+
+Deno.test('a taken name gets the first free number, still a valid name', () => {
+  assertEquals(freeSlug('scans', ['inbox']), 'scans');
+  assertEquals(freeSlug('scans', ['scans', 'scans-2']), 'scans-3');
+  const long = 'b'.repeat(48);
+  const free = freeSlug(long, [long]);
+  assertEquals(free, `${'b'.repeat(46)}-2`);
+  assertEquals(CATEGORY_SLUG.test(free), true);
+  assertEquals(freeSlug('', []), '');
 });

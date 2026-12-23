@@ -85,8 +85,6 @@ type EventSpec = {
   props?: CreateProps;
 };
 
-const enc = new TextEncoder();
-
 /**
  * A name for a new event under `<owner>/events/`, made of its type and date:
  * `marriage-1972-05-20`, `event-1998-06` for a generic one, `birth` with no date.
@@ -114,15 +112,6 @@ const clean = <T extends Record<string, unknown>>(obj: T): Record<string, unknow
   return out;
 };
 
-const writeAll = async (vfs: Vfs, access: Access, path: string, bytes: Uint8Array): Promise<void> => {
-  const handle = await vfs.open(access, path, { mode: 'w' });
-  try {
-    await handle.write(bytes);
-  } finally {
-    await handle.close();
-  }
-};
-
 /**
  * Create or update an event file under `<owner>/events/<name>`. Body becomes the
  * file content; latlng (when present) becomes a child `position` node, and writer
@@ -142,7 +131,6 @@ export const createEvent = async (
 
   const eventsDir = `${ownerPath}/${EVENTS_DIR}`;
   const path = `${eventsDir}/${name}`;
-  const bytes = enc.encode(spec.body ?? '');
   const attrs = clean({
     name: spec.displayName ?? name,
     eventType: spec.eventType ?? 'generic',
@@ -150,7 +138,6 @@ export const createEvent = async (
     [EVENT_QUALIFIER_ATTR]: spec.dateQualifier,
     [CITATIONS_ATTR]: spec.citations?.length ? spec.citations : undefined,
     mimetype: EVENT_MIMETYPE,
-    size: bytes.length,
     legacy: spec.legacy,
   });
 
@@ -158,13 +145,18 @@ export const createEvent = async (
     // tier is immutable and set at creation, so it is not sent on update.
     await vfs.update(access, path, { attrs: { ...attrs, [EVENT_QUALIFIER_ATTR]: spec.dateQualifier ?? null } });
   } else {
-    await vfs.create(access, NODE_TYPE_FILE, eventsDir, name, { props: { ...spec.props, tier: DB_TIER }, attrs });
+    await vfs.create(access, NODE_TYPE_FILE, eventsDir, name, { props: { ...spec.props, tier: DB_TIER }, attrs: { ...attrs, size: 0 } });
   }
-  await writeAll(vfs, access, path, bytes);
+  await vfs.rewrite(access, path, () => spec.body ?? '');
 
   if (spec.latlng) {
     await vfs.ensure(access, 'position', path, 'position', { props: spec.props });
-    await writeAll(vfs, access, `${path}/position`, enc.encode(JSON.stringify(spec.latlng)));
+    const handle = await vfs.open(access, `${path}/position`, { mode: 'w' });
+    try {
+      await handle.write(new TextEncoder().encode(JSON.stringify(spec.latlng)));
+    } finally {
+      await handle.close();
+    }
   }
 
   if (spec.writer) {

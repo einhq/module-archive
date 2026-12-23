@@ -243,7 +243,7 @@ const vanished = async (vfs: Vfs, access: Access, facePath: string, embeddingId:
   await vfs.get(access, faceEmbeddingPathOf(facePath)).then((embedding) => embedding.id !== embeddingId, () => true);
 
 /** Whether only seeing hidden things reads the file: it is hidden itself, or lies in a hidden folder. One that is gone is not. */
-const isHiddenFile = async (vfs: Vfs, access: Access, filePath: string): Promise<boolean> => {
+export const isHiddenFile = async (vfs: Vfs, access: Access, filePath: string): Promise<boolean> => {
   try {
     await vfs.get(withoutHidden(access), filePath);
     return false;

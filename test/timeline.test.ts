@@ -45,8 +45,9 @@ Deno.test({
   const { vfs } = await testCtx.setup();
   const client = await testCtx.server.createShellClient();
   const cmd = testCommands(client);
-  // Staging's organizer re-clusters auto albums on its own: the fixtures here are hand-made ones.
-  await cmd.shouldSucceed('service stop staging-organizer');
+  // The albums here are written by hand, spans and counts included: staging's organizer would
+  // re-cluster the auto ones, and an album refresh would work the spans out from the members again.
+  for (const service of ['staging-organizer', 'archive-bridge', 'album-metadata']) await cmd.shouldSucceed(`service stop ${service}`);
 
   const titles = (page: Page) => page.entries.map((e) => e.title);
   const kinds = (page: Page) => page.entries.map((e) => e.kind);
@@ -363,7 +364,7 @@ Med hela familjen."`);
     });
 
     await t.step('--year keeps the feed inside the year, and an album in every year it holds media from', async () => {
-      /** An album whose span is what its dated members say it is. */
+      /** An album with a dated picture for each time in `taken`, and the span they make. */
       const mkalbum = async (slug: string, name: string, taken: string[]) => {
         await vfs.create(ADMIN_ACCESS, 'album', ALBUMS_ROOT, slug, {
           props: { mode: 0o755 },
@@ -577,8 +578,6 @@ Med hela familjen."`);
       ]);
     });
 
-    // On a person, whose entry nothing rewrites when a link is added: an album's would set off the
-    // album's own upkeep, which works its span out from its members again.
     await t.step('an entry shows a cover only to a reader who may read the picture it points at', async () => {
       await cmd.shouldSucceed('hidden on --password=admin && user-create elsa && user-passwd elsa --new-password hunter2');
       await cmd.shouldSucceed('mkdir -p /pictures && chmod 0755 /pictures');

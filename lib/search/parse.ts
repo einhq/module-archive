@@ -171,6 +171,8 @@ export const parseSearch = async (cmd: Command, input: string, options: ParseOpt
   const unresolved: string[] = [];
   /** A proposed person who is nobody, but whose name is a location node: typed bare, two names are hard to tell apart. */
   const asLocation: LocationRef[] = [];
+  /** The locations' names as the search has them, which may be more words than the model proposed. */
+  const writtenLocations: string[] = [];
   const [people, locations] = await Promise.all([
     Promise.all(wanted.map(async (name): Promise<PersonRef | undefined> => {
       try {
@@ -181,15 +183,19 @@ export const parseSearch = async (cmd: Command, input: string, options: ParseOpt
       } catch {
         // Only a location node, never a geocoded area: a misspelt name is somewhere on Earth.
         const location = await resolveLocation(cmd, name, names, { geocode: false }).catch(() => undefined);
-        if (location && 'slug' in location) asLocation.push({ name: names.locations.get(location.slug)?.name ?? name, slug: location.slug });
-        else unresolved.push(name);
+        if (location && 'slug' in location) {
+          asLocation.push({ name: names.locations.get(location.slug)?.name ?? name, slug: location.slug });
+          if (location.written) writtenLocations.push(location.written);
+        } else unresolved.push(name);
         return undefined;
       }
     })),
     Promise.all(request.locations.map(async (name): Promise<LocationRef | undefined> => {
       try {
         const location = await resolveLocation(cmd, name, names);
-        return 'slug' in location ? { name: names.locations.get(location.slug)?.name ?? name, slug: location.slug } : { name, region: location.region.region };
+        if (!('slug' in location)) return { name, region: location.region.region };
+        if (location.written) writtenLocations.push(location.written);
+        return { name: names.locations.get(location.slug)?.name ?? name, slug: location.slug };
       } catch {
         unresolved.push(name);
         return undefined;
@@ -206,9 +212,11 @@ export const parseSearch = async (cmd: Command, input: string, options: ParseOpt
   }
   // `search` takes one box: a second area is reported rather than silently dropped.
   let region: SearchParseRegion | undefined;
-  const resolvedLocations: LocationRef[] = [...asLocation];
-  for (const location of locations) {
+  const resolvedLocations: LocationRef[] = [];
+  for (const location of [...asLocation, ...locations]) {
     if (!location) continue;
+    // Two names in one location's, "the harbour café" and "Malpas", are one subject.
+    if (location.slug && resolvedLocations.some((other) => other.slug === location.slug)) continue;
     if (location.region) {
       if (region) {
         unresolved.push(location.name);
@@ -229,7 +237,9 @@ export const parseSearch = async (cmd: Command, input: string, options: ParseOpt
   const named = [...request.people, ...request.locations].filter((name) => !unresolved.includes(name));
   // The user's pronoun and kin phrase are not something the pictures show, resolved or not: one
   // that is nobody comes back below, as what was not found.
-  const described = stripNamedFilters(writtenText(query, request.text, rules.text) ?? contentWords(stripNamedFilters(rules.text, named)), asker);
+  // Nor is any word of a location's name: "cottage", when "Malpas" was "The cottage at Malpas".
+  const rest = writtenLocations.length > 0 ? parseWithRules(stripNamedFilters(query, writtenLocations)).text : rules.text;
+  const described = stripNamedFilters(writtenText(query, request.text, rest) ?? contentWords(stripNamedFilters(rest, named)), asker);
   const text = [described, ...new Set(unresolved)].filter(Boolean).join(' ');
 
   return done({

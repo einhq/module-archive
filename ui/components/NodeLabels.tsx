@@ -1,7 +1,7 @@
 import { Anchor, Badge, Group, TagsInput } from '@mantine/core';
 import { signal } from '@preact/signals-react';
 import { useSignals } from '@preact/signals-react/runtime';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useLabels } from '@ein/ui/hooks';
 import { paramsFromFilters, shq } from '@ein/ui/lib';
@@ -113,19 +113,49 @@ export function useLabelsDraft(path: string, opened: boolean): LabelsDraft {
   return { value, changed: added.length > 0 || removed.length > 0, onChange, save };
 }
 
-/** An edit dialog's labels field, with the labels already in use offered as completions. */
-export function LabelsField({ draft }: { draft: LabelsDraft }) {
-  const { labels: known } = useLabels();
+/** A dialog's box for labels: those in use, `known`, are offered as completions, and a new word is a new label. */
+export function LabelsInput({ known, value, onChange, autoFocus }: {
+  known: string[];
+  value: string[];
+  onChange: (labels: string[]) => void;
+  /** Whether the box has the keyboard as its dialog opens. */
+  autoFocus?: boolean;
+}) {
+  const [typed, setTyped] = useState('');
+  const offered = useMemo(() => {
+    const picked = new Set(value.map((label) => label.toLowerCase()));
+    const search = typed.trim().toLowerCase();
+    return known.filter((label) => !picked.has(label.toLowerCase()) && label.toLowerCase().includes(search));
+  }, [known, value, typed]);
+  /** The box wants its list; it is open only while there is something in it. */
+  const [listWanted, setListWanted] = useState(false);
   return (
     <TagsInput
+      data-autofocus={autoFocus || undefined}
       label='Labels'
       description='Pick a label in use or type a new one. A space starts the next label.'
       placeholder='e.g. sailing'
-      data={known.map((entry) => entry.label)}
-      value={draft.value}
-      onChange={draft.onChange}
+      data={offered}
+      filter={({ options }) => options}
+      // An open list takes Escape from the dialog, so one with nothing in it must not count as open.
+      dropdownOpened={listWanted && offered.length > 0}
+      onDropdownOpen={() => setListWanted(true)}
+      onDropdownClose={() => setListWanted(false)}
+      // A box that never showed its list is not told to close it.
+      onBlur={() => setListWanted(false)}
+      searchValue={typed}
+      onSearchChange={setTyped}
+      value={value}
+      onChange={onChange}
       splitChars={[',', ' ']}
       clearable
     />
   );
+}
+
+/** An edit dialog's labels field, with the labels already in use offered as completions. */
+export function LabelsField({ draft }: { draft: LabelsDraft }) {
+  const { labels } = useLabels();
+  const known = useMemo(() => labels.map((entry) => entry.label), [labels]);
+  return <LabelsInput known={known} value={draft.value} onChange={draft.onChange} />;
 }

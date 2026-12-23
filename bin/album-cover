@@ -14,7 +14,7 @@
  * album is the first frame of the first morning, and a corpus of covers chosen
  * that way is a corpus of car parks and airports. Images are preferred over
  * videos and recordings, which only have a cover once transcoded. Hidden media
- * (`isHiddenMode`) is never picked: the cover stands for the album to
+ * (`everyonesAccess`) is never picked: the cover stands for the album to
  * everyone who reads it.
  *
  * An explicit cover is never replaced, unless its target no longer resolves —
@@ -23,9 +23,9 @@
  */
 
 import { resolve } from '@std/path';
-import { type CmdReturn, type Command, isHiddenMode, parseArgs, setCover } from '@ein/client';
+import { type Access, type CmdReturn, type Command, parseArgs, setCover } from '@ein/client';
 import { COVER_LINK_NAME, NODE_TYPE_ALBUM } from '@archive/media/types';
-import { albumMembers, visibleMembers, withoutPrivateMedia } from '@archive/media/album-members';
+import { albumMembers, everyonesAccess, visibleMembers } from '@archive/media/album-members';
 import { AUTO_ORIGIN } from '@archive/staging/auto-album';
 
 /** How many album nodes one `--all` page pulls. */
@@ -37,7 +37,7 @@ type AlbumCoverResult = {
 };
 
 /** The media the current cover link points at, or undefined when there is no usable cover: none, a dangling one, or one of hidden media. */
-const currentCover = async (cmd: Command, albumPath: string): Promise<string | undefined> => {
+const currentCover = async (cmd: Command, albumPath: string, everyones: Access): Promise<string | undefined> => {
   const linkPath = `${albumPath}/${COVER_LINK_NAME}`;
   let target: string | undefined;
   try {
@@ -48,10 +48,10 @@ const currentCover = async (cmd: Command, albumPath: string): Promise<string | u
   }
   if (!target) return undefined;
   try {
-    const node = await cmd.sys.vfs.get(cmd.access, target);
-    return node.type === 'file' && !isHiddenMode(node.props.mode) ? target : undefined;
+    const node = await cmd.sys.vfs.get(everyones, target);
+    return node.type === 'file' ? target : undefined;
   } catch {
-    // Dangling: the media was moved or never imported.
+    // Dangling, since the media was moved or never imported, or hidden.
     return undefined;
   }
 };
@@ -66,8 +66,8 @@ const coverRank = (mimetype: string): number => mimetype.startsWith('image/') ? 
  * near-duplicates folded under it — so the cover is a picture that can be found
  * in the grid, and never from hidden media.
  */
-const pickCover = async (cmd: Command, albumPath: string, random: () => number = Math.random): Promise<string | undefined> => {
-  const shown = visibleMembers(withoutPrivateMedia((await albumMembers(cmd, albumPath)).members));
+const pickCover = async (cmd: Command, albumPath: string, everyones: Access, random: () => number = Math.random): Promise<string | undefined> => {
+  const shown = visibleMembers((await albumMembers(cmd, albumPath, everyones)).members);
   if (shown.length === 0) return undefined;
   const ranked = shown.map((member) => ({ path: member.path, rank: coverRank(typeof member.node.attrs.mimetype === 'string' ? member.node.attrs.mimetype : '') }));
   const best = Math.min(...ranked.map((entry) => entry.rank));
@@ -82,9 +82,10 @@ const pickCover = async (cmd: Command, albumPath: string, random: () => number =
 const writeAlbumCover = async (cmd: Command, path: string, random?: () => number): Promise<AlbumCoverResult | undefined> => {
   const node = await cmd.sys.vfs.get(cmd.access, path);
   if (node.type !== NODE_TYPE_ALBUM) return undefined;
-  if (await currentCover(cmd, path)) return undefined;
+  const everyones = await everyonesAccess(cmd, path);
+  if (await currentCover(cmd, path, everyones)) return undefined;
 
-  const cover = await pickCover(cmd, path, random);
+  const cover = await pickCover(cmd, path, everyones, random);
   if (!cover) return undefined;
 
   // Owned like the album, not like the sweep that ran: the link is part of

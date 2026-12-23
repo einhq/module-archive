@@ -11,6 +11,7 @@
  */
 
 import { haversineMeters } from '@ein/client';
+import { Pace } from '@archive/location/pace';
 
 export type NominatimResult = {
   lat?: string;
@@ -47,10 +48,19 @@ type NominatimSearchOptions = {
    * must not be restricted to one country the way a legacy Swedish address is. */
   countrycodes?: string;
   servers: string[];
+  /** Nobody waits for the answer: whoever does goes first at the public instance (`nominatimFetch`). */
+  background?: boolean;
 };
 
-/** Nominatim's published usage policy for the public instance: 1 request per second. */
-export const NOMINATIM_MIN_INTERVAL_MS = 1000;
+/**
+ * The public instance's usage policy: one request a second at most, and four a minute from a program
+ * that asks for longer than a day or at regular intervals. A few hundred lookups, an album or a
+ * year's pictures, go out at the first rate; a crawl goes on at the second.
+ */
+const PUBLIC_LIMITS = { intervalMs: 1000, burst: 300, steadyMs: 15_000 };
+
+/** How many lookups an hour the public instance is asked once the burst is spent. */
+export const PUBLIC_STEADY_PER_HOUR = 3_600_000 / PUBLIC_LIMITS.steadyMs;
 
 /**
  * How long the public instance is left alone after it answers 429 with no `Retry-After`, and
@@ -76,54 +86,17 @@ const NOMINATIM_BLOCK_MS = 6 * 60 * 60 * 1000;
 /** Until when the public instance has blocked this process, or 0. */
 let blockedUntil = 0;
 
-/**
- * When the next public-instance request may go out, shared by every caller in the process.
- *
- * A slot is *reserved* at the moment a caller asks, not recorded once it has waited: computing
- * the wait from the last stamp and stamping after the sleep would let every caller that arrived
- * during one sleep wake together, as a burst.
- */
-let nextPublicSlot = 0;
+/** The turns to ask the public instance, shared by every caller in the process and by both endpoints: the limit is the service's. */
+const publicPace = new Pace(PUBLIC_LIMITS);
 
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+/** Whether an address is the public instance's; false for what is no address. */
+export const isPublicNominatim = (url: URL | string): boolean => URL.parse(url)?.host === new URL(PUBLIC_NOMINATIM).host;
 
-const isPublicNominatim = (url: URL): boolean => url.host === new URL(PUBLIC_NOMINATIM).host;
-
-/**
- * Hold until the public instance may be called again.
- *
- * The pacing belongs to the request rather than to a loop over locations, because
- * a single lookup is several requests: an address is tried Sweden-first, then
- * worldwide, then street-only.
- *
- * It is exported, and keyed on the host rather than on one endpoint, because
- * the limit is the service's: search and reverse lookups share one counter,
- * where two counters would issue two requests per second between them.
- *
- * Only the public instance is throttled — a stub on loopback or a self-hosted
- * instance has no such policy, and making the test suite sleep a second per
- * request would buy nothing.
- */
-export const throttleNominatim = async (url: URL): Promise<void> => {
-  if (!isPublicNominatim(url)) return;
-
-  const now = Date.now();
-  const slot = Math.max(now, nextPublicSlot);
-  nextPublicSlot = slot + NOMINATIM_MIN_INTERVAL_MS;
-  if (slot > now) await sleep(slot - now);
-};
-
-/**
- * Push every caller's next slot out by `ms`.
- *
- * A 429 is the service saying the *process* is over its limit, so the caller that saw it is
- * not the only one that must wait: the others already queued behind the throttle would
- * otherwise walk straight into the same answer one second apart.
- */
-const holdNominatim = (url: URL, ms: number): void => {
-  if (!isPublicNominatim(url)) return;
-  nextPublicSlot = Math.max(nextPublicSlot, Date.now() + ms);
-};
+/** How this process asks the public instance now: at the steady rate, its burst spent, or not at all until `blockedUntil`. */
+export const publicNominatimState = (): { steady: boolean; blockedUntil?: number } => ({
+  steady: publicPace.steady,
+  ...(Date.now() < blockedUntil ? { blockedUntil } : {}),
+});
 
 /** `Retry-After` in ms, as seconds or an HTTP date, capped; the default when absent or unreadable. */
 export const retryAfterMs = (header: string | null, fallback = NOMINATIM_BACKOFF_MS): number => {
@@ -146,50 +119,56 @@ const refuseWhileBlocked = (url: URL): void => {
   }
 };
 
-/** Forget a block, so the next public request goes out. */
-export const resetNominatimBlock = (): void => {
-  blockedUntil = 0;
+type NominatimFetchOptions = {
+  /** Nobody waits for the answer: a caller somebody does wait for goes first. */
+  background?: boolean;
+  attempts?: number;
 };
 
 /**
- * One paced request to Nominatim, retried on 429 (and 503) with the service's own backoff.
+ * One request to Nominatim, retried on 429 (and 503) with the service's own backoff.
+ *
+ * Only the public instance is paced (`PUBLIC_LIMITS`), and by the request: one lookup is several,
+ * since an address is tried in Sweden first, then worldwide, then by its street alone. A server of
+ * the installation's own, or a stub on loopback, has no such policy.
  *
  * A 403 is not retried: the public instance has blocked this installation, and the process asks it
- * for nothing more for `NOMINATIM_BLOCK_MS`. Every later call, including those already waiting for
- * their slot, throws at once without a request.
+ * for nothing more for `NOMINATIM_BLOCK_MS`. Every later call, and those already waiting for
+ * their turn, throw at once without a request.
  *
  * Retrying *here* rather than leaving it to the pipeline's `maxAttempts` matters because the
  * engine re-dispatches a failed step immediately: three attempts at a 429 arrive inside 40 s and
  * all three get the same answer. A step that instead holds the line for a few seconds, or for
- * whatever `Retry-After` says, succeeds — and it holds it for every other caller too.
+ * whatever `Retry-After` says, succeeds — and it holds it for every other caller too, since a 429
+ * says that the *process* is over its limit.
  *
  * Throws on a non-OK answer once the attempts are spent, with the status in the message: a
  * `NominatimUnavailableError` when the server could not be reached or its status says it cannot
  * answer now.
  */
-export const nominatimFetch = async (url: URL, init: RequestInit = {}, attempts = NOMINATIM_MAX_ATTEMPTS): Promise<Response> => {
-  const headers = { 'User-Agent': NOMINATIM_USER_AGENT, ...(init.headers as Record<string, string> | undefined) };
+export const nominatimFetch = async (url: URL, { background = false, attempts = NOMINATIM_MAX_ATTEMPTS }: NominatimFetchOptions = {}): Promise<Response> => {
+  const isPublic = isPublicNominatim(url);
   let backoff = NOMINATIM_BACKOFF_MS;
   for (let attempt = 1;; attempt++) {
     refuseWhileBlocked(url);
-    await throttleNominatim(url);
+    if (isPublic) await publicPace.turn({ urgent: !background });
     refuseWhileBlocked(url);
-    const response = await fetch(url, { ...init, headers }).catch((error) => {
+    const response = await fetch(url, { headers: { 'User-Agent': NOMINATIM_USER_AGENT } }).catch((error) => {
       throw new NominatimUnavailableError(`nominatim at ${url.host} cannot be reached: ${error instanceof Error ? error.message : String(error)}`);
     });
     if (response.ok) return response;
-    if (response.status === 403 && isPublicNominatim(url)) {
-      await response.body?.cancel();
+    await response.body?.cancel();
+    if (response.status === 403 && isPublic) {
       blockedUntil = Date.now() + NOMINATIM_BLOCK_MS;
+      publicPace.release();
       refuseWhileBlocked(url);
     }
-    await response.body?.cancel();
     if ((response.status !== 429 && response.status !== 503) || attempt >= attempts) {
       const message = `nominatim returned ${response.status}`;
       throw NOMINATIM_AWAY.has(response.status) ? new NominatimUnavailableError(message) : new Error(message);
     }
     const wait = retryAfterMs(response.headers.get('retry-after'), backoff);
-    holdNominatim(url, wait);
+    if (isPublic) publicPace.hold(wait);
     backoff = Math.min(backoff * 2, NOMINATIM_MAX_BACKOFF_MS);
   }
 };
@@ -209,6 +188,8 @@ const namesPlace = (answer: Record<string, unknown>): boolean =>
  * Only an answer without a place goes on to the next server. One that fails throws, as
  * `nominatimFetch` does: while an own server is away, its lookups wait for it rather than all going
  * to the public instance behind it.
+ *
+ * They are the lookups of pictures and tracks, which nobody waits for: a search goes first.
  */
 export const reverseAnswer = async (servers: string[], lat: number, lng: number, zoom: number, format: 'json' | 'jsonv2'): Promise<Record<string, unknown>> => {
   let answer: Record<string, unknown> = {};
@@ -218,7 +199,7 @@ export const reverseAnswer = async (servers: string[], lat: number, lng: number,
     url.searchParams.set('lon', String(lng));
     url.searchParams.set('format', format);
     url.searchParams.set('zoom', String(zoom));
-    answer = await (await nominatimFetch(url)).json() ?? {};
+    answer = await (await nominatimFetch(url, { background: true })).json() ?? {};
     if (namesPlace(answer)) break;
   }
   return answer;
@@ -252,9 +233,6 @@ export const reverseNominatim = (servers: string[], lat: number, lng: number): P
   return answer;
 };
 
-/** Forget every cached reverse answer. */
-export const clearReverseCache = (): void => reverseCache.clear();
-
 /**
  * One forward-geocoding search. Throws with a caller-formattable message on any failure.
  *
@@ -274,7 +252,7 @@ export const nominatimSearch = async (query: string, opts: NominatimSearchOption
     url.searchParams.set('limit', String(opts.limit ?? 5));
     if (opts.countrycodes) url.searchParams.set('countrycodes', opts.countrycodes);
 
-    const results = await (await nominatimFetch(url)).json();
+    const results = await (await nominatimFetch(url, { background: opts.background })).json();
     if (Array.isArray(results) && results.length > 0) return results as NominatimResult[];
   }
   return [];

@@ -269,6 +269,7 @@ function ArchiveOnly({ plan, merge, path, onChoose, busy }: { plan: GedcomPlan; 
         label='Is one of the file’s individuals'
         placeholder={open.length > 0 ? 'Pick an individual' : 'Every individual is matched'}
         searchable
+        nothingFoundMessage='No individual by that name'
         size='sm'
         disabled={busy || open.length === 0}
         data={open.map((each) => ({ value: each.xref, label: `${each.name || each.xref}${lifeSpan(each) ? ` (${lifeSpan(each)})` : ''}` }))}

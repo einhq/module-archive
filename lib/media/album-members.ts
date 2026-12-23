@@ -17,7 +17,7 @@
  */
 
 import { basename, dirname, resolve } from '@std/path';
-import { type Command, type ContainerListing, isHiddenMode, isOriginalMedia } from '@ein/client';
+import { type Access, type Command, type ContainerListing, isOriginalMedia, NodeAccessDeniedError, withoutHidden } from '@ein/client';
 import { NODE_TYPE_ALBUM, NON_MEMBER_LINK_NAMES } from '@archive/media/types';
 import { indexAlbumMediaStacks, MEDIA_STACKS_ATTR, parseAlbumMediaStacks } from '@archive/media/media-stacks';
 
@@ -50,18 +50,36 @@ type AlbumMembers = {
   truncated: boolean;
 };
 
-/** The album's members, with stacks marked. Throws when `path` is not an album. */
-export const albumMembers = async (cmd: Command, path: string): Promise<AlbumMembers> => {
+/**
+ * The access an album is read with for what is worked out for everyone who reads it (a cover, a
+ * span, a count): the caller's, not seeing hidden nodes, so neither a hidden photo nor one that lies
+ * in a hidden album or folder counts. Whoever reads a hidden album sees hidden nodes, so it is read
+ * with the caller's own.
+ */
+export const everyonesAccess = async (cmd: Command, albumPath: string): Promise<Access> => {
+  const everyones = withoutHidden(cmd.access);
+  if (everyones === cmd.access) return everyones;
+  try {
+    await cmd.sys.vfs.get(everyones, albumPath);
+    return everyones;
+  } catch (error) {
+    if (error instanceof NodeAccessDeniedError) return cmd.access;
+    throw error;
+  }
+};
+
+/** The members of the album that `access`, the caller's when left out, reads, with stacks marked. Throws when `path` is not an album. */
+export const albumMembers = async (cmd: Command, path: string, access: Access = cmd.access): Promise<AlbumMembers> => {
   const vfs = cmd.sys.vfs;
-  const album = await vfs.get(cmd.access, path);
+  const album = await vfs.get(access, path);
   if (album.type !== NODE_TYPE_ALBUM) throw new Error(`${path}: not an album (is ${album.type})`);
 
   let containerPath = path;
-  let entries = await vfs.children(cmd.access, path);
+  let entries = await vfs.children(access, path);
   const holdsMedia = entries.some((entry) => isOriginalMedia(entry.node) || (entry.node.props.softlink && !NON_MEMBER_LINK_NAMES.includes(entry.name)));
   if (!holdsMedia && entries.some((entry) => entry.name === FILES_DIR_NAME && entry.node.type === 'directory')) {
     containerPath = `${path}/${FILES_DIR_NAME}`;
-    entries = await vfs.children(cmd.access, containerPath);
+    entries = await vfs.children(access, containerPath);
   }
 
   const truncated = entries.length > ALBUM_SCAN_LIMIT;
@@ -80,8 +98,8 @@ export const albumMembers = async (cmd: Command, path: string): Promise<AlbumMem
   // (its stack) is written where it is.
   const resolved = await Promise.all(links.map(async (link) => {
     try {
-      const entry = await vfs.resolveEntry(cmd.access, link.target);
-      return { ...link, target: entry.absPath, node: await vfs.get(cmd.access, entry) };
+      const entry = await vfs.resolveEntry(access, link.target);
+      return { ...link, target: entry.absPath, node: await vfs.get(access, entry) };
     } catch {
       // A dangling or unreadable member is skipped, not an error.
       return undefined;
@@ -152,21 +170,6 @@ export const albumsHolding = async (cmd: Command, paths: string[], albums: Reado
 
 /** The members the album shows: a stack's front, never the photos folded under it. */
 export const visibleMembers = (members: AlbumMember[]): AlbumMember[] => members.filter((member) => !member.front);
-
-/**
- * The members what is worked out for everyone (a cover, a span, a count) is drawn from: private
- * media (`isHiddenMode`) left out, and a photo folded under a private front shown, as it is
- * to whoever may not read the front.
- */
-export const withoutPrivateMedia = (members: AlbumMember[]): AlbumMember[] => {
-  const hidden = new Set(members.filter((member) => isHiddenMode(member.node.props.mode)).map((member) => member.path));
-  return members.flatMap((member) => {
-    if (hidden.has(member.path)) return [];
-    if (!member.front || !hidden.has(member.front)) return [member];
-    const { front: _, ...shown } = member;
-    return [shown];
-  });
-};
 
 /** The listing `search --under` reads (`@ein/client` `ContainerListing`). */
 export const containerListing = ({ members, truncated }: AlbumMembers): ContainerListing => ({

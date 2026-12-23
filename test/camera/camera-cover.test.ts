@@ -155,6 +155,19 @@ Deno.test({
       await cmd.shouldFail(`camera-cover --all ${camera}`);
       await cmd.shouldFail('camera-cover /shots/new.jpg');
     });
+
+    await t.step('a picture in a hidden folder is never the cover, though the caller sees hidden things', async () => {
+      const veiled = `${CAMERAS_ROOT}/Veiled`;
+      await cmd.shouldSucceed('camera-create --name Veiled');
+      await cmd.shouldSucceed('mkdir /shots/veiled && access-set /shots/veiled --hide');
+      await cmd.shouldSucceed('hidden on --password=admin');
+      // Put there once the folder is hidden, it has no hidden bit of its own.
+      await shot('/shots/veiled/new.jpg', veiled, '2013-06-01T10:00:00');
+      await shot('/shots/shown.jpg', veiled, '2011-06-01T10:00:00');
+      const result = await client.execJson<CameraCoverSweep>(`camera-cover ${veiled}`);
+      assertEquals(result.cameras, [{ path: veiled, cover: '/shots/shown.jpg' }]);
+      await cmd.shouldSucceed('hidden off');
+    });
   } finally {
     client.close();
   }

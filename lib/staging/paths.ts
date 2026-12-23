@@ -23,6 +23,37 @@ export const DEFAULT_CATEGORY = 'inbox';
 /** What `staging category --create` accepts as a category's name; one adopted by `staging init` keeps its own. */
 export const CATEGORY_SLUG = /^[a-z0-9][a-z0-9-]{0,47}$/;
 
+/** Letters that do not take their accent off by decomposition, as plain ones. */
+const FOLDED: Record<string, string> = { 'æ': 'ae', 'ø': 'o', 'ß': 'ss', 'đ': 'd', 'ł': 'l', 'þ': 'th', 'œ': 'oe' };
+
+/**
+ * A category's name made from what it is called: lowercase letters and digits, everything else one
+ * dash, accents dropped, at most 48 characters (`CATEGORY_SLUG`). Empty for a label with no letter
+ * or digit in it.
+ */
+export const categorySlug = (label: string): string =>
+  label
+    .toLowerCase()
+    .replace(/[æøßđłþœ]/g, (letter) => FOLDED[letter])
+    .normalize('NFKD')
+    .replace(/\p{M}/gu, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+/, '')
+    .slice(0, 48)
+    .replace(/-+$/, '');
+
+/** `slug`, or `slug-2`, `slug-3`, … — the first not in `taken`, cut so it stays a valid name; empty for an empty slug. */
+export const freeSlug = (slug: string, taken: Iterable<string>): string => {
+  if (!CATEGORY_SLUG.test(slug)) return '';
+  const used = new Set(taken);
+  if (!used.has(slug)) return slug;
+  for (let n = 2;; n++) {
+    const suffix = `-${n}`;
+    const candidate = `${slug.slice(0, 48 - suffix.length).replace(/-+$/, '')}${suffix}`;
+    if (!used.has(candidate)) return candidate;
+  }
+};
+
 /** The mode of every directory of a staging area: its owner's alone. */
 export const STAGING_MODE = 0o700;
 

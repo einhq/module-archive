@@ -75,13 +75,33 @@ Deno.test({ name: 'staging status', sanitizeResources: false, sanitizeOps: false
       assertEquals(status.initialized, true);
       assertEquals(status.categories.map((category) => category.name), ['inbox', 'scans']);
       const [inbox, scans] = status.categories;
-      assertEquals(inbox.counts, { files: 4, other: 1, indexing: 1, indexed: 2, undated: 1, bytes: 1310, copies: { library: 1, inbox: 1 }, near: { library: 0, inbox: 0 } });
+      assertEquals(inbox.counts, {
+        files: 4,
+        other: 1,
+        indexing: 1,
+        indexed: 2,
+        undated: 1,
+        noCamera: 2,
+        bytes: 1310,
+        copies: { library: 1, inbox: 1 },
+        near: { library: 0, inbox: 0 },
+      });
       assertEquals(inbox.albumsPath, `${STAGING}/albums/inbox`);
       assertEquals([inbox.label, inbox.organizer], ['Inbox', null]);
       assertEquals(inbox.waiting, { routes: [], trees: [] });
       assertMatch(inbox.uploadPath, new RegExp(`^${STAGING}/files/inbox/upload-\\d{4}-\\d{2}-\\d{2}$`));
 
-      assertEquals(scans.counts, { files: 1, other: 3, indexing: 0, indexed: 1, undated: 1, bytes: 3060, copies: { library: 0, inbox: 0 }, near: { library: 0, inbox: 0 } });
+      assertEquals(scans.counts, {
+        files: 1,
+        other: 3,
+        indexing: 0,
+        indexed: 1,
+        undated: 1,
+        noCamera: 1,
+        bytes: 3060,
+        copies: { library: 0, inbox: 0 },
+        near: { library: 0, inbox: 0 },
+      });
       assertEquals([scans.label, scans.settings], ['Box 3', { label: 'Box 3' }]);
       assertEquals(scans.waiting, { routes: [`${STAGING}/files/scans/trip/hike.gpx`], trees: [`${STAGING}/files/scans/tree.ged`] });
     });

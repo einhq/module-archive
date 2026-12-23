@@ -3,3 +3,6 @@
 
 # Read what is typed into the search box as filters: people, locations, years, kinds.
 export CFG_SEARCH_PARSER='archive-parse'
+
+# Give a phone that signs in with Nextcloud's app a staging category of its own for its photos.
+export CFG_PHONE_UPLOADS='phone-uploads'

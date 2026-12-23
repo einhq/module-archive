@@ -15,8 +15,8 @@
  */
 
 import { FINGERPRINTED_AT_ATTR } from '@media/fingerprints';
-import { FACE_EMBEDDING_TYPE, FACE_MODEL } from '@archive/media/regions';
-import { VOICES_BY_ATTR } from '@archive/media/speakers';
+import { FACE_EMBEDDING_TYPE, FACE_MODEL, REGION_TYPE } from '@archive/media/regions';
+import { VOICE_EMBEDDING_TYPE, VOICES_BY_ATTR } from '@archive/media/speakers';
 import { RENDITION_FACTS, TEXT_FACTS } from '@media/facts';
 import { RESTORABLE } from '@media/damage';
 import { weatherOwed } from '@archive/weather/photo';
@@ -80,8 +80,9 @@ export const MEDIA_EVENTS = {
    */
   facesCompleted: 'media.faces.completed',
   /**
-   * A recording's voices are written (`speakersAt` on the file). Subject is the file: who each
-   * voice is gets decided once per recording, not once per turn.
+   * A recording's voices are written (`speakersAt` on the file), or one of them waited for the
+   * recording to be no longer hidden and its mode changed. Subject is the file: who each voice is
+   * gets decided once per recording, not once per turn.
    */
   speakersDetected: 'media.speakers.detected',
   /**
@@ -113,7 +114,7 @@ export const MEDIA_EVENTS = {
    * The set of media an album holds, or what is known about a member's location in it, changed.
    * Subject is the **album** node — the one fact here whose subject is an aggregate rather than
    * a file. A member attached or detached, a member's capture time arriving or moving, a
-   * member's fingerprint landing, who reads a member changing (made private, or not any more):
+   * member's fingerprint landing, who reads a member changing (made hidden, or not any more):
    * all of them make the album's stacks and denormalised span answers about a member set the
    * album no longer has, and the pipeline behind this fact recomputes both. It is deliberately over-eager (a cover link counts as an attachment) —
    * both commands no-op on an unchanged input signature, so a spurious fact costs one listing.
@@ -178,10 +179,10 @@ export type RuleContext = FileRuleContext & {
    */
   containersOf?(filePath: string, nodeId: string): Promise<string[]>;
   /**
-   * The face regions of the file at `filePath` that wait for it to be no longer hidden
-   * (`awaitsUnhide`, `@archive/media/regions`). Bridge only.
+   * The face regions and voices of the file at `filePath` that wait for it to be no longer hidden
+   * (`awaitsUnhide`, `@archive/media/regions` and `@archive/media/speakers`). Bridge only.
    */
-  awaitingFacesOf?(filePath: string): Promise<{ path: string; node: NodeSnapshot }[]>;
+  awaitingUnhideIn?(filePath: string): Promise<{ path: string; node: NodeSnapshot }[]>;
   /**
    * Whether a sidecar not yet paired with its file (`@archive/media/sidecars`) lies within the
    * folder at `path`. Bridge only: a media file landing beside one is what it may pair with.
@@ -225,21 +226,23 @@ const nameOf = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
 const str = (value: unknown): string | undefined => (typeof value === 'string' && value ? value : undefined);
 const num = (value: unknown): number | undefined => (typeof value === 'number' ? value : undefined);
 
+/** `media.speakers.detected` for the recording at `filePath`. */
+const speakersFact = (filePath: string, file: NodeSnapshot, now: number): Omit<DomainEvent, 'id'> => ({
+  type: MEDIA_EVENTS.speakersDetected,
+  subject: filePath,
+  nodeId: file.id,
+  time: now,
+  source: MEDIA_EVENT_SOURCE,
+  data: { mimetype: str(file.attrs.mimetype) ?? '', speakersAt: str(file.attrs.speakersAt) ?? '', speakerCount: num(file.attrs.speakerCount) ?? 0 },
+});
+
 /**
  * The fact `voiceprint-file` announces by writing `speakersAt` on the file, which it does last.
  * Only on the write that changed it, so every later attr write to the file stays quiet.
  */
 function deriveSpeakersDetected(event: VfsEventInput, file: NodeSnapshot, now: number): Omit<DomainEvent, 'id'>[] {
-  const speakersAt = str(file.attrs.speakersAt);
-  if (!speakersAt || event.type !== 'updated' || !(event.changedAttrs ?? []).includes('speakersAt')) return [];
-  return [{
-    type: MEDIA_EVENTS.speakersDetected,
-    subject: event.path,
-    nodeId: file.id,
-    time: now,
-    source: MEDIA_EVENT_SOURCE,
-    data: { mimetype: str(file.attrs.mimetype) ?? '', speakersAt, speakerCount: num(file.attrs.speakerCount) ?? 0 },
-  }];
+  if (!str(file.attrs.speakersAt) || event.type !== 'updated' || !(event.changedAttrs ?? []).includes('speakersAt')) return [];
+  return [speakersFact(event.path, file, now)];
 }
 
 /**
@@ -483,13 +486,18 @@ const faceFact = (regionPath: string, region: NodeSnapshot, now: number): Omit<D
 });
 
 /**
- * The faces of a file whose mode changed that wait for it to be no longer hidden before they start
- * a person (`awaitsUnhide`), announced as just found. One still hidden is left waiting by
- * `assign-faces`.
+ * The faces and voices of a file whose mode changed that wait for it to be no longer hidden before
+ * they start a person (`awaitsUnhide`), announced as just found: each face, and the recording once
+ * for its voices. One still hidden is left waiting by `assign-faces` and `assign-speakers`.
  */
-async function deriveAwaitingFaces(event: VfsEventInput, file: NodeSnapshot, ctx: RuleContext, now: number): Promise<Omit<DomainEvent, 'id'>[]> {
-  if (event.type !== 'updated' || !(event.changedProps ?? []).includes('mode') || !num(file.attrs.faceCount)) return [];
-  return ((await ctx.awaitingFacesOf?.(event.path)) ?? []).filter(({ node }) => !str(node.attrs.personId)).map(({ path, node }) => faceFact(path, node, now));
+async function deriveAwaitingUnhide(event: VfsEventInput, file: NodeSnapshot, ctx: RuleContext, now: number): Promise<Omit<DomainEvent, 'id'>[]> {
+  if (event.type !== 'updated' || !(event.changedProps ?? []).includes('mode')) return [];
+  if (!num(file.attrs.faceCount) && !str(file.attrs.speakersAt)) return [];
+  const waiting = ((await ctx.awaitingUnhideIn?.(event.path)) ?? []).filter(({ node }) => !str(node.attrs.personId));
+  return [
+    ...waiting.filter(({ node }) => node.type === REGION_TYPE).map(({ path, node }) => faceFact(path, node, now)),
+    ...(waiting.some(({ node }) => node.attrs.embeddingType === VOICE_EMBEDDING_TYPE) ? [speakersFact(event.path, file, now)] : []),
+  ];
 }
 
 /** Facts derivable from an embedding node: a face's. */
@@ -746,7 +754,7 @@ export async function deriveEvents(
         ...retimed,
         ...fingerprinted,
         ...reshared,
-        ...await deriveAwaitingFaces(event, file, ctx, now),
+        ...await deriveAwaitingUnhide(event, file, ctx, now),
       ];
     }
     case 'embedding':

@@ -4,6 +4,7 @@
 
 import { PEOPLE_ROOT } from '@archive/paths';
 import { assertEquals } from '@std/assert';
+import { dirname } from '@std/path';
 import { ADMIN_ACCESS, createTestContext } from '@ein/testing';
 
 const testCtx = createTestContext({ modules: ['archive'] });
@@ -42,7 +43,7 @@ Deno.test({
     },
   ) => {
     const image = `${ROOT}/${name}.jpg`;
-    await client.exec(`mkdir -p ${ROOT} && echo x > ${image} && mkdir -p ${image}/regions`);
+    await client.exec(`mkdir -p ${dirname(image)} && echo x > ${image} && mkdir -p ${image}/regions`);
     await vfs.update(ADMIN_ACCESS, image, { attrs: { mimetype: 'image/jpeg', width: opts.width ?? 1000, height: 1000, faceCount: opts.faceCount ?? 1 } });
     const fileId = (await vfs.get(ADMIN_ACCESS, image)).id;
     await vfs.create(ADMIN_ACCESS, 'media-region', `${image}/regions`, 'face-0', {
@@ -157,6 +158,20 @@ Deno.test({
       await client.exec(`ln -s -f ${ROOT}/finn-first.jpg/regions/face-0/image.avif ${finn.path}/coverPhoto`);
       assertEquals((await client.execJson<CoverResult>(`person-cover --repick ${finn.path}`)).updated, 0);
       assertEquals(await coverOf(finn.path), `${ROOT}/finn-first.jpg/regions/face-0/image.avif`);
+    });
+
+    await t.step('a face in a hidden folder is never the cover, though the caller sees hidden things', async () => {
+      const cy = await person('Cy_Cover');
+      const kept = await face('veiled/cy-large', cy.id, { box: 0.6 });
+      const shown = await face('cy-small', cy.id, { box: 0.2 });
+      // The folder alone is hidden, as for a photo put in an album already hidden.
+      await client.exec(`access-set ${ROOT}/veiled --hide --no-recursive`);
+      await client.execString('hidden on --password=admin');
+      await client.exec(`ln -s -f ${kept.crop} ${cy.path}/coverPhoto`);
+      const res = await client.execJson<CoverResult>(`person-cover ${cy.path}`);
+      assertEquals(res.updated, 1);
+      assertEquals(await coverOf(cy.path), shown.crop);
+      await client.execString('hidden off');
     });
 
     await t.step('--file covers the people in one image; unnamed people are skipped', async () => {

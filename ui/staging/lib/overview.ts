@@ -1,5 +1,4 @@
 import type { StagingCategoryStatus, StagingFileCounts } from '@archive/staging/api';
-import { CATEGORY_SLUG } from '@archive/staging/paths';
 import type { UploadCounts } from '@ein/ui/lib';
 
 /**
@@ -70,35 +69,4 @@ export const preparingEta = (baseline: PreparingSample | undefined, now: Prepari
   const elapsed = now.at - baseline.at;
   if (done <= 0 || elapsed <= 0) return undefined;
   return now.count * (elapsed / done);
-};
-
-/** Letters that do not take their accent off by decomposition, as plain ones. */
-const FOLDED: Record<string, string> = { 'æ': 'ae', 'ø': 'o', 'ß': 'ss', 'đ': 'd', 'ł': 'l', 'þ': 'th', 'œ': 'oe' };
-
-/**
- * A category's name made from what it is called: lowercase letters and digits, everything else one
- * dash, accents dropped, at most 48 characters (`CATEGORY_SLUG`). Empty for a label with no letter
- * or digit in it.
- */
-export const categorySlug = (label: string): string =>
-  label
-    .toLowerCase()
-    .replace(/[æøßđłþœ]/g, (letter) => FOLDED[letter])
-    .normalize('NFKD')
-    .replace(/\p{M}/gu, '')
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+/, '')
-    .slice(0, 48)
-    .replace(/-+$/, '');
-
-/** `slug`, or `slug-2`, `slug-3`, … — the first not in `taken`, cut so it stays a valid name; empty for an empty slug. */
-export const freeSlug = (slug: string, taken: Iterable<string>): string => {
-  if (!CATEGORY_SLUG.test(slug)) return '';
-  const used = new Set(taken);
-  if (!used.has(slug)) return slug;
-  for (let n = 2;; n++) {
-    const suffix = `-${n}`;
-    const candidate = `${slug.slice(0, 48 - suffix.length).replace(/-+$/, '')}${suffix}`;
-    if (!used.has(candidate)) return candidate;
-  }
 };

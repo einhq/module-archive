@@ -9,6 +9,7 @@ import { useSignals } from '@preact/signals-react/runtime';
 import { type CSSProperties, useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { BackLink } from '../components/BackLink.tsx';
+import { CamerasCard } from '../components/CamerasCard.tsx';
 import { CategoryOverview } from '../components/CategoryOverview.tsx';
 import { DoneTab } from '../components/DoneTab.tsx';
 import { editRoute } from '../components/CategoryCard.tsx';
@@ -184,11 +185,13 @@ function CategoryPage({ user, status, category, refetchStatus }: CategoryPagePro
     refetchGroups();
   }, [refetchStatus, refetchGroups]);
 
-  // GPX and GEDCOM files wait in their category outside its groups: its Sort tab heads them with a card for each kind.
+  const counts = category.counts;
+  // GPX and GEDCOM files wait in their category outside its groups, and pictures without a camera for someone to say which: its Sort tab heads them with a card for each kind.
   const waiting = (
     <>
       {category.waiting.routes.length > 0 && <RoutesCard paths={category.waiting.routes} onChanged={refetchStatus} />}
       <GenealogyCard category={category.name} count={category.waiting.trees.length} />
+      {counts.noCamera > 0 && <CamerasCard category={category} onChanged={changed} />}
     </>
   );
 
@@ -228,7 +231,6 @@ function CategoryPage({ user, status, category, refetchStatus }: CategoryPagePro
 
   // A category's groups, without the organizer's own files beside them (`.organizer`, `.request`).
   const groupCount = groupDirs.data?.find((entry) => entry.name === category.name)?.children?.filter((child) => !child.name.startsWith('.')).length;
-  const counts = category.counts;
   const folderItems: PageAction[] = folder
     ? [
       { label: 'Move to folder…', icon: 'folder-symlink', onClick: () => setFolderAction('folder') },

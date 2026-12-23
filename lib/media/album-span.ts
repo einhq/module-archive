@@ -10,7 +10,7 @@
  */
 
 import type { Command } from '@ein/client';
-import { albumMembers, withoutPrivateMedia } from '@archive/media/album-members';
+import { albumMembers, everyonesAccess } from '@archive/media/album-members';
 import type { AlbumSpanRow, AlbumTrip } from '@archive/media/api';
 
 /**
@@ -33,10 +33,10 @@ type MediaSpan = { mediaStart?: string; mediaEnd?: string; mediaCount: number };
 /**
  * The span of an album's media, by listing it: every member, stacked photos included, since a
  * stack hides a photo from the grid but not from the album. Hidden media is left out
- * (`withoutPrivateMedia`): the span is written for everyone who reads the album.
+ * (`everyonesAccess`): the span is written for everyone who reads the album.
  */
 export const mediaSpan = async (cmd: Command, path: string): Promise<MediaSpan> => {
-  const members = withoutPrivateMedia((await albumMembers(cmd, path)).members);
+  const { members } = await albumMembers(cmd, path, await everyonesAccess(cmd, path));
   // Ordered and floored on the **instant** (`takenAtUtc`), reported as the **wall clock**
   // (`takenAt`). Which member is earliest is a question about when; what an album's span *says*
   // is a question about the calendar — and it has to be the second, because the global timeline

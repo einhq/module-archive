@@ -5,6 +5,7 @@
 import type { StagingCategoryAnswer } from '@archive/staging/api';
 import { CATEGORY_ATTR, parseCategorySettings } from '@archive/staging/category';
 import { assertEquals } from '@std/assert';
+import type { PhoneUploads } from '@ein/api';
 import { ADMIN_ACCESS, createTestContext, testCommands } from '@ein/testing';
 
 Deno.test('settings are read defensively: a missing or empty label is the default one, and other fields are left out', () => {
@@ -88,5 +89,32 @@ Deno.test({ name: 'staging category', sanitizeResources: false, sanitizeOps: fal
   } finally {
     client.close();
     await testCtx.teardown();
+  }
+});
+
+const phoneCtx = createTestContext({ modules: ['archive'] });
+
+Deno.test({ name: 'phone-uploads', sanitizeResources: false, sanitizeOps: false }, async (t) => {
+  const { vfs } = await phoneCtx.setup();
+  const client = await phoneCtx.server.createShellClient();
+  const FILES = '/home/admin/staging/files';
+  try {
+    await t.step("a phone gets a category called after it, in a staging area made for it, its owner's alone", async () => {
+      assertEquals(await vfs.exists(ADMIN_ACCESS, FILES), false);
+      assertEquals(await client.execJson<PhoneUploads>("phone-uploads 'Pixel 9'"), { path: `${FILES}/pixel-9`, label: 'Pixel 9' });
+      assertEquals((await vfs.get(ADMIN_ACCESS, `${FILES}/pixel-9`)).props.mode & 0o777, 0o700);
+    });
+
+    await t.step('signed in again it finds its own, whatever the case, and another phone gets another', async () => {
+      assertEquals((await client.execJson<PhoneUploads>("phone-uploads 'pixel 9'")).path, `${FILES}/pixel-9`);
+      assertEquals((await client.execJson<PhoneUploads>("phone-uploads 'Pixel-9'")).path, `${FILES}/pixel-9-2`);
+      assertEquals((await client.execJson<PhoneUploads>("phone-uploads '電話'")).path, `${FILES}/phone`);
+    });
+
+    await t.step('a phone without a name gets none', async () => {
+      assertEquals((await client.exec("phone-uploads ' '")).success, false);
+    });
+  } finally {
+    await phoneCtx.teardown();
   }
 });

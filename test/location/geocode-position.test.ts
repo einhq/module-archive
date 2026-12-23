@@ -25,6 +25,9 @@ const ANSWERS: Record<string, unknown> = {
     display_name: 'Exempelgatan, Exempelvik, Exempelstad, Sverige',
     address: { road: 'Exempelgatan', neighbourhood: 'Exempelvik', city: 'Exempelstad', country: 'Sverige' },
   },
+  // A point the server knows only the country of, or only the state: the name is that one's again.
+  '57.3': { name: 'France', display_name: 'France', address: { country: 'France' } },
+  '57.4': { name: 'Bayern', display_name: 'Bayern, Deutschland', address: { state: 'Bayern', country: 'Deutschland' } },
 };
 
 Deno.test({ name: 'geocode-position', sanitizeResources: false, sanitizeOps: false }, async (t) => {
@@ -57,6 +60,15 @@ Deno.test({ name: 'geocode-position', sanitizeResources: false, sanitizeOps: fal
       await geocode(position);
       const attrs = await client.execJson<Record<string, string>>(`attrs ${position}`);
       assertEquals([attrs.poi, attrs.suburb], [undefined, 'Exempelvik']);
+    });
+
+    await t.step("a country's or a state's own name is no poi", async () => {
+      for (const [name, lat, country] of [['abroad', 57.3, 'France'], ['state', 57.4, 'Deutschland']] as const) {
+        const position = await place(name, lat);
+        await geocode(position);
+        const attrs = await client.execJson<Record<string, string>>(`attrs ${position}`);
+        assertEquals([attrs.poi, attrs.country], [undefined, country]);
+      }
     });
 
     await t.step('a position geocoded already is skipped, and says when it was', async () => {

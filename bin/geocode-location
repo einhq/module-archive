@@ -68,7 +68,7 @@ const readShape = async (cmd: Command, location: string): Promise<{ lat: number;
 export const geocodeLocation = async (cmd: Command): CmdReturn => {
   const unknown: string[] = [];
   const flags = parseArgs(cmd.args, {
-    boolean: ['force', 'dry-run', 'verbose', 'drawn'],
+    boolean: ['force', 'dry-run', 'verbose', 'drawn', 'background'],
     string: ['radius', 'countrycodes', 'query', 'accept'],
     alias: { f: 'force', n: 'dry-run', v: 'verbose' },
     unknown: collectUnknownFlags(unknown),
@@ -215,7 +215,8 @@ export const geocodeLocation = async (cmd: Command): CmdReturn => {
     let relaxed = false;
     let searched = query;
     try {
-      const search = (text: string, countries: string) => nominatimSearch(text, { limit: 5, countrycodes: countries, servers: nominatimServers(cmd.env.CFG_NOMINATIM_URL) });
+      const servers = nominatimServers(cmd.env.CFG_NOMINATIM_URL);
+      const search = (text: string, countries: string) => nominatimSearch(text, { limit: 5, countrycodes: countries, servers, background: Boolean(flags.background) });
 
       results = await search(query, countrycodes);
       if (results.length === 0 && countrycodes !== '' && explicitCountries === undefined) {
@@ -319,6 +320,7 @@ geocodeLocation.spec = {
     { name: 'countrycodes', type: 'string' as const, description: 'Restrict to these ISO country codes (default: se; empty to disable)' },
     { name: 'query', type: 'string' as const, description: 'Override the address text to look up' },
     { name: 'verbose', type: 'bool' as const, description: 'Print skipped locations too' },
+    { name: 'background', type: 'bool' as const, description: "Let lookups someone waits for go first at OpenStreetMap's own server, and keep to its limit for long runs" },
     {
       name: 'accept',
       type: 'number' as const,

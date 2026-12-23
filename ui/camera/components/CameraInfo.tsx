@@ -1,5 +1,5 @@
 import { TablerIcon } from '@ein/ui/components';
-import { Badge, Button, Code, Stack, Text } from '@mantine/core';
+import { Badge, Button, Stack, Text } from '@mantine/core';
 import { InfoFact, InfoSection } from '../../components/InfoSection.tsx';
 import { UserText } from '../../components/UserText.tsx';
 import type { CameraDetail, CameraOwner } from '../hooks/useCamera.ts';
@@ -60,7 +60,7 @@ export function CameraInfo({ camera, owners, editable, setOwner, removeOwner, on
         {!recorded && <Text size='sm' c='dimmed'>Nothing recorded beyond the name.</Text>}
         {!matchable && (
           <Text size='xs' c='yellow'>
-            No serial and no make/model — nothing is matched to this camera automatically; <Code>camera-link --camera</Code> links files to it by hand.
+            No serial and no make/model — nothing is matched to this camera automatically. Select its pictures anywhere and choose Camera… to link them.
           </Text>
         )}
         {editable && matchable && (

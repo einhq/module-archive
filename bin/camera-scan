@@ -15,16 +15,26 @@
  * and are counted separately so a camera that writes a serial is not proposed
  * twice.
  *
+ * `--within <folder>` asks the same of one folder's tree, from its files: the pictures and videos
+ * there that no camera is linked to, by the unregistered camera they name or, when they name none,
+ * by folder and source, with their paths (`FolderScanResult`). A file's exif node is within that
+ * file alone, so the exif nodes are found from the files and their camera projected in batches.
+ *
  * Read-only. Linking a newly registered camera's existing media is
- * `camera-relink`.
+ * `camera-relink`; linking files that name none, `camera-link --camera`.
  */
-import type { AggregateBucket, CmdReturn, Command, NodeAttrs } from '@ein/client';
+import type { AggregateBucket, CmdReturn, Command, NodeAttrs, NodeQueryCursor } from '@ein/client';
 import { parseArgs } from '@ein/client';
+import { basename, dirname, resolve } from '@std/path';
 import { type CameraEntry, type CameraFingerprint, listCameras, matchCamera } from '@archive/camera/camera';
-import type { CameraProposal, ScanResult } from '@archive/camera/api';
+import type { CameraProposal, FolderScanResult, ScanResult, UnnamedMedia } from '@archive/camera/api';
+import { chunked, exifNodes, IDS_PER_CALL } from '@archive/camera/exif-nodes';
+import { sourceByName } from '@archive/staging/detect';
 
 const NODE_TYPE_EXIF = 'exif';
 const DEFAULT_LIMIT = 100;
+/** Files read per query of a folder's. */
+const FILES_PER_PAGE = 1_000;
 
 type CameraInfoAttr = { make?: string; model?: string };
 
@@ -50,6 +60,17 @@ const suggestName = (fingerprint: CameraFingerprint): string => {
   return `Unknown camera ${serialNumber ?? ''}`.trim();
 };
 
+const countFiles = (count: number): string => `${count} file${count === 1 ? '' : 's'}`;
+
+/** A proposal as a line of text. */
+const proposalLine = (proposal: CameraProposal): string => {
+  const parts = [proposal.suggestedName];
+  if (proposal.serialNumber) parts.push(`[${proposal.serialNumber}]`);
+  parts.push(countFiles(proposal.files));
+  if (proposal.existingPath) parts.push(`-> ${proposal.existingPath} (registered, missing this fingerprint)`);
+  return `  ${parts.join(' ')}`;
+};
+
 const byFiles = (a: CameraProposal, b: CameraProposal): number => b.files - a.files;
 
 /** Loose enough to see through punctuation and case, strict enough not to merge two cameras. */
@@ -66,8 +87,80 @@ const withExisting = (proposal: CameraProposal, cameras: CameraEntry[]): CameraP
   return match ? { ...proposal, existingPath: match.path, existingName: match.name, existingOwnership: match.ownership } : proposal;
 };
 
+/** What each exif node of `ids` says took its file, by its id. */
+const fingerprintsOf = async (cmd: Command, ids: string[]): Promise<Map<string, CameraFingerprint>> => {
+  const found = new Map<string, CameraFingerprint>();
+  for (const chunk of chunked(ids, IDS_PER_CALL)) {
+    const buckets = await cmd.sys.vfs.aggregate(cmd.access, {
+      ids: chunk,
+      group: [{ column: 'id' }, { ref: 'deviceSerialNumber', missing: '' }, { ref: 'deviceinfo', missing: '' }],
+    });
+    for (const { key: [id, serial, info] } of buckets) found.set(id, { serialNumber: str(serial), ...parseCameraInfo(info) });
+  }
+  return found;
+};
+
+const scanFolder = async (cmd: Command, within: string, cameras: CameraEntry[]): Promise<FolderScanResult> => {
+  const files = new Map<string, string>();
+  let after: NodeQueryCursor | undefined;
+  while (true) {
+    const page = await cmd.sys.vfs.query(cmd.access, {
+      within,
+      types: ['file'],
+      where: [
+        { ref: 'sourceId', op: 'missing' },
+        { ref: 'indexedAt', op: 'exists' },
+        ...['cameraPath', 'cameraManual', 'cameraDismissed'].map((ref) => ({ ref, op: 'missing' as const })),
+      ],
+      ...(after ? { after } : {}),
+      limit: FILES_PER_PAGE,
+    });
+    for (const row of page) if (/^(?:image|video)\//.test(String((row.node.attrs as NodeAttrs).mimetype ?? ''))) files.set(row.id, row.absPath);
+    if (page.length < FILES_PER_PAGE) break;
+    after = { value: null, id: page[page.length - 1].id };
+  }
+
+  const exifOf = new Map([...await exifNodes(cmd, [...files.keys()])].map(([exif, file]) => [file, exif]));
+  const fingerprints = await fingerprintsOf(cmd, [...exifOf.values()]);
+  const proposals = new Map<string, CameraFingerprint & { paths: string[] }>();
+  const unnamed = new Map<string, UnnamedMedia>();
+  // Folder marks are read from the folder scanned down, its own name with it.
+  const above = dirname(within).replace(/\/$/, '').length + 1;
+  let matched = 0;
+  for (const [id, path] of files) {
+    const fingerprint = fingerprints.get(exifOf.get(id) ?? '') ?? {};
+    const { serialNumber, make, model } = fingerprint;
+    if (matchCamera(cameras, fingerprint)) {
+      matched++;
+    } else if (serialNumber || (make && model)) {
+      const key = JSON.stringify(serialNumber ? [serialNumber] : [make, model]);
+      const proposal = proposals.get(key);
+      if (proposal) proposal.paths.push(path);
+      else proposals.set(key, { ...fingerprint, paths: [path] });
+    } else {
+      const source = sourceByName(path.slice(above));
+      if (source === 'screenshots') continue;
+      const folder = dirname(path);
+      const key = JSON.stringify([folder, source]);
+      const group = unnamed.get(key);
+      if (group) group.paths.push(path);
+      else unnamed.set(key, { folder, ...(source ? { source } : {}), paths: [path] });
+    }
+  }
+  for (const group of [...proposals.values(), ...unnamed.values()]) group.paths.sort((a, b) => a.localeCompare(b));
+  return {
+    within,
+    registered: cameras.length,
+    proposals: [...proposals.values()]
+      .map(({ paths, ...fingerprint }) => ({ ...withExisting({ ...fingerprint, files: paths.length, suggestedName: suggestName(fingerprint) }, cameras), paths }))
+      .sort(byFiles),
+    unnamed: [...unnamed.values()].sort((a, b) => a.folder.localeCompare(b.folder) || b.paths.length - a.paths.length),
+    matched,
+  };
+};
+
 const cameraScan = async (cmd: Command): CmdReturn => {
-  const flags = parseArgs(cmd.args, { string: ['limit'] });
+  const flags = parseArgs(cmd.args, { string: ['limit', 'within'] });
   const limit = Math.max(parseInt((flags.limit as string) ?? String(DEFAULT_LIMIT), 10) || DEFAULT_LIMIT, 1);
 
   let cameras;
@@ -76,6 +169,24 @@ const cameraScan = async (cmd: Command): CmdReturn => {
   } catch (error) {
     await cmd.writeError(`camera-scan: ${error instanceof Error ? error.message : String(error)}\n`);
     return 1;
+  }
+
+  if (flags.within) {
+    let found: FolderScanResult;
+    try {
+      found = await scanFolder(cmd, resolve(cmd.cwd, flags.within), cameras);
+    } catch (error) {
+      await cmd.writeError(`camera-scan: ${flags.within}: ${error instanceof Error ? error.message : String(error)}\n`);
+      return 1;
+    }
+    if (cmd.json) {
+      await cmd.writeJSON(found);
+      return 0;
+    }
+    for (const proposal of found.proposals) await cmd.writeLn(proposalLine(proposal));
+    for (const group of found.unnamed) await cmd.writeLn(`  no camera named: ${countFiles(group.paths.length)} in ${group.folder}${group.source ? ` (${group.source})` : ''}`);
+    if (found.proposals.length + found.unnamed.length === 0) await cmd.writeLn(`Every picture and video in ${basename(found.within)} has its camera, or was answered for`);
+    return 0;
   }
 
   const vfs = cmd.sys.vfs;
@@ -164,11 +275,7 @@ const cameraScan = async (cmd: Command): CmdReturn => {
 
   await cmd.writeLn(`${result.proposals.length} unregistered camera(s):`);
   for (const proposal of result.proposals) {
-    const parts = [proposal.suggestedName];
-    if (proposal.serialNumber) parts.push(`[${proposal.serialNumber}]`);
-    parts.push(`${proposal.files} file${proposal.files === 1 ? '' : 's'}`);
-    if (proposal.existingPath) parts.push(`-> ${proposal.existingPath} (registered, missing this fingerprint)`);
-    await cmd.writeLn(`  ${parts.join(' ')}`);
+    await cmd.writeLn(proposalLine(proposal));
   }
   if (truncated) await cmd.writeLn(`(only the ${limit} with the most files are listed; raise --limit to see the rest)`);
 
@@ -178,10 +285,11 @@ const cameraScan = async (cmd: Command): CmdReturn => {
 cameraScan.spec = {
   name: 'camera-scan',
   effect: 'read' as const,
-  description: 'Propose cameras seen in media but not registered',
+  description: 'Propose cameras seen in media but not registered; with --within, also list the pictures and videos of a folder that name no camera',
   args: [],
   flags: [
-    { name: 'limit', type: 'string' as const, description: `max proposals to report (default ${DEFAULT_LIMIT})` },
+    { name: 'limit', type: 'string' as const, description: `max proposals to report (default ${DEFAULT_LIMIT}); not with --within` },
+    { name: 'within', type: 'path' as const, description: 'only the pictures and videos in this folder that no camera is linked to, every one listed' },
   ],
 };
 

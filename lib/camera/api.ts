@@ -8,6 +8,7 @@
  */
 
 import type { NodeOwnership } from '@ein/api';
+import type { StagingSource } from '@archive/staging/api';
 import type { TimelineEntry } from '@archive/timeline/api';
 
 /**
@@ -63,6 +64,30 @@ export type ScanResult = {
   matched: number;
   truncated: boolean;
 };
+
+/**
+ * Pictures and videos of one folder that no camera is linked to and whose metadata names none that
+ * could be matched, from one source, as their names or folders say (`source`, absent when they do not).
+ */
+export type UnnamedMedia = { folder: string; source?: Exclude<StagingSource, 'generic'>; paths: string[] };
+
+/**
+ * `camera-scan --within <folder>`: the pictures and videos in the tree there that no camera is linked
+ * to, read already, asked about by nobody: not those a person answered for (`cameraManual`) or put
+ * aside (`cameraDismissed`), nor screenshots. `proposals` are the unregistered cameras they name, the
+ * one with the most files first; `unnamed` those that name none; `matched` how many name a registered
+ * camera, which `camera-link` or `camera-relink` links.
+ */
+export type FolderScanResult = {
+  within: string;
+  registered: number;
+  proposals: (CameraProposal & { paths: string[] })[];
+  unnamed: UnnamedMedia[];
+  matched: number;
+};
+
+/** `camera-link --camera`, `--none` or `--clear`: how many files it was said of, and how many are linked to a camera (`cameraPath`, when one was named) after it. */
+export type CameraLinkByHandResult = { ok: true; cameraPath?: string; files: number; linked: number };
 
 /** One camera `camera-cover` linked a picture for; `replaced` is the target of the link it replaced. */
 export type CameraCoverResult = { path: string; cover: string; replaced?: string };

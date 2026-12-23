@@ -182,10 +182,10 @@ Deno.test({ name: 'staged near findings', sanitizeResources: false, sanitizeOps:
       assertEquals((await finding(a))?.where, 'inbox');
     });
 
-    await t.step('a look-alike made private is listed by none: staged or in the library, until it is not', async () => {
+    await t.step('a look-alike made hidden is listed by none: staged or in the library, until it is not', async () => {
       await vfs.update(ADMIN_ACCESS, b, { props: { mode: 0o700 | MODE_HIDDEN } });
       await record(b);
-      assertEquals(await peersOf(a), [], 'checked again with the one made private');
+      assertEquals(await peersOf(a), [], 'checked again with the one made hidden');
       await vfs.update(ADMIN_ACCESS, b, { props: { mode: 0o640 } });
       await record(b);
       assertEquals(await peersOf(a), [await idOf(b)]);

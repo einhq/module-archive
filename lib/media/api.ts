@@ -65,7 +65,7 @@ export type CameraRef = NodeRef & { make?: string; model?: string; owners: Owner
 export type FingerprintRef = { name: string; computedAt?: string; computedBy?: string };
 
 /**
- * Another form of the same picture kept under `<file>/versions/`: a camera RAW beside its JPEG, or
+ * Another form of the same picture or video kept under `<file>/versions/`: a camera RAW beside its JPEG, or
  * a copy `file-restore` made.
  */
 export type MediaVersion = {
@@ -73,6 +73,9 @@ export type MediaVersion = {
   path: string;
   mimetype?: string;
   size?: number;
+  /** Its own size in pixels, as stored, when known: an enlarged copy is larger than the file. */
+  width?: number;
+  height?: number;
   /** It has renditions of its own under `thumbnails/`, so a page can show it. */
   thumbnails?: true;
   /** A restored copy: how it was made. */

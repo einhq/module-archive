@@ -71,10 +71,5 @@ export const writeCache = async (vfs: Vfs, access: Access, path: string, value: 
   const folder = dirname(path);
   await ensureFolder(vfs, access, folder);
   await vfs.ensure(access, 'file', folder, basename(path), { props: { tier: 'volatile' }, attrs: { mimetype: 'application/json' } });
-  const handle = await vfs.open(access, path, { mode: 'w' });
-  try {
-    await handle.write(new TextEncoder().encode(JSON.stringify(value)));
-  } finally {
-    await handle.close();
-  }
+  await vfs.rewrite(access, path, () => JSON.stringify(value));
 };

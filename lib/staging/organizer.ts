@@ -523,18 +523,8 @@ const writeCheckpoint = async (vfs: Vfs, access: Access, albumsPath: string, own
       attrs: { [SUMMARY_ATTR]: summary, mimetype: 'application/json', size: 0 },
     });
   }
-  if (body) {
-    const bytes = encoder.encode(JSON.stringify(body));
-    const handle = await vfs.open(access, path, { mode: 'w' });
-    try {
-      await handle.write(bytes);
-    } finally {
-      await handle.close();
-    }
-    await vfs.update(access, path, { attrs: { [SUMMARY_ATTR]: summary, size: bytes.length } });
-  } else {
-    await vfs.update(access, path, { attrs: { [SUMMARY_ATTR]: summary } });
-  }
+  if (body) await vfs.rewrite(access, path, () => JSON.stringify(body));
+  await vfs.update(access, path, { attrs: { [SUMMARY_ATTR]: summary } });
 };
 
 /** A category's organizer summary from its checkpoint's attrs; null before its first run. */

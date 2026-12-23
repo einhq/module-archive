@@ -135,6 +135,24 @@ Deno.test({ name: 'album-profile', sanitizeResources: false, sanitizeOps: false 
       assertEquals(firstOfEachDay.size, 375);
       assert(JSON.stringify(profile).length <= 24 * 1024, `${JSON.stringify(profile).length} bytes`);
     });
+
+    await t.step('what lies in a hidden album is in its profile alone, not in that of an open one that links it', async () => {
+      const veiled = `${ALBUMS_ROOT}/veiled`;
+      const open = `${ALBUMS_ROOT}/open`;
+      for (const album of [veiled, open]) await cmd.shouldSucceed(`mknode -t album ${album} && mkdir ${album}/files`);
+      await cmd.shouldSucceed(`access-set ${veiled} --hide`);
+      // Put there once the album is hidden, it has no hidden bit of its own.
+      const kept = await photo(veiled, 'kept.jpg', '2017-03-01T10:00:00Z', 1);
+      await photo(open, 'shown.jpg', '2017-04-01T10:00:00Z', 2);
+      await cmd.shouldSucceed(`ln -s ${kept} ${open}/files/kept.jpg`);
+
+      // The pipeline that builds profiles sees hidden things.
+      await cmd.shouldSucceed('hidden on --password=admin');
+      await cmd.shouldSucceed(`album-profile ${veiled} ${open}`);
+      await cmd.shouldSucceed('hidden off');
+      assertEquals((await profileOf(veiled)).days, [['2017-03-01', 1]]);
+      assertEquals((await profileOf(open)).days, [['2017-04-01', 1]]);
+    });
   } finally {
     client.close();
     await testCtx.teardown();

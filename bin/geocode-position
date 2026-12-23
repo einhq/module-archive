@@ -4,6 +4,9 @@ import type { CmdReturn, Command } from '@ein/client';
 import { collectUnknownFlags, parseArgs, reportUnknownFlags, shq, STEP_EXIT_TEMPORARY } from '@ein/client';
 import { nominatimServers, NominatimUnavailableError, reverseNominatim } from '@archive/location/geocode';
 
+/** Rejects once the command is interrupted, and never settles otherwise. */
+const interruption = (cmd: Command): Promise<never> => new Promise((_, reject) => cmd.onInterrupt(() => reject(new Error('interrupted'))));
+
 const geocodePosition = async (cmd: Command): CmdReturn => {
   const unknown: string[] = [];
   const flags = parseArgs(cmd.args, {
@@ -77,18 +80,15 @@ const geocodePosition = async (cmd: Command): CmdReturn => {
 
   if (verbose) await cmd.writeLn(`Geocoding ${lat}, ${lng}...`);
 
-  // Call Nominatim reverse geocoding.
-  //
-  // The pacing and the 429 handling are the shared ones from @archive/location/geocode, not a
-  // local sleep: the 1 req/s policy belongs to the public instance, and the forward geocoder
-  // calls the same host. A counter of our own here would let the two of us issue two requests per
-  // second between us. `media-geocode` runs this once per GPS-bearing file, so an album of phone
-  // photos arrives as a burst; `reverseNominatim` answers photos of one place from one request.
-  // A server that is away or blocks us is waited for, not a failure of this picture.
+  // `reverseNominatim` paces the public instance, and answers photos of one place from one request.
+  // Its turn there can be minutes away, so an interrupted command stops waiting; the lookup goes on,
+  // and answers whoever asks about the place next. A server that is away or blocks us is waited
+  // for, not a failure of this picture.
   let result: Record<string, any>;
   try {
-    result = await reverseNominatim(nominatimServers(cmd.env.CFG_NOMINATIM_URL), lat, lng);
+    result = await Promise.race([reverseNominatim(nominatimServers(cmd.env.CFG_NOMINATIM_URL), lat, lng), interruption(cmd)]);
   } catch (error) {
+    if (cmd.interrupted) return 130;
     const message = error instanceof Error ? error.message : String(error);
     await cmd.writeError(`geocode-position: ${message}\n`);
     return error instanceof NominatimUnavailableError ? STEP_EXIT_TEMPORARY : 1;
@@ -105,9 +105,10 @@ const geocodePosition = async (cmd: Command): CmdReturn => {
   const houseNumber = address.house_number || '';
   const postcode = address.postcode || '';
   // The answer's own name is the place the point is at — a museum, a campsite — when it is one;
-  // for a point on a street or in a town it is only that street's or that town's name again.
+  // for a point on a street, or one known only to be in a town, a state or a country, it is only that
+  // name again.
   const name = typeof result.name === 'string' ? result.name.trim() : '';
-  const poi = name && name !== road && name !== city ? name : '';
+  const poi = [road, city, state, country].includes(name) ? '' : name;
   const displayName = result.display_name || '';
   const geocodedAt = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
 

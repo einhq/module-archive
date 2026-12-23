@@ -127,6 +127,9 @@ const escapeRegex = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]
 
 const namedFilterPattern = (name: string): RegExp => new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRegex(name)}(?=$|[^\\p{L}\\p{N}])`, 'iu');
 
+/** Whether `text` has `name` in it as whole words, case aside. */
+export const holdsName = (text: string, name: string): boolean => name.trim() !== '' && namedFilterPattern(name.trim()).test(text);
+
 /**
  * Remove model-proposed names from the semantic half of a query.
  *

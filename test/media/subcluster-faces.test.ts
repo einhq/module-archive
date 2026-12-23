@@ -129,7 +129,7 @@ Deno.test({
     });
 
     await t.step('--threshold trades group count for tightness', async () => {
-      const loose = await client.execJson<SubclusterResult>(`subcluster-faces ${person.path} --threshold -1`);
+      const loose = await client.execJson<SubclusterResult>(`subcluster-faces ${person.path} --threshold=-1`);
       assertEquals(loose.groups.length, 1, 'below the between-blob similarity everything is one person');
 
       const tight = await client.execJson<SubclusterResult>(`subcluster-faces ${person.path} --threshold 0.99999`);

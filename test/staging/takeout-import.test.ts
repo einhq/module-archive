@@ -13,7 +13,7 @@ import { POOLS_PATH } from '@ein/paths';
 import type { MediaSidecarsAnswer } from '@archive/media/api';
 import type { ExifExtractAnswer } from '@media/api';
 import { assertEquals } from '@std/assert';
-import { ADMIN_ACCESS, createTestContext, testCommands } from '@ein/testing';
+import { ADMIN_ACCESS, createTestContext, PATIENCE_MS, testCommands } from '@ein/testing';
 import { startStubEms } from '@ems/testing';
 import { TAKEOUT_ALBUM, TAKEOUT_ALBUM_TITLE, takeoutZip } from './fixtures/takeout.ts';
 
@@ -22,7 +22,7 @@ const testCtx = createTestContext({ modules: ['archive'], boot: true });
 const CATEGORY = '/home/admin/staging/files/google-photos';
 const BATCH = `${CATEGORY}/upload-2026-10-18`;
 
-async function waitFor(predicate: () => Promise<boolean>, what: string, timeoutMs = 30000): Promise<void> {
+async function waitFor(predicate: () => Promise<boolean>, what: string, timeoutMs = PATIENCE_MS): Promise<void> {
   const start = Date.now();
   while (!(await predicate())) {
     if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for ${what}`);

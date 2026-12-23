@@ -38,7 +38,7 @@ waits for rather than by a shared DAG:
    | ------------------------ | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
    | `media-interpret`        | `metadata.extracted`                                                                                   | pool `interpret` (1 cpu, priority 100)                                                                                               |
    | `media-camera`           | `metadata.interpreted` (has camera info)                                                               | inline                                                                                                                               |
-   | `media-geocode`          | `position.available`                                                                                   | inline                                                                                                                               |
+   | `media-geocode`          | `position.available`                                                                                   | pool `geocode` (the `geocoder` service, priority 20)                                                                                 |
    | `media-stills`           | `metadata.extracted` or `renditions.stale`, not `undecodable`                                          | pool `stills` (1 cpu, priority 60), then a video's hover clip `transcode` (1 cpu)                                                    |
    | `media-transcode`        | `metadata.extracted` or `renditions.stale` (video/audio), or `file.turned` (forced), not `undecodable` | pool `transcode` (2 cpu; the hover clip again when forced), then the storyboard `stills` (1 cpu) and the chapters `shots` (1 models) |
    | `media-camera-cover`     | `renditions.made` (video)                                                                              | inline                                                                                                                               |
@@ -123,6 +123,8 @@ waits for rather than by a shared DAG:
    speaking all search the vectors as an access that does not see hidden things (`withoutHidden`): a
    face on a hidden file has no vote. It may join a person, but starts none: `assign-faces` marks it
    `awaitsUnhide`, and the bridge announces it as `face.detected` again when its file's mode changes.
+   Voices are the same: `assign-speakers` and `cluster-voices` leave the voices of hidden recordings
+   out, and one that waits has its recording announced as `speakers.detected` again.
    `assign-faces` also declares `exclusive: person-mint`, so two faces of the same
    new person cannot each mint one — previously only the worker's concurrency
    prevented that, and only by accident.
@@ -651,7 +653,7 @@ waits for rather than by a shared DAG:
    `child-attached` / `child-detached` events (which carry the parent, so an album's level is two
    exact routing keys), from a file arriving in an imported album's `files/`, and — because an
    attachment fires long before the member can be placed — from the member's metadata, fingerprint
-   and retime, and from a change of who reads it (the event's `changedProps`: made private, or not),
+   and retime, and from a change of who reads it (the event's `changedProps`: made hidden, or not),
    one fact per album holding it (`containersOf`: hard-link parents plus softlink referrers). The pipeline runs `album-stack refresh`, then `album-span`, `album-cover` and
    `album-profile`; all no-op when nothing changed. `album-profile` keeps a library album's
    matching profile, its `.profile` child (`album-profile` node type): its members' times, days,
@@ -721,7 +723,9 @@ waits for rather than by a shared DAG:
    the model (`lib/search/names.ts`): a name that is one person is that person, one that is several
    is a partial name (`--subject-name person:…`, the union), and a name that matches nothing is
    reported as `unresolved` and searched as words; so is a kin word no proposed person carries,
-   since a relation is not a filter. A location with no node is geocoded to a Nominatim bounding
+   since a relation is not a filter. A location whose whole name the search has in it, around the name
+   the model proposed ("Malpas" in "the cottage at Malpas"), is that location, and none of its words
+   are left as the description. A location with no node is geocoded to a Nominatim bounding
    box, which is the useful shape for a country. The account of the result (`explain`) is in the
    language the search is written in, Swedish or English. Without a model the rules result stands,
    so a model server that is down may reduce name recognition but cannot take search offline. The
@@ -768,9 +772,19 @@ waits for rather than by a shared DAG:
       address (`requirePostcode`, recorded as `geocodeRelaxed`); the house number is not evidence
       when every street has a number 6.
 
-      The 1 req/s pacing lives in `nominatimSearch`, not in the loop over locations: pacing the caller
-      let those retries go out back-to-back and Nominatim answered **429 to 78 of 115 locations**. Only
-      the public instance is throttled: a server of one's own, and a loopback stub, have no limit.
+      Only the public instance is paced: a server of one's own, and a loopback stub, have no limit.
+      The pacing is by the request (`nominatimFetch`), not by the location or the picture, since a
+      lookup is several. Its policy allows one a second, and four a minute from a program that asks
+      for days, so `Pace` ([pace.ts](../lib/location/pace.ts)) lets a burst of 300 go a second apart
+      and the rest at four a minute, the burst coming back while nobody asks. A search or a typed
+      address goes ahead of the lookups nobody waits for (`background`: the pictures', the tracks',
+      `location-locate --all`) and waits a second at most for its turn.
+
+      A lookup can so wait minutes, which inside the engine would hold one of the few steps it runs
+      at once. The pictures' lookups and the tracks' stays are therefore jobs of the media pool,
+      kinds `geocode` and `track-places`, taken by the `geocoder` service. Its `checkCommand`,
+      `geocode-status`, warns on the system page while more than an hour of pictures waits for the
+      public server: how many, how long it can take, and the documentation on a server of one's own.
 
       `CFG_NOMINATIM_URL` lists the servers, from the one that covers least to the one that covers
       most: an installation's own with a country's map, then the public one. A point
@@ -1029,7 +1043,9 @@ stale. Because `vfs.update` merges, a re-extract writes **every derived attr, nu
 carry no fix; skipping an absent key would keep the previous bytes' answer. The manual overrides
 are the exception: with `angleManual` the file's `angle` is not written at all, and with
 `positionManual` the `location` child is neither rewritten from a GPS fix nor removed
-(`file-set-position` owns it). **Capture time.** A file carries one capture time, resolved from its sources and promoted onto
+(`file-set-position` owns it). `cameraManual` says a person chose the file's camera, or that none of
+the registered ones took it (`camera-link --camera`, `--none`): `camera-link` by exif and
+`camera-relink` without `--force` leave such a file, and `camera-link --clear` takes it back. **Capture time.** A file carries one capture time, resolved from its sources and promoted onto
 the node; the sources stay sources and nothing queries them. `whenManual` is what somebody typed
 (the precedent is `angleManual`), `metadata/exif.when.{device,gps}` is what the camera and the
 receiver said, and a camera's clock comes from its IANA `timezone` or, failing that, the
@@ -1472,6 +1488,10 @@ the camera operator talks; that voice is plainly someone else's, and the bar cat
 `media-speaker-assign` runs it
 once per recording when its voices are written and again when a face of the video changes person,
 on the CPU pool, under the `person-mint` exclusive key faces share.
+
+A voice of a hidden recording has no vote and is no part of the mean another voice is checked
+against. It may join a person, but one that would start somebody is marked `awaitsUnhide` instead,
+and its recording is announced as `media.speakers.detected` again when its mode changes.
 
 An automatic voice whose face disagrees with it — the face names someone else now, or names
 nobody where the decision leaned on it (`asdAssisted`) — is decided again as if new, and the

@@ -39,10 +39,18 @@
  * outcome stands, undecided included, so the order the evidence arrived in does not change who the
  * voice is. A person the voice leaves, unnamed and left holding nothing, is deleted. A voice a
  * person gave lines to (`file-set-speaker`) keeps who it is: they were given to who it was shown as.
+ *
+ * **Hidden recordings.** Recognition runs for everyone, so a voice of a recording that is hidden, or
+ * in a hidden album, decides nothing outside it: it never votes, is no part of the mean a voice is
+ * checked against, and never starts a person. It may still join a person other recordings' voices
+ * make, since only who sees the recording sees that. One that would have started somebody is marked
+ * `awaitsUnhide`, and is decided again once the recording is no longer hidden
+ * (`@archive/media/event-rules`).
  */
 
-import { type Command, NodeNotFoundError } from '@ein/client';
+import { type Command, NodeNotFoundError, withoutHidden } from '@ein/client';
 import { toText } from '@std/streams/to-text';
+import { isHiddenFile } from '@archive/media/face-assign';
 import { type FaceEdge, propagateLabels } from '@archive/media/face-cluster';
 import { createUnnamedPerson, NODE_TYPE_PERSON, releasePerson, voicesOf } from '@archive/people/person';
 import type { RegionAttrs } from '@archive/media/regions';
@@ -111,6 +119,7 @@ type SpeakerAssignReason =
   | 'skipped-taken'
   | 'skipped-unlike'
   | 'skipped-gate'
+  | 'skipped-hidden'
   | 'skipped-no-match';
 
 type SpeakerAssignResult = {
@@ -164,10 +173,11 @@ const unitVector = (values: number[]): number[] => {
 
 /**
  * Cosine similarity between a voiceprint and the mean of the person's other voices, or null when
- * they hold none with a stored vector.
+ * they hold none with a stored vector. Voices of hidden recordings are left out, whatever `access`
+ * sees.
  */
 const likenessToPerson = async (vfs: Vfs, access: Access, personId: string, speakerId: string, vector: Uint8Array): Promise<number | null> => {
-  const ids = (await voicesOf(vfs, access, personId)).map((v) => v.id).filter((id) => id !== speakerId);
+  const ids = (await voicesOf(vfs, withoutHidden(access), personId)).map((v) => v.id).filter((id) => id !== speakerId);
   if (ids.length === 0) return null;
   const decoder = new TextDecoder();
   const vectors = await vfs.getVectors(access, VOICE_EMBEDDING_TYPE, ids);
@@ -275,12 +285,13 @@ export const assignSpeakersForFile = async (
     const held = occ(attrs.personId) ? attrs.personId : null;
     const afresh = held !== null && faceDisagrees(attrs, region, opts.asdMinScore);
     if (held) taken.delete(held);
+    const settled = attrs.awaitsUnhide === true ? { awaitsUnhide: null } : {};
 
     const decide = async (): Promise<SpeakerAssignResult> => {
       const vector = await readVector(vfs, access, speakerPath);
       if (!vector) return undecided('skipped-no-vector');
 
-      const matches = await vfs.findSimilar(access, VOICE_EMBEDDING_TYPE, vector, opts.k, opts.voteThreshold);
+      const matches = await vfs.findSimilar(withoutHidden(access), VOICE_EMBEDDING_TYPE, vector, opts.k, opts.voteThreshold);
       const others = matches.filter((m) => !ownIds.has(m.id));
       const neighbours = others.length > 0 ? await vfs.getNodesByIds<SpeakerAttrs>(access, others.map((m) => m.id)) : new Map();
 
@@ -333,6 +344,7 @@ export const assignSpeakersForFile = async (
               personConfidence: winner.confidence,
               personAssignedAt: nowIso(),
               asdAssisted: asdUsed ? true : null,
+              ...settled,
             },
           });
         }
@@ -347,12 +359,19 @@ export const assignSpeakersForFile = async (
       // Enough voice to recognise someone known can be far too little to declare someone new on.
       if ((attrs.talkSeconds ?? 0) < opts.minCreateSeconds) return undecided('skipped-gate');
 
+      if (await isHiddenFile(vfs, access, filePath)) {
+        // One that keeps the person it holds waits for nothing.
+        const waits = held === null || afresh;
+        if (!opts.dryRun && waits && attrs.awaitsUnhide !== true) await vfs.update(access, speakerPath, { attrs: { awaitsUnhide: true } });
+        return undecided('skipped-hidden');
+      }
+
       if (opts.dryRun) return { speakerPath, speakerId, personId: null, created: true, confidence: 0, reason: 'created' };
 
       const person = await createUnnamedPerson(vfs, access, { createdBy: 'assign-speakers', origin: 'voice' });
       try {
         await vfs.update(access, speakerPath, {
-          attrs: { personId: person.id, personSource: 'auto', personConfidence: null, personAssignedAt: nowIso(), asdAssisted: null },
+          attrs: { personId: person.id, personSource: 'auto', personConfidence: null, personAssignedAt: nowIso(), asdAssisted: null, ...settled },
         });
       } catch (error) {
         // The voice went before it was given the person: the person minted for it holds nothing.

@@ -19,7 +19,7 @@
  * a region with no face embedding, drawn by hand or too poor to keep its vector — counts as of
  * unknown pose whatever it stores.
  *
- * A face in hidden media (`isHiddenMode`) is never picked: the cover stands for the person
+ * A face in hidden media (`withoutHidden`) is never picked: the cover stands for the person
  * to everyone who reads them.
  *
  * An explicit cover is never replaced. A cover is replaced when its target no longer resolves,
@@ -33,13 +33,13 @@
  */
 
 import { type Access, faceEmbeddingsOf, type FaceNodeAttrs, isUnnamed, type PersonNodeAttrs, regionsOf, type Vfs } from '@archive/people/person';
-import { isHiddenMode, setCover } from '@ein/client';
+import { setCover, withoutHidden } from '@ein/client';
 
 import { COVER_LINK_NAME } from '@ein/paths';
 import { FACE_CROP_NAME } from '@archive/media/face-crop';
 
-/** A region crop path, `<image>/regions/<region>/image.avif`, split into its region and image. */
-const FACE_CROP_PATH = /^((.*)\/regions\/[^/]+)\/image\.avif$/;
+/** A region crop path, `<image>/regions/<region>/image.avif`, with its region. */
+const FACE_CROP_PATH = /^(.*\/regions\/[^/]+)\/image\.avif$/;
 
 /** A detection below this is often a profile, a poster or a pattern in the wallpaper. */
 const CONFIDENT_DETECTION = 0.7;
@@ -73,11 +73,8 @@ type WritePersonCoverOptions = {
 /** The owner-side result of one `writePersonCover`. */
 export type PersonCoverResult = { path: string; cover: string; replaced?: string };
 
-/** The region a crop was cut from and its image, or undefined when the path is not a region crop. */
-const faceOfCrop = (target: string): { face: string; image: string } | undefined => {
-  const match = FACE_CROP_PATH.exec(target);
-  return match ? { face: match[1], image: match[2] } : undefined;
-};
+/** The region a crop was cut from, or undefined when the path is not a region crop. */
+const faceOfCrop = (target: string): string | undefined => FACE_CROP_PATH.exec(target)?.[1];
 
 /**
  * Where the current cover points, and whether it still stands for this person.
@@ -87,6 +84,7 @@ const faceOfCrop = (target: string): { face: string; image: string } | undefined
  * target — a whole photo set by hand, a legacy cover — is kept.
  */
 const currentCover = async (vfs: Vfs, access: Access, personPath: string, personId: string): Promise<{ target?: string; usable: boolean; auto: boolean }> => {
+  const everyones = withoutHidden(access);
   let target: string | undefined;
   let auto = false;
   try {
@@ -98,16 +96,16 @@ const currentCover = async (vfs: Vfs, access: Access, personPath: string, person
   }
   if (!target) return { usable: false, auto };
   try {
-    const node = await vfs.get(access, target);
-    if (node.type !== 'file' || isHiddenMode(node.props.mode)) return { target, usable: false, auto };
+    const node = await vfs.get(everyones, target);
+    if (node.type !== 'file') return { target, usable: false, auto };
   } catch {
     return { target, usable: false, auto };
   }
-  const crop = faceOfCrop(target);
-  if (!crop) return { target, usable: true, auto };
+  const face = faceOfCrop(target);
+  if (!face) return { target, usable: true, auto };
   try {
-    const [faceNode, image] = await Promise.all([vfs.get<CoverFaceAttrs>(access, crop.face), vfs.get(access, crop.image)]);
-    return { target, usable: faceNode.attrs.personId === personId && !isHiddenMode(image.props.mode), auto };
+    const faceNode = await vfs.get<CoverFaceAttrs>(everyones, face);
+    return { target, usable: faceNode.attrs.personId === personId, auto };
   } catch {
     return { target, usable: false, auto };
   }
@@ -134,8 +132,7 @@ const faceSize = (box: FaceBox | undefined, image: ImageAttrs | undefined): numb
 
 /**
  * The person's faces, best cover first: human-assigned, alone in the photo, confidently
- * detected, facing the camera, largest. A face in a photo that is hidden media, or that `access`
- * may not read, is left out.
+ * detected, facing the camera, largest. A face in a photo that `access` may not read is left out.
  *
  * One query for the regions, one batched child lookup for which are faces and one batched read
  * for their images, whatever the count.
@@ -149,7 +146,7 @@ const rankFaces = async (vfs: Vfs, access: Access, personId: string): Promise<st
   const ranked = rows.flatMap((row) => {
     const attrs = row.node.attrs as CoverFaceAttrs;
     const photo = attrs.fileId ? images.get(attrs.fileId) : undefined;
-    if (attrs.fileId && (!photo || isHiddenMode(photo.props.mode))) return [];
+    if (attrs.fileId && !photo) return [];
     const image = photo?.attrs;
     return [{
       path: row.absPath,
@@ -204,7 +201,7 @@ export const writePersonCover = async (
   const current = await currentCover(vfs, access, personPath, node.id);
   if (current.usable && !(repick && current.auto)) return undefined;
 
-  const cover = await pickFaceCover(vfs, access, node.id);
+  const cover = await pickFaceCover(vfs, withoutHidden(access), node.id);
   if (!cover) return undefined;
   // A repick that lands where it already was writes nothing.
   if (current.usable && cover === current.target) return undefined;

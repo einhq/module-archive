@@ -11,7 +11,7 @@ import type { MediaResolveTimeResult as Result } from '@archive/media/api';
 
 const testCtx = createTestContext({ modules: ['archive'] });
 
-type Times = { takenAt?: string; takenAtUtc?: string; takenAtSource?: string; whenManual?: string };
+type Times = { takenAt?: string; takenAtUtc?: string; takenAtSource?: string; takenAtQualifier?: string; whenManual?: string };
 
 Deno.test({
   name: 'media-resolve-time',
@@ -79,6 +79,18 @@ Deno.test({
       assertEquals(attrs.takenAt, '1975');
       assertEquals(attrs.takenAtSource, 'manual');
       assertEquals(attrs.takenAtUtc?.length, 20);
+    });
+
+    await t.step('a paired sidecar dates its file, and a date it gives as approximate is about then', async () => {
+      await media('/shots/scan.jpg', { device: parts('2015-07-25T14:03:11') });
+      await client.exec('echo {} > /shots/scan.jpg/sidecar');
+      await vfs.update(ADMIN_ACCESS, '/shots/scan.jpg/sidecar', {
+        attrs: { sidecar: { kind: 'xmp', wallClock: '1975', approximate: true, pairedAt: '2020-01-01T00:00:00Z' } },
+      });
+      await cmd.shouldSucceed('media-resolve-time');
+
+      const attrs = await attrsOf('/shots/scan.jpg');
+      assertEquals([attrs.takenAt, attrs.takenAtSource, attrs.takenAtQualifier], ['1975', 'sidecar', 'about']);
     });
 
     await t.step('an exif node written before `when` existed is left alone', async () => {

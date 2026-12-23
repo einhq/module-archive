@@ -240,6 +240,21 @@ const signsOf = (seen: Seen): Sign[] => {
   return signs;
 };
 
+/**
+ * The source a file's name says it came from, else the one the nearest folder it lies in does
+ * (`path` is read as far up as it is given), or undefined when neither has a source's marks.
+ */
+export const sourceByName = (path: string): Source | undefined => {
+  const name = basename(path);
+  const named = NAME_MARKS.find((mark) => mark.pattern.test(name));
+  if (named) return named.source;
+  for (let folder = path.slice(0, -name.length - 1); folder; folder = folder.slice(0, Math.max(folder.lastIndexOf('/'), 0))) {
+    const mark = FOLDER_MARKS.find((each) => each.pattern.test(folder));
+    if (mark) return mark.source;
+  }
+  return undefined;
+};
+
 /** What a folder looks like, from what was read of it. */
 const classify = (seen: Seen): { source: StagingSource; confidence: StagingDetectionConfidence; evidence: string[] } => {
   const signs = signsOf(seen);

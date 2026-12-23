@@ -3,7 +3,7 @@
  * beside it as its `.profile` child (an `album-profile` node holding `attrs.albumProfile`).
  *
  * A profile summarises the album's members (`albumMembers`' rules: the album's own media, or its
- * `files/` directory's, and the files it links) but hidden media (`isHiddenMode`), as it is
+ * `files/` directory's, and the files it links) but hidden media (`withoutHidden`), as it is
  * there for everyone who reads the album: their capture instants and days, where they were taken
  * (0.01° cells and linked locations), who is in them, and up to four member picture vectors
  * that stand for how the album looks — the members nearest the centres of a short k-means over at
@@ -17,7 +17,7 @@
  */
 import { resolve } from '@std/path';
 import type { Command, Node, NodeChildEntry } from '@ein/client';
-import { isHiddenMode, isOriginalMedia } from '@ein/client';
+import { isOriginalMedia, withoutHidden } from '@ein/client';
 import type { AlbumProfile } from '@archive/media/api';
 import { PICTURE_DIR } from '@media/pictures';
 import { NON_MEMBER_LINK_NAMES } from '@archive/media/types';
@@ -411,8 +411,9 @@ const messageOf = (error: unknown): string => error instanceof Error ? error.mes
 /**
  * The members of each of `albums` by `albumMembers`' rules but hidden media, and each one's stored profile: their
  * listings in one read, the `files/` directories of those that keep their media there in a
- * second, and the files they link in one more (`nodesAt`). An album that cannot be listed is
- * answered with why.
+ * second, the files they link in one more (`nodesAt`), and which of it all is hidden in a last one:
+ * a hidden album, read only by those who see hidden nodes, keeps its hidden media. An album that
+ * cannot be listed is answered with why.
  */
 const listAlbums = async (vfs: Vfs, access: Access, albums: ProfiledAlbum[]): Promise<Listed[]> => {
   const first = await vfs.childrenMany(access, albums.map((album) => album.path), { follow: false });
@@ -447,7 +448,7 @@ const listAlbums = async (vfs: Vfs, access: Access, albums: ProfiledAlbum[]): Pr
   const linked = targets.length > 0 ? await nodesAt(vfs, access, [...new Set(targets)]) : new Map<string, Node>();
   for (const listing of listings) {
     const members = new Map<string, Node>();
-    const member = (node: Node | undefined): node is Node => node !== undefined && isOriginalMedia(node) && !isHiddenMode(node.props.mode);
+    const member = (node: Node | undefined): node is Node => node !== undefined && isOriginalMedia(node);
     for (const entry of listing.entries) {
       if (entry.node.props.softlink) {
         if (NON_MEMBER_LINK_NAMES.includes(entry.name)) continue;
@@ -457,6 +458,11 @@ const listAlbums = async (vfs: Vfs, access: Access, albums: ProfiledAlbum[]): Pr
     }
     out.push({ album: listing.album, members: [...members.values()], ...(listing.previous ? { previous: listing.previous } : {}) });
   }
+  const everyones = withoutHidden(access);
+  if (everyones === access) return out;
+  const read = out.flatMap((each) => 'error' in each ? [] : [each]);
+  const shown = await vfs.getNodesByIds(everyones, [...new Set(read.flatMap((each) => [each.album.id, ...each.members.map((member) => member.id)]))]);
+  for (const each of read) if (shown.has(each.album.id)) each.members = each.members.filter((member) => shown.has(member.id));
   return out;
 };
 

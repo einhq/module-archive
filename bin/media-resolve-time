@@ -2,11 +2,11 @@
 /**
  * media-resolve-time — re-resolve media originals' capture times from what is already stored.
  *
- * The repair pass for files dated under other rules than the current ones. It reads each
- * original's `whenManual` and its exif child's normalized `when`, runs
- * `@archive/media/capture-resolve` over them, and writes `takenAt` / `takenAtUtc` /
- * `takenAtSource`, and `digitized` for a file whose camera is a digitizer, where they differ from
- * what the rules give:
+ * The repair pass for files dated under other rules than the current ones, or in another archive
+ * zone (`TZ`). It reads each original's `whenManual`, its exif child's normalized `when` and its
+ * paired sidecar, runs `@archive/media/capture-resolve` over them, and writes `takenAt` /
+ * `takenAtUtc` / `takenAtSource` / `takenAtQualifier`, and `digitized` for a file whose camera is a
+ * digitizer, where they differ from what the rules give:
  *
  * - an offset reaches `takenAt` only where one can be established, since a range query compares
  *   the attr as bytes;
@@ -16,7 +16,7 @@
  * - a file with no `takenAtUtc` gets one.
  *
  * **No exiftool and no file reads.** `metadata/exif` already holds the normalized `when` block —
- * that is what it is for — so a whole-corpus pass is one query walk plus two node reads per
+ * that is what it is for — so a whole-corpus pass is one query walk plus three node reads per
  * file, where `media-reindex` would read every file again (ein/core#118).
  *
  * `--dry-run` reports the delta and writes nothing.
@@ -32,6 +32,7 @@ import type { AttrCondition, CmdReturn, Command, NodeAttrs, NodeQueryCursor, Nod
 import { collectUnknownFlags, NOT_DERIVED, parseArgs, reportUnknownFlags, SYSTEM_TIME_ZONE } from '@ein/client';
 import type { MediaResolveTimeResult } from '@archive/media/api';
 import { isValidGpsDate, resolveTime, timeAttrs, whenFromExifAttrs } from '@archive/media/capture-resolve';
+import { readSidecar, sidecarTime } from '@archive/media/paired-sidecar';
 import { type CameraClock, clockForFile, clockSources, NO_CAMERA_CLOCK } from '@archive/camera/camera-zone';
 import { resolve } from '@std/path';
 
@@ -113,16 +114,18 @@ const mediaResolveTime = async (cmd: Command): CmdReturn => {
       if (verbose) await cmd.writeLn(`${row.absPath}: ${gpsVerdict.reason}`);
     }
 
+    const sidecar = sidecarTime(await readSidecar(vfs, access, row.absPath));
     const resolved = resolveTime({
       manual: str(attrs.whenManual),
       gps: when.gps,
       camera: when.device,
       ...clockSources(clock, SYSTEM_TIME_ZONE),
+      ...(sidecar ? { sidecar } : {}),
     });
 
     if (
       str(attrs.takenAt) === resolved?.takenAt && str(attrs.takenAtUtc) === resolved?.takenAtUtc && str(attrs.takenAtSource) === resolved?.takenAtSource &&
-      (attrs.digitized === true) === (clock.digitizer === true)
+      str(attrs.takenAtQualifier) === resolved?.takenAtQualifier && (attrs.digitized === true) === (clock.digitizer === true)
     ) {
       untouched++;
       return;
@@ -189,7 +192,7 @@ const mediaResolveTime = async (cmd: Command): CmdReturn => {
 mediaResolveTime.spec = {
   name: 'media-resolve-time',
   effect: 'write' as const,
-  description: "Re-resolve media originals' capture times from their stored exif and manual sources",
+  description: "Re-resolve media originals' capture times from their stored exif, sidecar and manual sources",
   args: [],
   flags: [
     { name: 'dry-run', dryRun: true, type: 'bool' as const, description: 'report what would change, write nothing' },

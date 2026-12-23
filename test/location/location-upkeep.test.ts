@@ -11,11 +11,11 @@
 import { QUEUES_PATH } from '@ein/paths';
 import { ALBUMS_ROOT, LOCATIONS_ROOT } from '@archive/paths';
 import { assertEquals } from '@std/assert';
-import { ADMIN_ACCESS, createTestContext } from '@ein/testing';
+import { ADMIN_ACCESS, createTestContext, PATIENCE_MS } from '@ein/testing';
 
 const testCtx = createTestContext({ modules: ['archive'], boot: true });
 
-async function waitFor(predicate: () => Promise<boolean>, what: string, timeoutMs = 30000): Promise<void> {
+async function waitFor(predicate: () => Promise<boolean>, what: string, timeoutMs = PATIENCE_MS): Promise<void> {
   const start = Date.now();
   while (!(await predicate())) {
     if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for ${what}`);

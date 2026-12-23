@@ -1,6 +1,6 @@
 /**
- * What may be done to the file the lightbox shows: edit it, share it, put it in an album, draw its
- * faces, write its text or subtitles, restore it, remove a blemish, turn or mirror it. The floating
+ * What may be done to the file the lightbox shows: edit it, share it, put it in an album, say which camera took
+ * it, draw its faces, write its text or subtitles, restore it, remove a blemish, turn or mirror it. The floating
  * toolbar shows them as icons over the picture and holds the dialogs they open. A restored copy
  * shown beside the picture (`useRestoredCompare`) is also the details panel's, from its versions.
  */
@@ -12,8 +12,10 @@ import type { MediaVersion, OrientationChange, UseMediaDetailsResult } from '../
 import { MediaEditModal } from './MediaEditModal.tsx';
 import { RESTORABLE, RestoreDialog } from './RestoreDialog.tsx';
 import { RestoredCompare } from './RestoredCompare.tsx';
+import { RestoreVideosDialog } from './RestoreVideosDialog.tsx';
 import { BlemishDialog } from './BlemishDialog.tsx';
 import { useAddToAlbum } from './AddToAlbumAction.tsx';
+import { CameraDialog } from './SetCameraAction.tsx';
 
 /** One action: a toolbar icon. `checked` marks a mode that is on. */
 type FileAction = { key: string; icon: string; label: string; onClick: () => void; disabled?: boolean; checked?: boolean };
@@ -122,6 +124,7 @@ export function useFileActions(options: FileActionsOptions): FileActions {
   const [editing, setEditing] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [blemishing, setBlemishing] = useState(false);
+  const [choosingCamera, setChoosingCamera] = useState(false);
   const { restored, dialog: compareDialog, open: comparing } = useRestoredCompare({ media, result, canEdit });
   const album = useAddToAlbum(addToAlbumPath ? [addToAlbumPath] : [], reportError);
   const [shownPath, setShownPath] = useState(media.path);
@@ -130,9 +133,11 @@ export function useFileActions(options: FileActionsOptions): FileActions {
     setEditing(false);
     setRestoring(false);
     setBlemishing(false);
+    setChoosingCamera(false);
   }
 
   const restorable = canEdit && media.type === 'photo' && RESTORABLE.has(details?.mimetype ?? '');
+  const restorableVideo = canEdit && media.type === 'video' && Boolean(details);
   const actions: FileAction[] = [];
   if (canEdit) {
     actions.push({ key: 'edit', icon: 'pencil', label: 'Edit', disabled: !details, onClick: () => setEditing(true) });
@@ -150,6 +155,9 @@ export function useFileActions(options: FileActionsOptions): FileActions {
     }
   }
   if (addToAlbumPath) actions.push({ key: 'album', icon: 'library-plus', label: 'Add to album', onClick: album.open });
+  if (canEdit && (media.type === 'photo' || media.type === 'video')) {
+    actions.push({ key: 'camera', icon: 'camera', label: 'Camera…', disabled: !details, onClick: () => setChoosingCamera(true) });
+  }
   if (canEdit && !mobile && (media.type === 'photo' || media.type === 'video') && onAddFace) {
     actions.push({ key: 'faces', icon: 'user-square-rounded', label: 'Edit faces', checked: addingFace, onClick: onAddFace });
   }
@@ -159,7 +167,7 @@ export function useFileActions(options: FileActionsOptions): FileActions {
   if (canEdit && onEditSubtitles) {
     actions.push({ key: 'subtitles', icon: 'badge-cc', label: details?.hasTranscript ? 'Edit subtitles' : 'Add subtitles', disabled: !details, onClick: onEditSubtitles });
   }
-  if (restorable) actions.push({ key: 'restore', icon: 'wand', label: 'Restore…', onClick: () => setRestoring(true) });
+  if (restorable || restorableVideo) actions.push({ key: 'restore', icon: 'wand', label: 'Restore…', onClick: () => setRestoring(true) });
   if (restorable && details?.width && details.height) actions.push({ key: 'blemish', icon: 'brush', label: 'Remove a blemish…', onClick: () => setBlemishing(true) });
   if (canEdit && canOrient) {
     actions.push({ key: 'rotate-left', icon: 'rotate-2', label: 'Rotate left', disabled: orienting, onClick: () => void onTurn({ rotate: 'ccw' }) });
@@ -177,11 +185,13 @@ export function useFileActions(options: FileActionsOptions): FileActions {
   const dialogs = (
     <>
       {addToAlbumPath && album.dialog}
+      <RestoreVideosDialog opened={restoring && restorableVideo} onClose={() => setRestoring(false)} paths={[media.path]} onQueued={() => void result.refetch()} />
       <RestoreDialog
-        opened={restoring}
+        opened={restoring && restorable}
         onClose={() => setRestoring(false)}
         path={media.path}
         digitized={details?.digitized}
+        size={details ?? media}
         onRestored={restored(media.path)}
       />
       {blemishing && details?.width && details.height && (
@@ -197,6 +207,7 @@ export function useFileActions(options: FileActionsOptions): FileActions {
         />
       )}
       {compareDialog}
+      {choosingCamera && <CameraDialog paths={[media.path]} current={details?.camera?.path} onClose={() => setChoosingCamera(false)} onDone={() => void result.refetch()} />}
       {details && (
         <MediaEditModal
           opened={editing}
@@ -210,5 +221,5 @@ export function useFileActions(options: FileActionsOptions): FileActions {
   );
 
   const sharing = accessModalPath.value === media.path;
-  return { actions, dialogs, layer: editing || restoring || blemishing || comparing || sharing || album.opened };
+  return { actions, dialogs, layer: editing || restoring || blemishing || choosingCamera || comparing || sharing || album.opened };
 }

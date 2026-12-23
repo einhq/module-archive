@@ -6,7 +6,7 @@
  */
 
 import { CAMERAS_ROOT, LOCATIONS_ROOT, PEOPLE_ROOT } from '@archive/paths';
-import type { ScanResult } from '@archive/camera/api';
+import type { FolderScanResult, ScanResult } from '@archive/camera/api';
 import type { TrackHomes } from '@archive/location/api';
 import { assertEquals } from '@std/assert';
 import { ADMIN_ACCESS } from '@ein/testing';
@@ -167,6 +167,41 @@ Deno.test({
       const one = await client.execJson<ScanResult>('camera-scan --limit 1');
       assertEquals(one.proposals.length, 1);
       assertEquals(one.truncated, true);
+    });
+
+    await t.step('camera-scan --within lists what no camera is linked to in a folder: unregistered cameras, and files that name none by folder and source', async () => {
+      const inbox = '/inbox/box';
+      await client.exec(`mkdir -p ${inbox}/WhatsApp ${inbox}/trip`);
+      const read = { indexedAt: '2020-01-01T00:00:00Z' };
+      const file = async (path: string, exif: Record<string, unknown>, attrs: Record<string, unknown> = {}) => {
+        await media(path, exif);
+        await vfs.update(ADMIN_ACCESS, path, { attrs: { ...read, ...attrs } });
+      };
+      await file(`${inbox}/trip/a.jpg`, { deviceinfo: { make: 'Exempel', model: 'Zoom 3' } });
+      await file(`${inbox}/trip/b.jpg`, { deviceinfo: { make: 'Exempel', model: 'Zoom 3' } });
+      await file(`${inbox}/trip/c.jpg`, { deviceSerialNumber: 'SER-1' });
+      await file(`${inbox}/trip/d.jpg`, {});
+      // Half a fingerprint can match no camera, so it names none.
+      await file(`${inbox}/trip/e.jpg`, { deviceinfo: { make: 'Exempel' } });
+      await file(`${inbox}/trip/IMG-20190614-WA0001.jpg`, {});
+      await file(`${inbox}/WhatsApp/f.jpg`, {});
+      await file(`${inbox}/trip/Screenshot_20190614.png`, {}, { mimetype: 'image/png' });
+      await file(`${inbox}/trip/g.mp3`, {}, { mimetype: 'audio/mpeg' });
+      await file(`${inbox}/trip/linked.jpg`, {}, { cameraPath: `${CAMERAS_ROOT}/Canon_EOS_5D_Mark_III` });
+      await file(`${inbox}/trip/none.jpg`, {}, { cameraManual: true });
+      await file(`${inbox}/trip/aside.jpg`, {}, { cameraDismissed: true });
+
+      const scan = await client.execJson<FolderScanResult>(`camera-scan --within ${inbox}`);
+      assertEquals(scan.proposals.map(({ suggestedName, files, paths }) => ({ suggestedName, files, paths })), [
+        { suggestedName: 'Exempel Zoom 3', files: 2, paths: [`${inbox}/trip/a.jpg`, `${inbox}/trip/b.jpg`] },
+      ]);
+      assertEquals(scan.unnamed, [
+        { folder: `${inbox}/trip`, paths: [`${inbox}/trip/d.jpg`, `${inbox}/trip/e.jpg`] },
+        { folder: `${inbox}/trip`, source: 'messaging', paths: [`${inbox}/trip/IMG-20190614-WA0001.jpg`] },
+        { folder: `${inbox}/WhatsApp`, source: 'messaging', paths: [`${inbox}/WhatsApp/f.jpg`] },
+      ]);
+      assertEquals(scan.matched, 1);
+      await client.exec('rm -r /inbox');
     });
 
     await t.step('a proposal naming a registered camera points back at it', async () => {

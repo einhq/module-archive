@@ -1,11 +1,10 @@
-import { categoryPath, parseStagedPath } from '@archive/staging/paths';
+import { categoryPath, categorySlug, freeSlug, parseStagedPath } from '@archive/staging/paths';
 import { CommandForm, type FormField, type FormValues } from '@ein/ui/components';
 import { shq } from '@ein/ui/lib';
 import { currentUser } from '@ein/ui/signals';
 import { useSignals } from '@preact/signals-react/runtime';
 import { useSearchParams } from 'react-router-dom';
 import { useStagingStatus } from '../hooks/useStagingStatus.ts';
-import { categorySlug, freeSlug } from '../lib/overview.ts';
 
 /** The shell's dialog takes its frame from here; as a page, this is its heading. */
 export const handle = { title: 'New category', icon: 'folder-plus', pattern: 'staging', dialogSize: 'md', signedIn: true };

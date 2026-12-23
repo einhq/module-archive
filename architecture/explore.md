@@ -107,11 +107,11 @@ model ranks as it (`label-model show`; only a word's, or one measured as learnab
 the rejections the next training learns from. It is closed until asked for, except for a label
 nothing carries yet, such as a suggested word from Things, where the suggestions are all there is.
 The **Map's** box narrows what is drawn _inside the current viewport_. `find-within` resolves the
-filters to a set of media ids once per query (`filterIds`) and every hit is then a membership test —
-ids rather than paths because a clustered answer already knows the file above each hit by id, and
+filters to a set of media ids once per query (`filterIds`), which the grid takes as the owners to
+count (`ownerIds`) and the flat answer tests each hit's file against — ids rather than paths, since
 comparing on paths would mean resolving one per hit, which is the cost clustering exists to avoid.
-A cell of several pictures is drawn as a pile: one of them (`find-within --covers` gives each cell its
-first member as `cover`, one more path a cell in the batch the lone pictures already resolve), a
+A cell of several pictures is drawn as a pile: one of them (`find-within --covers` gives each cell
+one member as `cover`, one more path a cell in the batch the lone pictures already resolve), a
 frame behind it and the count on a pill (`pileIcon`); a lone picture stays a thumbnail. A button in
 the map's corner lists every picture in the view, in the same full-screen `MediaTimeline` dialog a
 pile opens, over the viewport's box instead of the cell's.
@@ -566,10 +566,10 @@ both and shows All. Media and locations come from one
 `find-within` per viewport, **clustered by the server**: the page sends `--cell`, a grid size in
 degrees derived from its zoom (only the client knows what a degree is worth in pixels), and gets
 back one row per occupied cell — `{key, lat, lng, count}`, plus a resolved path only for a cell
-holding a single picture, because that is the only one drawn as a picture. A count costs a
-bounding-box scan and nothing else, so the viewport has no cap; it used to ask for a flat 400 hits,
-which the registry truncated before anything was ranked, so every zoom level got a different
-arbitrary few hundred and the rest flickered in and out. Clicking a count opens the pictures behind
+holding a single picture, because that is the only one drawn as a picture. The store counts the cells
+in one query (`vfs.gridWithin`), with the date window, the filters' media ids, the unlisted trees and
+what the reader may reach in it, so no picture is read to be counted and the viewport has no cap.
+Clicking a count opens the pictures behind
 it — the page derives the cell's own bounds from the key the server grouped it under. Clicking never
 zooms: the map's own controls do that, and guessing which of the two a click meant got it wrong
 either way.

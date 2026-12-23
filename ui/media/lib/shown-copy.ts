@@ -2,7 +2,7 @@ import { bumpDerivativeVersion, shq } from '@ein/ui/lib';
 import { execCommand, type MediaItem } from '@ein/ui/signals';
 
 /** `url` asking for the file's own rendition, not the copy it may be shown as. */
-const own = (url: string): string => url && `${url}${url.includes('?') ? '&' : '?'}original`;
+export const own = (url: string): string => url && `${url}${url.includes('?') ? '&' : '?'}original`;
 
 /**
  * `item` as the picture's own renditions show it. A file can be shown as a restored copy among its

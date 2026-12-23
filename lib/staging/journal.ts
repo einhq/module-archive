@@ -63,17 +63,8 @@ export type JournalEntry = { id: string; path: string; attrs: StagingJournalAttr
 /** What a decision says of itself when its entry is made; the rest is the journal's. */
 export type JournalDraft = Omit<StagingJournalAttrs, 'inbox' | 'at' | 'state' | 'undoneAt'>;
 
-const encoder = new TextEncoder();
-
 const writeBody = async (vfs: Vfs, access: Access, path: string, plan: StagingUndoPlan): Promise<void> => {
-  const bytes = encoder.encode(JSON.stringify(plan));
-  const handle = await vfs.open(access, path, { mode: 'w' });
-  try {
-    await handle.write(bytes);
-  } finally {
-    await handle.close();
-  }
-  await vfs.update(access, path, { attrs: { size: bytes.length } });
+  await vfs.rewrite(access, path, () => JSON.stringify(plan));
 };
 
 /**

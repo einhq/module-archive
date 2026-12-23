@@ -1,8 +1,9 @@
 import { CAMERAS_ROOT } from '@archive/paths';
 import { useCallback, useEffect, useState } from 'react';
 import { execCommand } from '@ein/ui/signals';
-import { NodeChildEntry, NodeOwnership, shq } from '@ein/ui/lib';
-import type { CameraProposal, RelinkResult, ScanResult } from '@archive/camera/api';
+import { NodeChildEntry, NodeOwnership } from '@ein/ui/lib';
+import type { CameraProposal, ScanResult } from '@archive/camera/api';
+import { adoptProposal } from '../lib/link-camera.ts';
 export type { CameraProposal } from '@archive/camera/api';
 
 export { CAMERAS_ROOT };
@@ -118,17 +119,9 @@ export function useCameras(): UseCamerasResult {
   }, []);
 
   const adopt = useCallback(async (proposal: CameraProposal): Promise<number> => {
-    if (!proposal.existingPath) return 0;
-    const path = proposal.existingPath;
-
-    const parts: string[] = [];
-    if (proposal.make) parts.push(`--make ${shq(proposal.make)}`);
-    if (proposal.model) parts.push(`--model ${shq(proposal.model)}`);
-    if (proposal.serialNumber) parts.push(`--serial ${shq(proposal.serialNumber)}`);
-    // Writing the fingerprint links the files already in the archive that carry it.
-    const result: { relink?: RelinkResult } = parts.length > 0 ? await execCommand<{ relink?: RelinkResult }>(`camera-update ${shq(path)} ${parts.join(' ')}`) : {};
+    const linked = await adoptProposal(proposal);
     await Promise.all([fetchCameras(), runScan()]);
-    return result.relink?.linked ?? 0;
+    return linked;
   }, [fetchCameras, runScan]);
 
   return { cameras, loading, error, refetch: fetchCameras, scan, scanning, scanError, runScan, adopt };

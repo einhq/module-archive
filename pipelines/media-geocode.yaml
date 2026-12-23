@@ -11,6 +11,11 @@ steps:
   geocode:
     command: geocode-position $NODE_PATH
     description: Reverse geocode via Nominatim
+    # Claimed by this module's `geocoder` service. A lookup can wait minutes for its turn at the
+    # public server, which inside the engine would hold one of the few steps it runs at once.
+    pool: media
+    kind: geocode
+    priority: 20
 
 options:
   maxAttempts: 3

@@ -12,8 +12,12 @@ import { LOCATIONS_ROOT, PEOPLE_ROOT } from '@archive/paths';
 import { boundsOf, nominatimSearch, nominatimServers } from '@archive/location/geocode';
 import { makeCtx } from '@archive/people/genealogy';
 import { kinInMessage, parseKin, type Relative, walkKin } from '@archive/people/kin';
+import { nameScore } from '@archive/media/name-quality';
+import { holdsName } from './rules.ts';
 
 const NAME_LIMIT = 5;
+/** Every location a word is part of, near enough: the one the search names may be far down among them. */
+const LOCATION_LIMIT = 200;
 /** A confident name match: exact, or a prefix that ends where a word of the name does (`nameScore`). */
 const NAME_MATCH = 0.8;
 const SLUG = /^[\p{L}\p{N}._-]+$/u;
@@ -59,9 +63,9 @@ const userOf = async (cmd: Command, names: Names): Promise<string | undefined> =
 
 type SubjectHit = { slug: string; name: string; score: number };
 
-const subjectSearch = async (cmd: Command, provider: string, name: string, table: Names['people']): Promise<SubjectHit[]> => {
+const subjectSearch = async (cmd: Command, provider: string, name: string, table: Names['people'], limit = NAME_LIMIT): Promise<SubjectHit[]> => {
   const hits: SubjectHit[] = [];
-  for (const raw of (asRecord(await runJson(cmd, `${provider} ${shq(name)} -l ${NAME_LIMIT}`)).results as unknown[] | undefined) ?? []) {
+  for (const raw of (asRecord(await runJson(cmd, `${provider} ${shq(name)} -l ${limit}`)).results as unknown[] | undefined) ?? []) {
     const hit = asRecord(raw);
     const path = str(hit.path);
     if (!path) continue;
@@ -188,8 +192,23 @@ export const resolvePerson = async (cmd: Command, written: string, names: Names)
   return { slug: found[0].slug, name: found[0].name };
 };
 
+/** A location's name without its article: "the cottage at Malpas" and "Cottage at Malpas" are one name. */
+const withoutArticle = (name: string): string => name.replace(/^the\s+/iu, '');
+
 /**
- * A location: a slug seen, a location node by name, or — a country, a landscape — an area.
+ * The location whose whole name the search has in it around the name asked for: "Malpas" in "Peggy
+ * at the cottage at Malpas" is "The cottage at Malpas". The longest, when several are.
+ */
+const writtenAround = (hits: SubjectHit[], name: string, message: string): { slug: string; written: string } | undefined =>
+  hits
+    .map((hit) => ({ slug: hit.slug, written: withoutArticle(hit.name) }))
+    .filter(({ written }) => holdsName(written, name) && holdsName(message, written))
+    .sort((a, b) => b.written.length - a.written.length)[0];
+
+/**
+ * A location: one whose whole name the search has in it, a slug seen, a location node by name, or
+ * — a country, a landscape — an area. `written` is the location's name as the search has it, when
+ * that may be more than the name asked for.
  * `geocode: false` stops at the location nodes, for a name that may not be a location at all.
  */
 export const resolveLocation = async (
@@ -197,9 +216,13 @@ export const resolveLocation = async (
   written: string,
   names: Names,
   { geocode = true }: { geocode?: boolean } = {},
-): Promise<{ slug: string } | { region: { name: string; region: SearchParseRegion } }> => {
+): Promise<{ slug: string; written?: string } | { region: { name: string; region: SearchParseRegion } }> => {
   const name = written.trim().slice(0, 200);
   if (!name) throw new NameError('a location must be a name or a slug');
+  const bare = withoutArticle(name);
+  const holding = await subjectSearch(cmd, 'search-location', bare, names.locations, LOCATION_LIMIT);
+  const around = writtenAround(holding, bare, names.message);
+  if (around) return around;
   const slug = name.split('/').filter(Boolean).pop() ?? name;
   if (names.locations.has(slug)) return { slug };
   const node = await nodeBySlug(cmd, LOCATIONS_ROOT, name);
@@ -207,8 +230,12 @@ export const resolveLocation = async (
     names.locations.set(slug, { name: node.name, path: `${LOCATIONS_ROOT}/${slug}` });
     return { slug };
   }
-  const hits = await subjectSearch(cmd, 'search-location', name, names.locations);
-  const best = hits.filter((hit) => hit.score >= NAME_MATCH).sort((a, b) => b.score - a.score)[0];
+  const hits = bare === name ? holding : await subjectSearch(cmd, 'search-location', name, names.locations, LOCATION_LIMIT);
+  // By its own name: a hit may be a street address for the city it is in, which is not that city.
+  const best = hits
+    .map((hit) => ({ slug: hit.slug, score: Math.max(...[hit.name, hit.slug.replaceAll('_', ' ')].map((own) => nameScore(name.toLowerCase(), own))) }))
+    .filter((hit) => hit.score >= NAME_MATCH)
+    .sort((a, b) => b.score - a.score)[0];
   if (best) return { slug: best.slug };
   if (!geocode) throw new NameError(`no location named ${JSON.stringify(name)}`);
   const known = names.regions.get(name.toLowerCase());

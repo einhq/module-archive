@@ -3,13 +3,11 @@ import { useDisclosure } from '@mantine/hooks';
 import { useState } from 'react';
 import { Dialog, DialogActions, SelectionActionButton, TablerIcon } from '@ein/ui/components';
 import { MediaSelection, useAccessIds } from '@ein/ui/hooks';
-import { canWriteEach, countOf, shq } from '@ein/ui/lib';
-import { execCommand, MediaItem, notify } from '@ein/ui/signals';
-import type { FileRestoreQueueAnswer } from '@media/api';
-import { nothingToRestore, RESTORABLE, RestoreChoices, restoreFlags, type RestoreSteps, restoreStepsFor } from './RestoreDialog.tsx';
-
-/** Pictures per `file-restore --queue`, so a long selection stays within a command line. */
-const QUEUE_CHUNK = 100;
+import { canWriteEach, countOf } from '@ein/ui/lib';
+import { MediaItem, notify } from '@ein/ui/signals';
+import { queueRestorations } from '../lib/restore-queue.ts';
+import { enlargeable, nothingToRestore, RESTORABLE, RestoreChoices, restoreFlags, type RestoreSteps, restoreStepsFor } from './RestoreDialog.tsx';
+import { RestoreVideosDialog } from './RestoreVideosDialog.tsx';
 
 type Props = {
   selection?: MediaSelection;
@@ -24,25 +22,30 @@ type Props = {
  * its turn comes, to compare and keep or discard as one restored on its own.
  *
  * Offered when the selection holds a picture EMS can restore and the reader may change every one;
- * the other files of the selection are left out and the dialog says how many.
+ * the other files of the selection are left out and the dialog says how many. A selection with
+ * videos and no such picture asks for a video's steps instead (`RestoreVideosDialog`).
  */
 export function RestoreAction({ selection, items, initial }: Props) {
   const access = useAccessIds();
   const selected = items.filter((item) => selection?.selected.has(item.path));
   const pictures = selected.filter((item) => RESTORABLE.has(item.mimetype));
+  const videos = pictures.length === 0 ? selected.filter((item) => item.type === 'video') : [];
+  const restorable = videos.length > 0 ? videos : pictures;
   const [opened, modal] = useDisclosure(false);
   const [paths, setPaths] = useState<string[]>([]);
   const [steps, setSteps] = useState<RestoreSteps>(() => ({ ...restoreStepsFor(true), ...initial }));
   const [skipped, setSkipped] = useState(0);
+  const [small, setSmall] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  if (pictures.length === 0 || !canWriteEach(pictures, access)) return null;
+  if (restorable.length === 0 || !canWriteEach(restorable, access)) return null;
 
   // The selection as it is when the dialog opens: the grid underneath stays live.
   const open = () => {
-    setPaths(pictures.map((item) => item.path));
-    setSkipped(selected.length - pictures.length);
+    setPaths(restorable.map((item) => item.path));
+    setSkipped(selected.length - restorable.length);
+    setSmall(pictures.some(enlargeable));
     setSteps({ ...restoreStepsFor(true), ...initial });
     setError(null);
     modal.open();
@@ -53,15 +56,8 @@ export function RestoreAction({ selection, items, initial }: Props) {
     if (busy || nothing) return;
     setBusy(true);
     setError(null);
-    let queued = 0;
-    const refused: string[] = [];
     try {
-      for (let i = 0; i < paths.length; i += QUEUE_CHUNK) {
-        const chunk = paths.slice(i, i + QUEUE_CHUNK);
-        const answer = await execCommand<FileRestoreQueueAnswer>(`file-restore --queue ${restoreFlags(steps)} ${chunk.map(shq).join(' ')}`);
-        queued += answer.queued.length;
-        refused.push(...answer.refused.map((entry) => entry.reason));
-      }
+      const { queued, refused } = await queueRestorations(paths, restoreFlags(steps));
       modal.close();
       notify({
         message: refused.length > 0
@@ -81,8 +77,9 @@ export function RestoreAction({ selection, items, initial }: Props) {
       <SelectionActionButton icon={<TablerIcon name='wand' size={14} />} onClick={open}>
         Restore…
       </SelectionActionButton>
+      <RestoreVideosDialog opened={opened && videos.length > 0} onClose={modal.close} paths={paths} skipped={skipped} />
       <Dialog
-        opened={opened}
+        opened={opened && videos.length === 0}
         onClose={() => !busy && modal.close()}
         title='Restore'
         subtitle={countOf(paths.length, 'picture', 'pictures')}
@@ -101,7 +98,7 @@ export function RestoreAction({ selection, items, initial }: Props) {
               {countOf(skipped, 'file', 'files')} of the selection cannot be restored and {skipped === 1 ? 'is' : 'are'} left out: only JPEG, PNG, TIFF, WebP and BMP pictures.
             </Text>
           )}
-          <RestoreChoices steps={steps} onChange={setSteps} disabled={busy} />
+          <RestoreChoices steps={steps} onChange={setSteps} disabled={busy} small={small} />
           {error && <Alert color='red' icon={<TablerIcon name='alert-circle' size={16} />}>{error}</Alert>}
         </Stack>
         <DialogActions>

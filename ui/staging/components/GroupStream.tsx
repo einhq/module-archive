@@ -1,3 +1,4 @@
+import type { ContainerListing } from '@ein/api';
 import type { AlbumAddResult, DuplicateResolveResult, DuplicateSet } from '@archive/media/api';
 import type {
   MatchConfidence,
@@ -45,6 +46,7 @@ import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { albumRoute } from '../../media/lib/album-path.ts';
 import { type AlbumChoice, AlbumPickerDialog } from '../../media/components/AlbumPickerDialog.tsx';
+import { CameraDialog } from '../../media/components/SetCameraAction.tsx';
 import { SetTimeAction } from '../../media/components/SetTimeAction.tsx';
 import { TimelineScrubber } from '../../components/TimelineScrubber.tsx';
 import { railFacets, seekIndex } from '../lib/scrubber-facets.ts';
@@ -854,6 +856,8 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
   const [moving, setMoving] = useState<{ row: GroupRow; files: string[] } | null>(null);
   /** T: the pictures whose time is being set, of which group. */
   const [dating, setDating] = useState<{ row: GroupRow; items: MediaItem[] } | null>(null);
+  /** The pictures whose camera is being said, of which group. */
+  const [choosingCamera, setChoosingCamera] = useState<{ row: GroupRow; paths: string[] } | null>(null);
   // A picture's exact copies, which join no group: a badge on its tile, which compares them.
   const duplicates = useFileDuplicates(0);
   const [comparing, setComparing] = useState<DuplicateSet | null>(null);
@@ -872,7 +876,7 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
   }, [duplicateOf, duplicateSetOf]);
 
   const modalOpen = useRef<boolean>(false);
-  modalOpen.current = naming !== null || suggestingRow !== null || discarding !== null || deleting !== null || moving !== null || dating !== null ||
+  modalOpen.current = naming !== null || suggestingRow !== null || discarding !== null || deleting !== null || moving !== null || dating !== null || choosingCamera !== null ||
     bulkNaming !== null || bulkPicking !== null || bulkDiscarding !== null || accepting !== null || comparing !== null;
 
   /** T: set the time of `files` of the group, or of every picture in it; its pictures are read first when it is not the open one. */
@@ -887,6 +891,15 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
       else setDating({ row, items: set.items });
     }).catch((error) => say(`Couldn't read “${row.title}”: ${error instanceof Error ? error.message : String(error)}`, undefined, 'red'));
   }, [cursor, openItems, say]);
+  /** Say which camera took `files` of the group, or every picture in it, those folded under a stack's front included. */
+  const cameraOfGroup = useCallback(async (row: GroupRow, files: string[]) => {
+    try {
+      const paths = files.length > 0 ? files : (await execCommand<ContainerListing>(`members-album ${shq(row.path)}`)).members.map((member) => member.path);
+      setChoosingCamera({ row, paths });
+    } catch (error) {
+      say(`Couldn't read “${row.title}”: ${error instanceof Error ? error.message : String(error)}`, undefined, 'red');
+    }
+  }, [say]);
 
   const askDiscard = useCallback((row: GroupRow, files: string[]) => {
     if (files.length === 0 && (row.memberCount ?? 0) >= DISCARD_ASKS) setDiscarding(row);
@@ -1041,9 +1054,10 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
       rename: (title) => rename(row, title),
       openPage: () => navigate(albumRoute(row.path)),
       date: () => dateGroup(row, files),
+      camera: () => void cameraOfGroup(row, files),
       ...(isLaneGroup(row) ? {} : { remove: () => setDeleting(row) }),
     };
-  }, [cursor, across, filing, proposalFor, apply, createAlbum, askDiscard, rename, navigate, dateGroup]);
+  }, [cursor, across, filing, proposalFor, apply, createAlbum, askDiscard, rename, navigate, dateGroup, cameraOfGroup]);
 
   /** Bring the open group's part `id` up under its header. */
   const showPart = useCallback((id: string) => {
@@ -1665,6 +1679,18 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
           changed();
         }}
       />
+      {choosingCamera && (
+        <CameraDialog
+          paths={choosingCamera.paths}
+          onClose={() => setChoosingCamera(null)}
+          onDone={() => {
+            forgetMediaSet(choosingCamera.row.path);
+            index.reread([choosingCamera.row.path]);
+            leaveInside();
+            changed();
+          }}
+        />
+      )}
       <NameDialog
         group={bulkNaming && { title: selectedGroups[0] ? cardTitle(selectedGroups[0].title) : '', count: partsCount(bulkNaming).files }}
         onClose={() => setBulkNaming(null)}

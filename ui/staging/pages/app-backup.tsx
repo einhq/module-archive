@@ -1,11 +1,11 @@
 import type { StagingCategoryAnswer } from '@archive/staging/api';
+import { categorySlug, freeSlug } from '@archive/staging/paths';
 import { appBackup, appBackupSet, appInfo, type EinAppBackupInto, shq } from '@ein/ui/lib';
 import { currentUser, execCommand, notify } from '@ein/ui/signals';
 import { Select } from '@mantine/core';
 import { useSignals } from '@preact/signals-react/runtime';
 import { useEffect, useState } from 'react';
 import { refreshStagingStatus, useStagingStatus } from '../hooks/useStagingStatus.ts';
-import { categorySlug, freeSlug } from '../lib/overview.ts';
 
 /** The choice that makes a new category for the phone rather than naming one. */
 const NEW = '\u0000new';

@@ -55,7 +55,7 @@ Deno.test({
     const path = `${ALBUMS_ROOT}/fest/files/${name}`;
     await cmd.shouldSucceed(`mknode -t file ${path} --as name=${name} --as mimetype=${mimetype}`);
     await cmd.shouldSucceed(`mkdir -p ${path}/metadata`);
-    await cmd.shouldSucceed(`mknode -t file ${path}/metadata/transcript --as mimetype=text/vtt --ab speech=true`);
+    await cmd.shouldSucceed(`mknode -t file ${path}/metadata/transcript --as mimetype=text/vtt --aj speech=true`);
     return path;
   };
 

@@ -281,7 +281,7 @@ Deno.test({
       await cmd.shouldSucceed(`album-stack allow ${dir} ${dir}/p3.jpg`);
       await cmd.shouldSucceed(`album-stack stack ${dir} ${dir}/p1.jpg ${dir}/p2.jpg ${dir}/p3.jpg`);
 
-      // The front made private: the stack goes on from the next photo, and nothing names the first.
+      // The front hidden: the stack goes on from the next photo, and nothing names the first.
       await vfs.update(ADMIN_ACCESS, `${dir}/p1.jpg`, { props: { mode: 0o700 | MODE_HIDDEN } });
       const refreshed = await client.execJson<{ changed: number }>(`album-stack refresh ${dir}`);
       assertEquals(refreshed.changed, 1);
@@ -291,13 +291,13 @@ Deno.test({
       assertEquals(await vfs.exists(ADMIN_ACCESS, `${dir}/p1.jpg/stack/${kept.id}`, { follow: false }), false);
       assertEquals((await vfs.children(ADMIN_ACCESS, `${dir}/p2.jpg/stack/${kept.id}`)).map((entry) => entry.name), ['p3.jpg']);
 
-      // It is not made a front, nor stacked, while it is private.
+      // It is not made a front, nor stacked, while it is hidden.
       const front = await client.exec(`album-stack front ${dir} ${dir}/p1.jpg`);
       assertEquals(front.success, false);
       assertStringIncludes(String(front.error), 'hidden media is not stacked');
       await cmd.shouldFail(`album-stack stack ${dir} ${dir}/p1.jpg ${dir}/p2.jpg`);
 
-      // Not private again, it is a member again; the hand-made stack it left stays as it is.
+      // Shown again, it is a member again; the hand-made stack it left stays as it is.
       await vfs.update(ADMIN_ACCESS, `${dir}/p1.jpg`, { props: { mode: 0o644 } });
       await cmd.shouldSucceed(`album-stack refresh ${dir}`);
       manifest = (await vfs.get(ADMIN_ACCESS, dir)).attrs.mediaStacks as AlbumMediaStacks;
@@ -305,6 +305,27 @@ Deno.test({
       await cmd.shouldSucceed(`album-stack stack ${dir} ${dir}/p1.jpg ${dir}/p2.jpg`);
       manifest = (await vfs.get(ADMIN_ACCESS, dir)).attrs.mediaStacks as AlbumMediaStacks;
       assertEquals(manifest.groups, [{ frontId: p2.id, memberIds: [p1.id, p2.id, p3.id], manual: true }]);
+    });
+
+    await t.step('a photo in a hidden album is stacked there, and not in an open album that links it', async () => {
+      await cmd.shouldSucceed('hidden on --password=admin');
+      await album('veiled');
+      await album('open');
+      const dir = `${ALBUMS_ROOT}/veiled`;
+      const open = `${ALBUMS_ROOT}/open`;
+      await cmd.shouldSucceed(`access-set ${dir} --hide`);
+      const v1 = await photo(`${dir}/v1.jpg`, '2021-05-01T12:00:00Z', A);
+      const v2 = await photo(`${dir}/v2.jpg`, '2021-05-01T12:00:05Z', A);
+      await photo(`${open}/o1.jpg`, '2021-05-01T12:00:07Z', A);
+      await cmd.shouldSucceed(`ln -s ${dir}/v1.jpg ${open}/v1.jpg`);
+
+      await cmd.shouldSucceed(`album-stack refresh ${dir} && album-stack refresh ${open}`);
+      const stacksOf = async (path: string) => (await vfs.get(ADMIN_ACCESS, path)).attrs.mediaStacks as AlbumMediaStacks | undefined;
+      assertEquals((await stacksOf(dir))?.groups, [{ frontId: v1.id, memberIds: [v1.id, v2.id] }]);
+      assertEquals((await stacksOf(open))?.groups ?? [], []);
+      const refused = await client.exec(`album-stack stack ${open} ${open}/v1.jpg ${open}/o1.jpg`);
+      assertEquals(refused.success, false);
+      assertStringIncludes(String(refused.error), 'hidden media is not stacked');
     });
   } finally {
     client.close();

@@ -10,6 +10,7 @@ import { execCommand, type MediaItem, mediaRestored, navigatePage, offerLightbox
 import { TimelineScrubber } from './TimelineScrubber.tsx';
 import { AddToAlbumAction } from '../media/components/AddToAlbumAction.tsx';
 import { LabelAction } from '../media/components/LabelAction.tsx';
+import { SetCameraAction } from '../media/components/SetCameraAction.tsx';
 import { SetLocationAction } from '../media/components/SetLocationAction.tsx';
 import { placeEvents } from '../lib/album-event-sections.ts';
 import { buildScrubberModel, offsetAtPosition, scrollAnchorsForSections, scrollAnchorsWithBounds, type ScrubberSelection } from '../lib/timeline-scrubber.ts';
@@ -728,6 +729,15 @@ export function MediaTimeline(
             <AddToAlbumAction paths={selection.paths} onDone={selection.clear} />
             {selectionActions?.({ selection, items, reload, refresh })}
             {changeable && <SetLocationAction paths={selection.paths} onDone={selection.clear} />}
+            {changeable && (
+              <SetCameraAction
+                paths={selection.paths}
+                onDone={() => {
+                  selection.clear();
+                  reload();
+                }}
+              />
+            )}
             {changeable && <LabelAction paths={selection.paths} onDone={selection.clear} />}
           </>
         }

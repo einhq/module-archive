@@ -1,0 +1,6 @@
+{
+  "description": "Looks up the street addresses of pictures' positions and the names of the places tracks stayed at",
+  "restartPolicy": "on-failure",
+  "workClass": "background",
+  "checkCommand": "geocode-status"
+}

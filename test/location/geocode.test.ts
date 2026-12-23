@@ -8,11 +8,9 @@
 
 import { assertEquals, assertRejects } from '@std/assert';
 import {
-  clearReverseCache,
   decideGeocode,
   expandAbbreviations,
   houseNumberOf,
-  NOMINATIM_MIN_INTERVAL_MS,
   nominatimFetch,
   nominatimSearch,
   nominatimServers,
@@ -21,11 +19,9 @@ import {
   postcodeOf,
   precisionOf,
   PUBLIC_NOMINATIM,
-  resetNominatimBlock,
   retryAfterMs,
   reverseNominatim,
   streetLineOf,
-  throttleNominatim,
 } from '@archive/location/geocode';
 import type { NominatimResult } from '@archive/location/geocode';
 
@@ -197,43 +193,39 @@ Deno.test('expandAbbreviations spells out what OSM spells out', () => {
   assertEquals(expandAbbreviations('Exempelgatan 27'), 'Exempelgatan 27');
 });
 
-Deno.test('throttleNominatim paces the public host, whichever endpoint is called', async () => {
-  // Both endpoints share ONE counter. Alternating between them is exactly
-  // the shape of a crawl that geocodes files while a search resolves a location
-  // name, and two counters would let that run at two requests per second.
-  const started = Date.now();
-  await throttleNominatim(new URL(PUBLIC_SEARCH));
-  await throttleNominatim(new URL(PUBLIC_REVERSE));
-  await throttleNominatim(new URL(PUBLIC_SEARCH));
-  const elapsed = Date.now() - started;
-
-  // Three requests are two intervals. The first is free: it only records.
-  assertEquals(elapsed >= 2 * NOMINATIM_MIN_INTERVAL_MS, true, `three paced calls took ${elapsed}ms`);
+Deno.test('nominatimFetch paces the public host, whichever endpoint is called, and a search goes before a picture', async () => {
+  // Both endpoints share one pace: a crawl that geocodes files while a search resolves a location
+  // name asks the service once a second between them, not twice.
+  const realFetch = globalThis.fetch;
+  const asked: { path: string; at: number }[] = [];
+  globalThis.fetch = (input) => {
+    asked.push({ path: new URL(String(input)).pathname, at: Date.now() });
+    return Promise.resolve(Response.json({}));
+  };
+  try {
+    const picture = () => nominatimFetch(new URL(PUBLIC_REVERSE), { background: true });
+    await Promise.all([picture(), picture(), nominatimFetch(new URL(PUBLIC_SEARCH))]);
+    assertEquals(asked.map(({ path }) => path), ['/reverse', '/search', '/reverse']);
+    for (const i of [1, 2]) {
+      const gap = asked[i].at - asked[i - 1].at;
+      // What the gap is exactly is the pace's test; a loaded machine sees the first request late.
+      assertEquals(gap >= 500, true, `requests ${gap}ms apart`);
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
 
-Deno.test('throttleNominatim leaves a stub instance alone', async () => {
-  // A loopback stub has no usage policy, and a test suite that slept a second
-  // per request would pay the whole cost of the limit for none of the benefit.
-  const started = Date.now();
-  for (let i = 0; i < 5; i++) await throttleNominatim(new URL('http://127.0.0.1:8080/reverse'));
-  assertEquals(Date.now() - started < NOMINATIM_MIN_INTERVAL_MS, true);
-});
-
-Deno.test('throttleNominatim spaces concurrent callers instead of releasing them together', async () => {
-  // Callers arriving while one is already sleeping do not wake as a burst: a slot
-  // is reserved when a caller asks, so N concurrent callers leave N-1 intervals
-  // apart no matter when they arrived.
-  const url = new URL(PUBLIC_REVERSE);
-  await throttleNominatim(url); // take the free first slot so the rest queue
-  const started = Date.now();
-  const released = await Promise.all([1, 2, 3].map(async () => {
-    await throttleNominatim(url);
-    return Date.now() - started;
-  }));
-  released.sort((a, b) => a - b);
-  for (let i = 1; i < released.length; i++) {
-    const gap = released[i] - released[i - 1];
-    assertEquals(gap >= NOMINATIM_MIN_INTERVAL_MS - 20, true, `callers released ${gap}ms apart: ${released.join(', ')}`);
+Deno.test("a server of the installation's own is not paced", async () => {
+  const own = stub({ reverse: {} });
+  try {
+    const started = Date.now();
+    for (let i = 0; i < 5; i++) await (await nominatimFetch(new URL(`${own.url}/reverse`), { background: true })).body?.cancel();
+    assertEquals(own.asked.length, 5);
+    // Paced, five requests take at least four seconds.
+    assertEquals(Date.now() - started < 4000, true);
+  } finally {
+    await own.shutdown();
   }
 });
 
@@ -264,31 +256,10 @@ Deno.test('nominatimFetch retries a 429 and gives up with the status in the mess
     assertEquals(calls, 3);
 
     calls = -10; // never recovers inside the attempts
-    await assertRejects(() => nominatimFetch(url, {}, 2), NominatimUnavailableError, 'nominatim returned 429');
+    await assertRejects(() => nominatimFetch(url, { attempts: 2 }), NominatimUnavailableError, 'nominatim returned 429');
     assertEquals(calls, -8);
   } finally {
     await server.shutdown();
-  }
-});
-
-Deno.test('a 403 from the public instance blocks every later call without a request', async () => {
-  const realFetch = globalThis.fetch;
-  let calls = 0;
-  globalThis.fetch = () => {
-    calls++;
-    return Promise.resolve(new Response('Access blocked', { status: 403 }));
-  };
-  const blocked = () => assertRejects(() => nominatimFetch(new URL(PUBLIC_REVERSE)), NominatimUnavailableError, 'nominatim has blocked this installation (403)');
-  try {
-    await blocked();
-    assertEquals(calls, 1);
-    // Held: neither a retry nor another caller reaches the service, and the search endpoint is the same host.
-    await blocked();
-    await nominatimFetch(new URL(PUBLIC_SEARCH)).catch(() => {});
-    assertEquals(calls, 1);
-  } finally {
-    globalThis.fetch = realFetch;
-    resetNominatimBlock();
   }
 });
 
@@ -308,7 +279,6 @@ Deno.test('a 403 from a stub instance is an ordinary failure, not a block', asyn
 });
 
 Deno.test('reverseNominatim answers points within a building from one request', async () => {
-  clearReverseCache();
   let calls = 0;
   const server = Deno.serve({ port: 0, hostname: '127.0.0.1', onListen() {} }, (req) => {
     calls++;
@@ -325,12 +295,10 @@ Deno.test('reverseNominatim answers points within a building from one request', 
     assertEquals(calls, 2);
   } finally {
     await server.shutdown();
-    clearReverseCache();
   }
 });
 
 Deno.test('reverseNominatim does not keep a failed answer', async () => {
-  clearReverseCache();
   let calls = 0;
   const server = Deno.serve({ port: 0, hostname: '127.0.0.1', onListen() {} }, () => ++calls === 1 ? new Response('no', { status: 500 }) : Response.json({ ok: true }));
   try {
@@ -339,7 +307,6 @@ Deno.test('reverseNominatim does not keep a failed answer', async () => {
     assertEquals(await reverseNominatim(base, 1, 2), { ok: true });
   } finally {
     await server.shutdown();
-    clearReverseCache();
   }
 });
 
@@ -361,7 +328,6 @@ Deno.test('nominatimServers lists the servers of the setting, and the public one
 });
 
 Deno.test('a point is asked of each server until one names a place there, and the last answer stands', async () => {
-  clearReverseCache();
   const inside = stub({ reverse: { address: { road: 'Exempelgatan', country: 'Sverige', country_code: 'se' } } });
   const outside = stub({ reverse: { error: 'Unable to geocode' } });
   const countryOnly = stub({ reverse: { address: { country: 'Italia', country_code: 'it' } } });
@@ -376,12 +342,10 @@ Deno.test('a point is asked of each server until one names a place there, and th
     assertEquals(await reverseNominatim([wide.url, outside.url].slice(1), 1, 1), { error: 'Unable to geocode' });
   } finally {
     await Promise.all([inside, outside, countryOnly, wide].map((server) => server.shutdown()));
-    clearReverseCache();
   }
 });
 
 Deno.test('a server that is away is waited for, not passed over for the next', async () => {
-  clearReverseCache();
   const wide = stub({ reverse: { address: { road: 'Via Esempio' } } });
   const gone = stub({});
   await gone.shutdown();
@@ -390,7 +354,6 @@ Deno.test('a server that is away is waited for, not passed over for the next', a
     assertEquals(wide.asked, []);
   } finally {
     await wide.shutdown();
-    clearReverseCache();
   }
 });
 

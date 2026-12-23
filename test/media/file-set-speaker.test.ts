@@ -65,7 +65,7 @@ Deno.test({ name: 'file-set-speaker', sanitizeResources: false, sanitizeOps: fal
     });
 
     await cmd.shouldSucceed(`mkdir -p ${file}/metadata`);
-    await cmd.shouldSucceed(`mknode -t file ${file}/metadata/transcript --as mimetype=text/vtt --ab speech=true`);
+    await cmd.shouldSucceed(`mknode -t file ${file}/metadata/transcript --as mimetype=text/vtt --aj speech=true`);
     await cmd.shouldSucceed(`person-create ${PEOPLE_ROOT}/anna-exempel --name 'Anna Exempel'`);
     await voiceprint();
 
@@ -162,7 +162,7 @@ Deno.test({ name: 'file-set-speaker', sanitizeResources: false, sanitizeOps: fal
       const path = `${ALBUMS_ROOT}/fest/files/ny.m4a`;
       await cmd.shouldSucceed(`mknode -t file ${path} --as name=ny.m4a --as mimetype=audio/mp4`);
       await cmd.shouldSucceed(`mkdir -p ${path}/metadata`);
-      await cmd.shouldSucceed(`mknode -t file ${path}/metadata/transcript --as mimetype=text/vtt --ab speech=true`);
+      await cmd.shouldSucceed(`mknode -t file ${path}/metadata/transcript --as mimetype=text/vtt --aj speech=true`);
       await cmd.shouldSucceed(`file-set-speaker ${path} 1-3=${PEOPLE_ROOT}/anna-exempel`);
       assertEquals((await attrsOf(path)).speakersAt, undefined);
       assertEquals((await client.exec(`CFG_EMS_URL=${stub.url} voiceprint-file ${path}`)).success, true);

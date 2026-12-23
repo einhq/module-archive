@@ -9,6 +9,7 @@
 
 import { assignSpeakersForFile } from '@archive/media/speaker-assign';
 import { PEOPLE_ROOT } from '@archive/paths';
+import { MODE_HIDDEN } from '@ein/client';
 import { assertEquals } from '@std/assert';
 import { ADMIN_ACCESS, createTestContext } from '@ein/testing';
 
@@ -422,6 +423,93 @@ Deno.test({
       const res = await client.execJson<Summary>('assign-speakers /rec/42.mp4');
       assertEquals(res.speakers, 0);
       assertEquals([(await attrsOf(agrees)).personId, (await attrsOf(weak)).personId, (await attrsOf(named)).personId], [iraId, jonId, jonId]);
+    });
+
+    /** Hide a node, or show it again, its other bits kept. */
+    const setHidden = async (path: string, hidden: boolean) => {
+      const mode = (await vfs.get(ADMIN_ACCESS, path)).props.mode;
+      await vfs.update(ADMIN_ACCESS, path, { props: { mode: hidden ? mode | MODE_HIDDEN : mode & ~MODE_HIDDEN } });
+    };
+    // As the pipeline does it: the administrator seeing hidden things.
+    const assign = (path: string, options: Parameters<typeof assignSpeakersForFile>[3] = {}) => assignSpeakersForFile(vfs, ADMIN_ACCESS, path, options);
+    const waits = (path: string) => vfs.get<{ awaitsUnhide?: boolean }>(ADMIN_ACCESS, path).then((n) => n.attrs.awaitsUnhide ?? null);
+
+    await t.step('a voice of a hidden recording has no vote, itself hidden or in a hidden folder', async () => {
+      const stranger = Array.from({ length: DIM }, (_, i) => (i % 2 ? 1 : -1));
+      await makeRecording('/rec/hid-1.mp4');
+      const known = await addSpeaker('/rec/hid-1.mp4', 's0', stranger);
+      assertEquals((await assign('/rec/hid-1.mp4')).map((r) => r.reason), ['created']);
+
+      await setHidden('/rec/hid-1.mp4', true);
+      await makeRecording('/rec/hid-2.mp4');
+      const later = await addSpeaker('/rec/hid-2.mp4', 's0', stranger);
+      assertEquals((await assign('/rec/hid-2.mp4', { create: false })).map((r) => r.reason), ['skipped-no-match']);
+      await setHidden('/rec/hid-1.mp4', false);
+
+      await client.exec('mkdir -p /hid && mv /rec/hid-1.mp4 /hid/');
+      await setHidden('/hid', true);
+      assertEquals((await assign('/rec/hid-2.mp4', { create: false })).map((r) => r.reason), ['skipped-no-match']);
+
+      // Not hidden, it votes again.
+      await setHidden('/hid', false);
+      const personId = (await attrsOf(known.replace('/rec/', '/hid/'))).personId!;
+      assertEquals((await assign('/rec/hid-2.mp4')).map((r) => [r.speakerPath, r.reason, r.personId]), [[later, 'attached', personId]]);
+    });
+
+    await t.step('a person is as their voices in recordings that are not hidden', async () => {
+      // One seen voice, and three hidden ones pulling the person's mean away from it.
+      const personId = await newPerson('karin');
+      const at = (degrees: number) => {
+        const v = Array.from({ length: DIM }, () => 0);
+        v[2 * BLOCK + 14] = Math.cos((degrees * Math.PI) / 180);
+        v[2 * BLOCK + 15] = Math.sin((degrees * Math.PI) / 180);
+        return v;
+      };
+      const held = async (file: string, degrees: number) => {
+        await makeRecording(file);
+        await vfs.update(ADMIN_ACCESS, await addSpeaker(file, 's0', at(degrees)), { attrs: { personId, personSource: 'manual' } });
+      };
+      await held('/rec/mean-0.mp4', 0);
+      for (const n of [1, 2, 3]) await held(`/rec/mean-${n}.mp4`, 80);
+      await makeRecording('/rec/mean-4.mp4');
+      await addSpeaker('/rec/mean-4.mp4', 's0', at(-20));
+
+      assertEquals((await assign('/rec/mean-4.mp4', { dryRun: true })).map((r) => r.reason), ['skipped-unlike']);
+      for (const n of [1, 2, 3]) await setHidden(`/rec/mean-${n}.mp4`, true);
+      assertEquals((await assign('/rec/mean-4.mp4', { dryRun: true })).map((r) => [r.reason, r.personId]), [['attached', personId]]);
+    });
+
+    await t.step('a voice of a hidden recording joins a person, but starts one only once shown', async () => {
+      await makeRecording('/rec/hid-4.mp4');
+      const joins = await addSpeaker('/rec/hid-4.mp4', 's0', near(ANNA, 9), { talkSeconds: 60 });
+      const lone = await addSpeaker('/rec/hid-4.mp4', 's1', Array.from({ length: DIM }, (_, i) => (i % 4 < 2 ? 1 : -1)));
+      const brief = await addSpeaker('/rec/hid-4.mp4', 's2', Array.from({ length: DIM }, (_, i) => (i % 8 < 4 ? 1 : -1)), { talkSeconds: 4 });
+      await setHidden('/rec/hid-4.mp4', true);
+      const before = (await unknownPeople()).length;
+
+      assertEquals((await assign('/rec/hid-4.mp4', { dryRun: true })).map((r) => r.reason), ['attached', 'skipped-hidden', 'skipped-gate']);
+      assertEquals(await waits(lone), null, 'a dry run marks nothing');
+      assertEquals((await assign('/rec/hid-4.mp4')).map((r) => [r.speakerPath, r.reason]), [[joins, 'attached'], [lone, 'skipped-hidden'], [brief, 'skipped-gate']]);
+      assertEquals([(await attrsOf(lone)).personId ?? null, await waits(lone), await waits(brief)], [null, true, null]);
+      assertEquals((await unknownPeople()).length, before);
+
+      await setHidden('/rec/hid-4.mp4', false);
+      await setHidden('/rec', true);
+      assertEquals((await assign('/rec/hid-4.mp4')).map((r) => r.reason), ['skipped-hidden', 'skipped-gate'], 'its folder hidden alone');
+      await setHidden('/rec', false);
+      assertEquals((await assign('/rec/hid-4.mp4')).map((r) => [r.speakerPath, r.reason]), [[lone, 'created'], [brief, 'skipped-gate']]);
+      assertEquals(await waits(lone), null);
+      assertEquals((await unknownPeople()).length, before + 1);
+    });
+
+    await t.step('a voice of a hidden recording that is decided again keeps the person it holds', async () => {
+      const path = '/rec/hid-4.mp4/metadata/transcript/speakers/s1';
+      const personId = (await attrsOf(path)).personId;
+      await setHidden('/rec/hid-4.mp4', true);
+      const results = await assign('/rec/hid-4.mp4', { reassign: true });
+      assertEquals(results.find((r) => r.speakerPath === path)?.reason, 'skipped-hidden');
+      assertEquals([(await attrsOf(path)).personId, await waits(path)], [personId, null]);
+      await setHidden('/rec/hid-4.mp4', false);
     });
 
     await t.step('a dry run decides without writing', async () => {

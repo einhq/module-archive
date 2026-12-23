@@ -13,13 +13,16 @@
  * different people. So no edge joins them, and of two voices of one recording that would go to
  * the same person, only the first is written.
  *
+ * Voices of hidden recordings are left out: they decide nobody, join nobody here and are in no
+ * cluster.
+ *
  * Writes are gated the same way: --dry-run previews, creation is off by default and fenced by
  * --max-cluster, because clusters are single-link connected components and at a loose
  * threshold one weak edge chains two speakers into one person that cannot be split
  * afterwards. Run --dry-run first and read the clusterSizes histogram.
  */
 import type { CmdReturn, Command } from '@ein/client';
-import { parseArgs } from '@ein/client';
+import { parseArgs, withoutHidden } from '@ein/client';
 import { type FaceEdge, mutualEdges, propagateLabels } from '@archive/media/face-cluster';
 import { createUnnamedPerson } from '@archive/people/person';
 
@@ -80,7 +83,8 @@ const clusterVoices = async (cmd: Command): CmdReturn => {
   }
 
   const vfs = cmd.sys.vfs;
-  const access = cmd.access;
+  // What it decides is for everyone, so a voice of a hidden recording is not read at all.
+  const access = withoutHidden(cmd.access);
 
   // 1. Load every voice node in one query.
   const voices = await vfs.query(access, {

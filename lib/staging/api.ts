@@ -370,6 +370,8 @@ export type StagingFileCounts = {
   indexing: number;
   indexed: number;
   undated: number;
+  /** Pictures and videos read but linked to no camera that nobody has answered for (`camera-scan --within` says which). */
+  noCamera: number;
   bytes: number;
   copies: Record<DuplicateWhere, number>;
   near: Record<DuplicateWhere, number>;

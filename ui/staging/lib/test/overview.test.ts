@@ -1,9 +1,8 @@
 import { assertEquals } from '@std/assert';
-import { CATEGORY_SLUG } from '@archive/staging/paths';
 import { NO_UPLOADS } from '@ein/ui/lib';
-import { categorySegments, categorySlug, categoryStages, freeSlug, heldFiles, preparingBaseline, preparingEta, stagesUnderWay } from '../overview.ts';
+import { categorySegments, categoryStages, heldFiles, preparingBaseline, preparingEta, stagesUnderWay } from '../overview.ts';
 
-const counts = { files: 120, other: 7, indexing: 30, indexed: 90, undated: 10, bytes: 9_000, copies: { library: 0, inbox: 0 }, near: { library: 0, inbox: 0 } };
+const counts = { files: 120, other: 7, indexing: 30, indexed: 90, undated: 10, noCamera: 0, bytes: 9_000, copies: { library: 0, inbox: 0 }, near: { library: 0, inbox: 0 } };
 
 Deno.test('a category bar splits its media into prepared, ready and undated, and counts the other files apart', () => {
   assertEquals(categorySegments(counts), [
@@ -16,17 +15,47 @@ Deno.test('a category bar splits its media into prepared, ready and undated, and
 });
 
 Deno.test('an empty category has every segment at nothing', () => {
-  const empty = categorySegments({ files: 0, other: 0, indexing: 0, indexed: 0, undated: 0, bytes: 0, copies: { library: 0, inbox: 0 }, near: { library: 0, inbox: 0 } });
+  const empty = categorySegments({
+    files: 0,
+    other: 0,
+    indexing: 0,
+    indexed: 0,
+    undated: 0,
+    noCamera: 0,
+    bytes: 0,
+    copies: { library: 0, inbox: 0 },
+    near: { library: 0, inbox: 0 },
+  });
   assertEquals(empty.map((segment) => segment.value), [0, 0, 0, 0]);
 });
 
 Deno.test('a deferred exact copy, never read, is not counted as ready to sort', () => {
-  const segments = categorySegments({ files: 10, other: 0, indexing: 2, indexed: 5, undated: 1, bytes: 0, copies: { library: 0, inbox: 3 }, near: { library: 0, inbox: 0 } });
+  const segments = categorySegments({
+    files: 10,
+    other: 0,
+    indexing: 2,
+    indexed: 5,
+    undated: 1,
+    noCamera: 0,
+    bytes: 0,
+    copies: { library: 0, inbox: 3 },
+    near: { library: 0, inbox: 0 },
+  });
   assertEquals(segments.map((segment) => segment.value), [2, 4, 1, 0]);
 });
 
 Deno.test('ready never goes below nothing when the counts disagree', () => {
-  const ready = categorySegments({ files: 3, other: 0, indexing: 0, indexed: 1, undated: 2, bytes: 0, copies: { library: 0, inbox: 0 }, near: { library: 0, inbox: 0 } }).find(
+  const ready = categorySegments({
+    files: 3,
+    other: 0,
+    indexing: 0,
+    indexed: 1,
+    undated: 2,
+    noCamera: 0,
+    bytes: 0,
+    copies: { library: 0, inbox: 0 },
+    near: { library: 0, inbox: 0 },
+  }).find(
     (segment) => segment.key === 'ready',
   );
   assertEquals(ready?.value, 0);
@@ -47,27 +76,6 @@ Deno.test('the baseline holds while the count falls, and starts again when files
   assertEquals(preparingBaseline(first, { count: 400, at: 30_000 }), first);
   const arrived = { count: 900, at: 60_000 };
   assertEquals(preparingBaseline(first, arrived), arrived);
-});
-
-Deno.test('a category name is made from its label', () => {
-  assertEquals(categorySlug('Box 3'), 'box-3');
-  assertEquals(categorySlug('  Google Photos — 2019!  '), 'google-photos-2019');
-  assertEquals(categorySlug('Bilder på ön'), 'bilder-pa-on');
-  assertEquals(categorySlug('Ældre øvelser & Straße'), 'aeldre-ovelser-strasse');
-  assertEquals(categorySlug('***'), '');
-  const long = categorySlug('a'.repeat(47) + ' b');
-  assertEquals(long, 'a'.repeat(47));
-  for (const label of ['Box 3', 'Scans från vinden', 'x'.repeat(80)]) assertEquals(CATEGORY_SLUG.test(categorySlug(label)), true, label);
-});
-
-Deno.test('a taken name gets the first free number, still a valid name', () => {
-  assertEquals(freeSlug('scans', ['inbox']), 'scans');
-  assertEquals(freeSlug('scans', ['scans', 'scans-2']), 'scans-3');
-  const long = 'b'.repeat(48);
-  const free = freeSlug(long, [long]);
-  assertEquals(free, `${'b'.repeat(46)}-2`);
-  assertEquals(CATEGORY_SLUG.test(free), true);
-  assertEquals(freeSlug('', []), '');
 });
 
 Deno.test('files on their way in are arriving, then being prepared, then being grouped', () => {

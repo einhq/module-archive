@@ -4,7 +4,8 @@ description: Decide which person each voice of a recording is
 # Once per recording, when its voices are written: `voiceprint-file` writes `speakersAt` last,
 # and that is the fact. Who each voice is gets decided for the recording as a whole — two
 # voices of one recording are never the same person automatically, which only a pass over all
-# of them at once can hold to.
+# of them at once can hold to. The same fact comes again when the recording's mode changes while a
+# voice of it waits for it to be no longer hidden (`awaitsUnhide`).
 #
 # Again whenever a face of the video changes person — assigned after the voices were decided,
 # named, corrected — since a voice seen speaking with it votes for whoever the face is. Such a

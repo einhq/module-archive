@@ -249,7 +249,7 @@ export const twinsOfMany = async (vfs: Vfs, access: Access, sha256s: Iterable<st
 };
 
 /** Whether a twin is hidden media; one whose props the caller does not know (a subject being written) is not. */
-const isPrivate = (twin: { props?: NodeProps }): boolean => twin.props !== undefined && isHiddenMode(twin.props.mode);
+const isHidden = (twin: { props?: NodeProps }): boolean => twin.props !== undefined && isHiddenMode(twin.props.mode);
 
 /** What to decide about one checksum, and for whom. */
 type Decision = {
@@ -297,7 +297,7 @@ const decide = async (cmd: Command, decisions: Decision[]): Promise<Map<string, 
   const work = decisions.map((decision) => {
     const twins: (Twin & { props?: NodeProps })[] = [...found.get(decision.sha256) ?? []];
     if (decision.subject && !twins.some((twin) => twin.id === decision.subject!.id)) twins.push(decision.subject);
-    const library = twins.filter((twin) => isLibraryPath(twin.path) && !isPrivate(twin)).map((twin) => twin.id);
+    const library = twins.filter((twin) => isLibraryPath(twin.path) && !isHidden(twin)).map((twin) => twin.id);
     const staged = new Map<string, (Twin & { props?: NodeProps })[]>();
     for (const twin of twins) {
       const user = inboxOf(twin.path);
@@ -328,8 +328,8 @@ const decide = async (cmd: Command, decisions: Decision[]): Promise<Map<string, 
     for (const [user, members] of staged) {
       const read = library.filter((id) => readable.get(user)?.has(id));
       const smallest = (ids: string[]) => ids.reduce((a, b) => (b < a ? b : a));
-      // Hidden media is the original only of twins as private as it.
-      const shown = members.filter((twin) => !isPrivate(twin));
+      // Hidden media is the original only of twins hidden as it is.
+      const shown = members.filter((twin) => !isHidden(twin));
       const original: { id: string; where: DuplicateWhere } = read.length > 0
         ? { id: smallest(read), where: 'library' }
         : { id: smallest((shown.length > 0 ? shown : members).map((twin) => twin.id)), where: 'inbox' };
@@ -699,7 +699,7 @@ type InboxRepair = { examined: number; cleared: number; trashed: number; recompu
 /**
  * Check every finding of `user`'s inbox against where its file is now: a file in a trash gets the
  * trashed form, one staged in another inbox is decided there, one anywhere else loses its finding,
- * a copy whose bytes changed, or whose original is gone, unreadable to the owner, private, other
+ * a copy whose bytes changed, or whose original is gone, unreadable to the owner, hidden, other
  * bytes now or no longer where `where` says, is decided again, and a look-alike's file whose
  * look-alikes are not all in the library or the inbox any more, or not all shared, is checked again. A thousand findings at a time, with one
  * read of their nodes, their paths and their originals each.
@@ -752,7 +752,7 @@ export const repairInbox = async (cmd: Command, user: string): Promise<InboxRepa
         const at = seen.get(finding.of!)?.[0];
         const original = originals.get(finding.of!);
         const there = at !== undefined && (finding.where === 'library' ? isLibraryPath(at) : inboxOf(at) === user);
-        if (!there || !original || isHiddenMode(original.props.mode) || checksumOf(original.attrs as Record<string, unknown>) !== sha256) again(sha256, user);
+        if (!there || !original || checksumOf(original.attrs as Record<string, unknown>) !== sha256) again(sha256, user);
       }
     }
 
@@ -769,14 +769,12 @@ export const repairInbox = async (cmd: Command, user: string): Promise<InboxRepa
     await record(cmd, [...recompute].map(([sha256, inboxes]) => ({ sha256, inboxes })));
     repair.recomputed += recompute.size;
 
-    // A look-alike gone, no longer in the library or the inbox, or private, is checked again.
+    // A look-alike gone, no longer in the library or the inbox, or not the owner's to read (a hidden one is not), is checked again.
     if (alike.length > 0) {
       const peers = [...new Set(alike.flatMap(({ finding }) => peerIds(finding)))];
-      const [seen, peerNodes] = await Promise.all([vfs.resolveIdPaths(cmd.access, peers), vfs.getNodesByIds(cmd.access, peers)]);
+      const [seen, read] = await Promise.all([vfs.resolveIdPaths(cmd.access, peers), owner ? vfs.getNodesByIds(owner, peers) : undefined]);
       const stale = alike.filter(({ finding }) =>
-        peerIds(finding).some((peer) =>
-          !(seen.get(peer) ?? []).some((path) => isLibraryPath(path) || inboxOf(path) === user) || isHiddenMode(peerNodes.get(peer)?.props.mode ?? 0)
-        )
+        peerIds(finding).some((peer) => !(seen.get(peer) ?? []).some((path) => isLibraryPath(path) || inboxOf(path) === user) || (read !== undefined && !read.has(peer)))
       );
       await recordNear(cmd, stale.map(({ id }) => id));
       repair.recomputed += stale.length;
@@ -834,8 +832,8 @@ const nearOne = async (cmd: Command, id: string, extra: string[]): Promise<NearO
   if (!finding || finding.inbox !== user || finding.sha256 !== sha256 || finding.of !== undefined) return undefined;
   const owner = await ownerAccess(cmd, user);
   if (!owner) return undefined;
-  // A file made private is checked again by each staged look-alike, so none lists it any more.
-  const privateSelf = isHiddenMode(node.props.mode);
+  // A file made hidden is checked again by each staged look-alike, so none lists it any more.
+  const hiddenSelf = isHiddenMode(node.props.mode);
 
   const self = factsOf(id, attrs);
   const own = kind === 'audio' ? undefined : await ownPrints(vfs, cmd.access, id, kind);
@@ -859,7 +857,7 @@ const nearOne = async (cmd: Command, id: string, extra: string[]): Promise<NearO
     for (const candidate of candidates) {
       const other = nodes.get(candidate.id);
       const at = places.get(candidate.id)?.find((each) => isLibraryPath(each) || inboxOf(each) === user);
-      if (!other || at === undefined || isHiddenMode(other.props.mode)) continue;
+      if (!other || at === undefined) continue;
       const theirs = other.attrs as Record<string, unknown>;
       if (!isIndexableMedia({ id: candidate.id, type: other.type, attrs: theirs }) || printKindOf(theirs.mimetype) !== kind) continue;
       const found = inboxOf(at) === user ? findingOf(theirs) : undefined;
@@ -912,7 +910,7 @@ const nearOne = async (cmd: Command, id: string, extra: string[]): Promise<NearO
     const desired: DuplicateFinding = peers.length > 0 ? { ...base, kind: 'near', where, peers } : hub ? { ...base, hub: 'many' } : base;
     const before = new Set(peerIds(current));
     const after = new Set(peers.map((peer) => peer.id));
-    const joined = [...stagedPeers].filter(([, theirs]) => privateSelf || !peerIds(theirs).includes(id)).map(([peer]) => peer);
+    const joined = [...stagedPeers].filter(([, theirs]) => hiddenSelf || !peerIds(theirs).includes(id)).map(([peer]) => peer);
     const left = [...before].filter((peer) => !after.has(peer));
     // A finding older than the prints it now says nothing about is stamped anew, so a refresh
     // sees the file was checked with them.

@@ -103,6 +103,36 @@ Deno.test({
       assertEquals(attrs.takenAt, '2023-06-02T18:48:23+01:00');
     });
 
+    await t.step('what a person said stands when matching runs again, and --clear matches the exif anew', async () => {
+      type Attrs = { cameraPath?: string; cameraManual?: boolean };
+      await cmd.shouldSucceed('camera-create --name "Annas phone" --make Exempel --model "Phone 1"');
+      await cmd.shouldSucceed('camera-create --name "Bos phone"');
+      const annas = `${CAMERAS_ROOT}/Annas_phone`;
+      const bos = `${CAMERAS_ROOT}/Bos_phone`;
+      await vfs.update(ADMIN_ACCESS, '/clips/a.mp4/metadata/exif', { attrs: { deviceinfo: { make: 'Exempel', model: 'Phone 1' } } });
+      const of = async () => {
+        const { cameraPath, cameraManual } = await client.execJson<Attrs>('attrs /clips/a.mp4');
+        return [cameraPath, cameraManual];
+      };
+
+      await cmd.shouldSucceed(`camera-link --camera ${bos} /clips/a.mp4`);
+      await cmd.shouldSucceed('camera-link /clips/a.mp4');
+      await cmd.shouldSucceed(`camera-relink ${annas}`);
+      assertEquals(await of(), [bos, true]);
+
+      await cmd.shouldSucceed('camera-link --none /clips/a.mp4');
+      assertEquals(await of(), [undefined, true]);
+      assertEquals(await vfs.exists(ADMIN_ACCESS, '/clips/a.mp4/camera', { follow: false }), false);
+      await cmd.shouldSucceed('camera-link /clips/a.mp4');
+      await cmd.shouldSucceed(`camera-relink ${annas}`);
+      assertEquals(await of(), [undefined, true]);
+
+      assertEquals(await client.execJson('camera-link --clear /clips/a.mp4 /clips/b.mp4'), { ok: true, files: 2, linked: 1 });
+      assertEquals(await of(), [annas, undefined]);
+      assertEquals((await client.execJson<Attrs>('attrs /clips/b.mp4')).cameraPath, undefined);
+      await cmd.shouldFailWith('camera-link --none --clear /clips/a.mp4', 'one at a time');
+    });
+
     await t.step('a camera path that is not a camera is refused', async () => {
       await cmd.shouldFail('camera-link --camera /clips /clips/a.mp4');
     });

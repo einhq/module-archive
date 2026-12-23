@@ -164,7 +164,7 @@ Deno.test({
       await cmd.shouldSucceed(`access-set ${album}/sailboat.jpg --mode 0700 --hide -b --drop-links --pin`);
 
       await cmd.shouldSucceed(`album-cover ${album}`);
-      // Two members and twenty draws: the odds of never drawing the private one, were it a candidate, are (1/2)^20.
+      // Two members and twenty draws: the odds of never drawing the hidden one, were it a candidate, are (1/2)^20.
       const seen = await drawCovers(album, 20);
       assertEquals(seen, new Set([`${album}/harbour.jpg`]));
 
@@ -173,6 +173,29 @@ Deno.test({
       const result = await client.execJson<CoverResult>(`album-cover ${album}`);
       assertEquals(result.updated, 1);
       assertEquals(await coverOf(album), `${album}/harbour.jpg`);
+    });
+
+    await t.step('what lies in a hidden album is a cover of it alone, not of an open one that links it', async () => {
+      const veiled = `${ALBUMS_ROOT}/veiled`;
+      const open = `${ALBUMS_ROOT}/open`;
+      for (const name of ['veiled', 'open']) await mkalbum(name);
+      await cmd.shouldSucceed(`access-set ${veiled} --hide`);
+      // The pipeline that covers albums sees hidden things.
+      await cmd.shouldSucceed('hidden on --password=admin');
+      // Put there once the album is hidden, it has no hidden bit of its own.
+      await mkmedia(`${veiled}/sailboat.jpg`);
+      await mklink(open, 'sailboat.jpg', `${veiled}/sailboat.jpg`);
+
+      assertEquals((await client.execJson<CoverResult>(`album-cover ${open} ${veiled}`)).updated, 1);
+      assertEquals(await coverOf(open), undefined);
+      assertEquals(await coverOf(veiled), `${veiled}/sailboat.jpg`);
+
+      // One set on it by hand goes once there is another.
+      await mkmedia(`${open}/harbour.jpg`);
+      await cmd.shouldSucceed(`album set ${open} cover ${veiled}/sailboat.jpg && album-cover ${open} ${veiled}`);
+      assertEquals(await coverOf(open), `${open}/harbour.jpg`);
+      assertEquals(await coverOf(veiled), `${veiled}/sailboat.jpg`);
+      await cmd.shouldSucceed('hidden off');
     });
 
     await t.step('an empty album gets nothing', async () => {

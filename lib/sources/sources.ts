@@ -35,7 +35,7 @@ export const freeName = (name: string, taken: ReadonlySet<string>): string => {
 };
 
 /**
- * Every name taken in the directory at `dir`, those of what `access` may not see included — private
+ * Every name taken in the directory at `dir`, those of what `access` may not see included — hidden
  * media among them — so a name `freeName` picks out of them is free there; none when `dir` is not
  * there.
  */

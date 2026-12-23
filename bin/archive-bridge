@@ -59,8 +59,8 @@ const archiveBridge = async (cmd: Command): CmdReturn => {
       return [...containers];
     },
     // A lookup that fails nacks the message, which is redelivered.
-    awaitingFacesOf: async (filePath) =>
-      (await cmd.sys.vfs.query(cmd.access, { within: filePath, types: [REGION_TYPE], where: [{ ref: 'awaitsUnhide', op: 'eq', value: true }], limit: 1000 }))
+    awaitingUnhideIn: async (filePath) =>
+      (await cmd.sys.vfs.query(cmd.access, { within: filePath, types: [REGION_TYPE, 'embedding'], where: [{ ref: 'awaitsUnhide', op: 'eq', value: true }], limit: 1000 }))
         .map((row) => ({ path: row.absPath, node: { id: row.node.id, type: row.node.type, attrs: row.node.attrs as Record<string, unknown> } })),
     // One indexed lookup of a single row, so a media file landing where no sidecar waits announces nothing.
     unpairedSidecarsIn: async (path) => {

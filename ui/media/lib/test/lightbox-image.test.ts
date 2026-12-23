@@ -2,7 +2,7 @@ import { ALBUMS_ROOT } from '@archive/paths';
 import { assertEquals } from '@std/assert';
 import { mediaItemFrom } from '@ein/ui/lib';
 import { renditionTable } from '@ein/ui/signals';
-import { itemAtAngle, lightboxPhotoSources } from '../lightbox-image.ts';
+import { itemAtAngle, itemShownLarger, lightboxPhotoSources } from '../lightbox-image.ts';
 
 const path = `${ALBUMS_ROOT}/trip/photo.jpg`;
 
@@ -49,4 +49,22 @@ Deno.test('an item turned a quarter describes its renditions at the swapped shap
   assertEquals(turned.id, landscape.id);
   assertEquals(turned.srcSet.split(', ').map((entry) => entry.split(' ')[1]), ['600w', '1200w', '1920w']);
   assertEquals(itemAtAngle(turned, 0).srcSet, landscape.srcSet);
+});
+
+Deno.test('a small photo shown as its enlarged copy is drawn from the copy, at the sizes the copy has', () => {
+  const small = mediaItemFrom({ path, mimetype: 'image/jpeg', width: 640, height: 480, angle: 90 });
+  const copy = { name: 'restored-1.png', path: `${path}/versions/restored-1.png`, width: 2560, height: 1920, thumbnails: true as const, shown: true as const };
+  assertEquals(small.srcSet, `/file${path}/thumbnails/800x800.avif 480w`);
+
+  const larger = itemShownLarger(small, [copy]);
+  assertEquals([larger.id, larger.path], [small.id, small.path]);
+  assertEquals(larger.fullUrl, `/file${copy.path}/thumbnails/1600x1600.avif`);
+  assertEquals(
+    larger.srcSet,
+    `/file${copy.path}/thumbnails/800x800.avif 600w, /file${copy.path}/thumbnails/1600x1600.avif 1200w, /file${copy.path}/thumbnails/2560x2560.avif 1920w`,
+  );
+
+  // Not shown, or no larger: the photo's own renditions, which answer with the copy's.
+  assertEquals(itemShownLarger(small, [{ ...copy, shown: undefined }]), small);
+  assertEquals(itemShownLarger(small, [{ ...copy, width: 640, height: 480 }]), small);
 });

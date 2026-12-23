@@ -45,13 +45,27 @@ const countCategory = async (vfs: Vfs, access: Access, user: string, path: strin
       indexing: [{ ref: 'indexedAt', op: 'missing' }, { ref: 'size', op: 'ne', value: 0 }, { ref: { path: ['duplicate', 'deferred'] }, op: 'missing' }],
       indexed: [{ ref: 'indexedAt', op: 'exists' }],
       undated: [{ ref: 'indexedAt', op: 'exists' }, { ref: 'takenAtUtc', op: 'missing' }],
+      noCamera: [
+        { ref: 'indexedAt', op: 'exists' },
+        ...['cameraPath', 'cameraManual', 'cameraDismissed'].map((ref) => ({ ref, op: 'missing' as const })),
+      ],
       library: findingsOf('exact', 'library'),
       inbox: findingsOf('exact', 'inbox'),
       nearLibrary: findingsOf('near', 'library'),
       nearInbox: findingsOf('near', 'inbox'),
     },
   });
-  const counts: StagingFileCounts = { files: 0, other: 0, indexing: 0, indexed: 0, undated: 0, bytes: 0, copies: { library: 0, inbox: 0 }, near: { library: 0, inbox: 0 } };
+  const counts: StagingFileCounts = {
+    files: 0,
+    other: 0,
+    indexing: 0,
+    indexed: 0,
+    undated: 0,
+    noCamera: 0,
+    bytes: 0,
+    copies: { library: 0, inbox: 0 },
+    near: { library: 0, inbox: 0 },
+  };
   for (const bucket of buckets) {
     counts.bytes += bucket.sum ?? 0;
     if (!MEDIA_PREFIXES.has(bucket.key[0])) {
@@ -62,6 +76,7 @@ const countCategory = async (vfs: Vfs, access: Access, user: string, path: strin
     counts.indexing += bucket.counts?.indexing ?? 0;
     counts.indexed += bucket.counts?.indexed ?? 0;
     counts.undated += bucket.counts?.undated ?? 0;
+    if (bucket.key[0] !== 'audio/') counts.noCamera += bucket.counts?.noCamera ?? 0;
     counts.copies.library += bucket.counts?.library ?? 0;
     counts.copies.inbox += bucket.counts?.inbox ?? 0;
     counts.near.library += bucket.counts?.nearLibrary ?? 0;

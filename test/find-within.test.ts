@@ -115,7 +115,7 @@ Deno.test({
 
       // The space form cannot express a negative edge — parseArgs leaves it
       // empty — so it fails rather than answer for the north-east quadrant.
-      await cmd.shouldFailWith('find-within --north 90 --south -90 --east 180 --west -180', 'requires numeric --south');
+      await cmd.shouldFailWith('find-within --north 90 --south -90 --east 180 --west -180', 'unknown flag -90 -180 (a negative number is written --option=-90');
 
       // `--lat=`/`--lng=` carries a western longitude to find-containing, which two
       // positionals cannot: `-122.3493` reads as a flag. A circle, because
@@ -132,7 +132,7 @@ Deno.test({
 
       // ...and still cannot carry a negative one, so it must say so rather than
       // silently answer about somewhere else.
-      await cmd.shouldFailWith('find-containing 47.6205 -122.3493', 'requires numeric lat and lng');
+      await cmd.shouldFailWith('find-containing 47.6205 -122.3493', 'unknown flag -122.3493 (a negative number is written --option=-122.3493');
     });
 
     /**
@@ -473,6 +473,21 @@ Deno.test({
       assertEquals(facets.months, [{ key: '1975', count: 1 }, { key: '1975-06', count: 2 }]);
       assertEquals(facets.years, [{ year: 1975, count: 3 }]);
       assertEquals(facets.total, 3);
+    });
+
+    await t.step('--cell keeps to the media of a folder, and then shows no other marker', async () => {
+      await cmd.shouldSucceed('mkdir /cl-trip && mkfile /cl-trip/in.jpg && mkfile /cl-out.jpg && mkdir /cl-place');
+      for (const [node, lng] of [['/cl-trip/in.jpg', 40], ['/cl-out.jpg', 40.1], ['/cl-place', 40.2]]) {
+        await cmd.shouldSucceed(`mknode -t position ${node}/position && position-set ${node}/position --lat=-40 --lng=${lng}`);
+      }
+
+      const box = '--north=-39 --south=-41 --east=41 --west=39 --cell=10';
+      const all = await client.execJson<ClusterResults>(`find-within ${box}`);
+      assertEquals([all.total, all.results.flatMap((r) => r.paths)], [2, ['/cl-place/position']]);
+
+      const trip = await client.execJson<ClusterResults>(`find-within ${box} --under /cl-trip`);
+      assertEquals([trip.total, trip.results], [1, []]);
+      assertEquals(trip.clusters.map((c) => c.hit?.paths), [['/cl-trip/in.jpg/position']]);
     });
 
     await t.step('--cell rejects a nonsense grid', async () => {

@@ -8,7 +8,7 @@
  * images all lack a capture time gets one of them. A camera with no image at all — a camcorder —
  * gets its newest video that has thumbnails, whose poster frame the card draws; a video without
  * them yet would show as a broken picture. Recordings are passed over: a waveform stands for
- * nothing. So is hidden media (`isHiddenMode`): the cover stands for the camera to everyone
+ * nothing. So is hidden media (`withoutHidden`): the cover stands for the camera to everyone
  * who reads it.
  *
  * A link this writes carries `autoCover: true`, and such a link is picked again on every run, so
@@ -22,7 +22,7 @@
  */
 
 import { resolve } from '@std/path';
-import { type CmdReturn, type Command, COVER_LINK_NAME, isHiddenMode, parseArgs, setCover } from '@ein/client';
+import { type CmdReturn, type Command, COVER_LINK_NAME, parseArgs, setCover, withoutHidden } from '@ein/client';
 import { NODE_TYPE_CAMERA } from '@archive/camera/types';
 import type { CameraCoverResult, CameraCoverSweep } from '@archive/camera/api';
 
@@ -48,8 +48,8 @@ const currentCover = async (cmd: Command, cameraPath: string): Promise<{ target?
   }
   if (!target) return { usable: false, auto };
   try {
-    const node = await cmd.sys.vfs.get(cmd.access, target);
-    return { target, usable: node.type === 'file' && !isHiddenMode(node.props.mode), auto };
+    const node = await cmd.sys.vfs.get(withoutHidden(cmd.access), target);
+    return { target, usable: node.type === 'file', auto };
   } catch {
     return { target, usable: false, auto };
   }
@@ -71,8 +71,8 @@ async function* cameraMedia(cmd: Command, cameraPath: string, mimePrefix: string
   for (const pass of passes) {
     let after: { value: string | null; id: string } | undefined;
     while (true) {
-      const rows = await cmd.sys.vfs.query(cmd.access, { types: ['file'], ...pass, after, limit: MEDIA_PAGE });
-      for (const row of rows) if (!isHiddenMode(row.node.props.mode)) yield row.absPath;
+      const rows = await cmd.sys.vfs.query(withoutHidden(cmd.access), { types: ['file'], ...pass, after, limit: MEDIA_PAGE });
+      for (const row of rows) yield row.absPath;
       if (rows.length < MEDIA_PAGE) break;
       const last = rows[rows.length - 1];
       after = { value: last.sortValue, id: last.id };

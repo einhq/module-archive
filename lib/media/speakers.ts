@@ -70,6 +70,8 @@ export type SpeakerAttrs = {
   personConfidence: number | null;
   personAssignedAt: string | null;
   assignLocked: boolean;
+  /** Set on a voice of a hidden recording that matched nobody: it starts a person once the recording is no longer hidden. */
+  awaitsUnhide?: boolean | null;
 };
 
 /** The attrs of the `speakers` directory. */

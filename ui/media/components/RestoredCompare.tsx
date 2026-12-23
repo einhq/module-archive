@@ -1,14 +1,15 @@
 import { Box, Button, Group, SimpleGrid, Stack, Switch, Text } from '@mantine/core';
 import { useEffect, useState } from 'react';
 import { Dialog, DialogActions } from '@ein/ui/components';
-import { bust, fileUrl, mediaItemFrom, shq, versionOf } from '@ein/ui/lib';
+import { bust, displayDims, fileUrl, mediaItemFrom, posterUrl, shq, versionOf } from '@ein/ui/lib';
 import { execCommand, type MediaItem } from '@ein/ui/signals';
 import type { MediaVersion } from '@archive/media/api';
 import type { FileRestoreAnswer } from '@media/api';
 import { fillPainted } from '../lib/restore-fill.ts';
-import { originalOf, setShownCopy } from '../lib/shown-copy.ts';
+import { originalOf, own, setShownCopy } from '../lib/shown-copy.ts';
 import { againFlags, type MaskStroke } from '../lib/restore-mask.ts';
 import { BrushBar, MarksBrush } from './MarksBrush.tsx';
+import { VideoPair } from './VideoPair.tsx';
 
 /** What each restoration op did, as a person names it. */
 const STEP_NAMES: Record<string, string> = {
@@ -18,11 +19,17 @@ const STEP_NAMES: Record<string, string> = {
   'image.deblur': 'blur',
   'image.denoise': 'grain',
   'image.colorize': 'colours guessed by a model',
+  'image.upscale': 'enlarged by a model',
 };
 
 /** The steps a restored copy went through, in words, once each. */
 export const restoredSteps = (steps: { op: string; params: Record<string, unknown> }[]): string =>
-  [...new Set(steps.map((step) => step.op === 'image.inpaint' && step.params.given ? 'marks painted by hand' : STEP_NAMES[step.op] ?? step.op))].join(', ');
+  [
+    ...new Set(steps.flatMap((step) => {
+      if (step.op === 'video.transcode') return [step.params.denoise ? ['grain and noise'] : [], step.params.steady ? ['shake'] : []].flat();
+      return step.op === 'image.inpaint' && step.params.given ? 'marks painted by hand' : STEP_NAMES[step.op] ?? step.op;
+    })),
+  ].join(', ');
 
 type Props = {
   /** The restored copy compared; null keeps the dialog closed. */
@@ -71,7 +78,8 @@ function Picture({ src, srcSet, marks, label }: { src: string; srcSet?: string; 
 }
 
 /**
- * A restored copy beside the picture it was made from, to keep or discard. The marks that were
+ * A restored copy beside the picture it was made from, or a video's playing beside it, to keep or
+ * discard. The marks that were
  * filled can be laid over the original in red: the defect finder guesses, and what it took for
  * damage — a button, a highlight in an eye — is painted over in the copy. They can be corrected
  * with a brush, erased where they are wrong and painted where damage was missed, and the copy made
@@ -97,17 +105,20 @@ export function RestoredCompare({ version, original: item, angle, mirror, canEdi
 
   if (!version) return null;
   const original = originalOf(item);
+  const video = original.type === 'video';
   const restored = mediaItemFrom({
     path: version.path,
     mimetype: version.mimetype ?? 'image/png',
-    width: original.width,
-    height: original.height,
-    angle: original.angle,
+    width: version.width ?? original.width,
+    height: version.height ?? original.height,
+    // A video's copy is written upright.
+    angle: video ? 0 : original.angle,
     hasDerivatives: version.thumbnails === true,
   });
   const marksUrl = version.restored?.marks ? bust(fileUrl(version.restored.marks), versionOf(version.path)) : undefined;
   const maskUrl = version.restored?.mask ? bust(fileUrl(version.restored.mask), versionOf(version.path)) : undefined;
   const marked = version.restored?.marked;
+  const copyLabel = shown ? `${version.name}, shown in the archive` : version.name;
   const correctable = Boolean(marksUrl && maskUrl && version.restored?.steps.some((step) => step.op === 'image.inpaint'));
 
   const fillAgain = async () => {
@@ -210,10 +221,20 @@ export function RestoredCompare({ version, original: item, angle, mirror, canEdi
                   label={`Show what was taken for damage${marked !== undefined ? ` (${(marked * 100).toFixed(marked < 0.01 ? 2 : 1)} % of the picture)` : ''}`}
                 />
               )}
-              <SimpleGrid cols={{ base: 1, sm: 2 }} spacing='md'>
-                <Picture src={original.fullUrl} srcSet={original.srcSet} marks={marks ? marksUrl : undefined} label='Original' />
-                <Picture src={restored.fullUrl} srcSet={restored.srcSet} label={shown ? `${version.name}, shown in the archive` : version.name} />
-              </SimpleGrid>
+              {video
+                ? (
+                  <VideoPair
+                    key={version.path}
+                    original={{ src: original.fullUrl, poster: own(posterUrl(original.path, 'video', original.hasDerivatives, displayDims(original))), label: 'Original' }}
+                    restored={{ src: restored.fullUrl, poster: posterUrl(restored.path, 'video', restored.hasDerivatives, displayDims(restored)), label: copyLabel }}
+                  />
+                )
+                : (
+                  <SimpleGrid cols={{ base: 1, sm: 2 }} spacing='md'>
+                    <Picture src={original.fullUrl} srcSet={original.srcSet} marks={marks ? marksUrl : undefined} label='Original' />
+                    <Picture src={restored.fullUrl} srcSet={restored.srcSet} label={copyLabel} />
+                  </SimpleGrid>
+                )}
             </>
           )}
         {error && <Text size='sm' c='red'>{error}</Text>}

@@ -10,14 +10,14 @@
  */
 
 import { assert, assertEquals } from '@std/assert';
-import { ADMIN_ACCESS, createTestContext } from '@ein/testing';
+import { ADMIN_ACCESS, createTestContext, PATIENCE_MS } from '@ein/testing';
 import { granted, startStubEms } from '@ems/testing';
 import { CLIPS_DIR, FACES_ENDPOINT, UNKNOWN_FACE, watchId } from '@archive/media/camera-faces';
 
 /** A JPEG's start and end, which is all the service reads of a crop: it files the bytes it is given. */
 const CROP = btoa(String.fromCharCode(0xff, 0xd8, 0xff, 0xd9));
 
-const until = async <T>(what: string, read: () => Promise<T>, check: (value: T) => boolean, timeoutMs = 10_000): Promise<T> => {
+const until = async <T>(what: string, read: () => Promise<T>, check: (value: T) => boolean, timeoutMs = PATIENCE_MS): Promise<T> => {
   const end = Date.now() + timeoutMs;
   let last: T | undefined;
   while (Date.now() < end) {

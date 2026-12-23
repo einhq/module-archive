@@ -8,6 +8,12 @@ import type { FileRestoreAnswer } from '@media/api';
 /** The pictures `file-restore` takes: what EMS's restoration ops read. */
 export const RESTORABLE = new Set(['image/jpeg', 'image/png', 'image/tiff', 'image/webp', 'image/bmp']);
 
+/** The longest side of a picture EMS enlarges. */
+const ENLARGE_MAX_SIDE = 2048;
+
+/** Whether a picture of this size, when it is known, is small enough to be enlarged. */
+export const enlargeable = ({ width, height }: { width?: number; height?: number }): boolean => Math.max(width ?? 0, height ?? 0) <= ENLARGE_MAX_SIDE;
+
 /** The steps a restoration is asked for, as the dialogs hold them. */
 export type RestoreSteps = {
   unfade: boolean;
@@ -20,6 +26,9 @@ export type RestoreSteps = {
   grain: boolean;
   strength: number;
   colorize: boolean;
+  enlarge: boolean;
+  /** How many times as wide and high. */
+  scale: 2 | 4;
 };
 
 /** The steps first offered: faded colours for a scan, dust and scratches always. */
@@ -33,10 +42,12 @@ export const restoreStepsFor = (digitized: boolean): RestoreSteps => ({
   grain: false,
   strength: 0.5,
   colorize: false,
+  enlarge: false,
+  scale: 4,
 });
 
 /** Whether no step is asked for. */
-export const nothingToRestore = (steps: RestoreSteps): boolean => !steps.unfade && !steps.dust && !steps.blur && !steps.grain && !steps.colorize;
+export const nothingToRestore = (steps: RestoreSteps): boolean => !steps.unfade && !steps.dust && !steps.blur && !steps.grain && !steps.colorize && !steps.enlarge;
 
 /** The steps as `file-restore`'s flags. */
 export const restoreFlags = (steps: RestoreSteps): string =>
@@ -48,13 +59,36 @@ export const restoreFlags = (steps: RestoreSteps): string =>
     steps.blur && `--blur ${steps.blurKind}`,
     steps.grain && `--grain ${steps.strength}`,
     steps.colorize && '--colorize',
+    steps.enlarge && `--enlarge ${steps.scale}`,
   ].filter(Boolean).join(' ');
+
+/** How much of the grain and noise to take. */
+export function StrengthSlider({ value, onChange, disabled }: { value: number; onChange: (value: number) => void; disabled?: boolean }) {
+  return (
+    <Slider
+      ml={32}
+      mr='md'
+      min={0.1}
+      max={1}
+      step={0.1}
+      value={value}
+      onChange={onChange}
+      disabled={disabled}
+      label={(value) => `${Math.round(value * 100)} %`}
+      marks={[{ value: 0.5, label: 'half' }, { value: 1, label: 'all' }]}
+      mb='md'
+    />
+  );
+}
 
 /**
  * The steps to tick: faded colours, dust and scratches (darker marks too, filled quickly or with
- * care), blur (out of focus or camera shake), grain, colours for a black-and-white picture.
+ * care), blur (out of focus or camera shake), grain, colours for a black-and-white picture, and with
+ * `small` a larger size.
  */
-export function RestoreChoices({ steps, onChange, disabled }: { steps: RestoreSteps; onChange: (steps: RestoreSteps) => void; disabled?: boolean }) {
+export function RestoreChoices(
+  { steps, onChange, disabled, small }: { steps: RestoreSteps; onChange: (steps: RestoreSteps) => void; disabled?: boolean; small: boolean },
+) {
   const set = (changes: Partial<RestoreSteps>) => onChange({ ...steps, ...changes });
   return (
     <>
@@ -110,21 +144,7 @@ export function RestoreChoices({ steps, onChange, disabled }: { steps: RestoreSt
           label='Grain and noise'
           description='Smooths film grain and scanner noise. Grain is part of a photograph: at half strength about half of it is left.'
         />
-        {steps.grain && (
-          <Slider
-            ml={32}
-            mr='md'
-            min={0.1}
-            max={1}
-            step={0.1}
-            value={steps.strength}
-            onChange={(strength) => set({ strength })}
-            disabled={disabled}
-            label={(value) => `${Math.round(value * 100)} %`}
-            marks={[{ value: 0.5, label: 'half' }, { value: 1, label: 'all' }]}
-            mb='md'
-          />
-        )}
+        {steps.grain && <StrengthSlider value={steps.strength} onChange={(strength) => set({ strength })} disabled={disabled} />}
       </Stack>
       <Checkbox
         checked={steps.colorize}
@@ -133,6 +153,25 @@ export function RestoreChoices({ steps, onChange, disabled }: { steps: RestoreSt
         label='Colour a black-and-white photo'
         description='A model guesses the colours: likely ones, not the ones that were there. The light and detail of the picture stay its own.'
       />
+      {small && (
+        <Stack gap={6}>
+          <Checkbox
+            checked={steps.enlarge}
+            onChange={(event) => set({ enlarge: event.currentTarget.checked })}
+            disabled={disabled}
+            label='Enlarge a small picture'
+            description='For a small print or an early digital photo on a large screen. A model firms up the edges and clears the blocks JPEG left; what the picture does not hold stays soft.'
+          />
+          {steps.enlarge && (
+            <Radio.Group value={String(steps.scale)} onChange={(value) => set({ scale: value === '2' ? 2 : 4 })} pl={32}>
+              <Stack gap={4}>
+                <Radio size='xs' value='2' disabled={disabled} label='Twice as wide and high' />
+                <Radio size='xs' value='4' disabled={disabled} label='Four times as wide and high' />
+              </Stack>
+            </Radio.Group>
+          )}
+        </Stack>
+      )}
     </>
   );
 }
@@ -143,17 +182,19 @@ type Props = {
   path: string;
   /** A scan: its faded colours and its dust are what is offered first. */
   digitized?: boolean;
+  /** The picture's size in pixels, when known: a small one can be enlarged. */
+  size: { width?: number; height?: number };
   /** The copy written, once `file-restore` has answered. */
   onRestored: (answer: FileRestoreAnswer) => void;
 };
 
 /**
  * What to restore in a picture, asked before `file-restore` runs: faded colours, dust and scratches
- * (darker marks too, filled quickly or with care), blur, grain, colours for a black-and-white one. The picture itself is never changed: the
- * result is a copy kept among its versions. It takes from seconds to a few minutes, by the size of
+ * (darker marks too, filled quickly or with care), blur, grain, colours for a black-and-white one, a larger size for a small one. The picture itself is never
+ * changed: the result is a copy kept among its versions. It takes from seconds to a few minutes, by the size of
  * the picture and the steps, and the dialog waits for it.
  */
-export function RestoreDialog({ opened, onClose, path, digitized, onRestored }: Props) {
+export function RestoreDialog({ opened, onClose, path, digitized, size, onRestored }: Props) {
   const [steps, setSteps] = useState<RestoreSteps>(() => restoreStepsFor(Boolean(digitized)));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -194,7 +235,7 @@ export function RestoreDialog({ opened, onClose, path, digitized, onRestored }: 
         <Text size='sm' c='dimmed'>
           The picture is not changed: the restored copy is kept beside it, among its versions, to compare and keep or discard.
         </Text>
-        <RestoreChoices steps={steps} onChange={setSteps} disabled={busy} />
+        <RestoreChoices steps={steps} onChange={setSteps} disabled={busy} small={enlargeable(size)} />
         {busy && <Text size='sm' c='dimmed'>Restoring. A large scan takes a minute or two.</Text>}
         {error && <Alert color='red' icon={<TablerIcon name='alert-circle' size={16} />}>{error}</Alert>}
       </Stack>

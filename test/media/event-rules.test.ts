@@ -164,7 +164,7 @@ Deno.test('rule: a mode change announces the faces waiting for their file to be 
     [IMG]: file('f1', { facesAt: '2026-09-07T07:00:00Z', faceCount: 2 }),
     [`${IMG}/metadata/exif`]: { id: 'e1', type: 'exif', attrs: { indexedAt: 'now', sourceSha256: 'abc' } },
   }, {
-    awaitingFacesOf: (path) => {
+    awaitingUnhideIn: (path) => {
       asked.push(path);
       return Promise.resolve([
         { path: `${IMG}/regions/face-0`, node: face('rg0', { awaitsUnhide: true }) },
@@ -232,6 +232,23 @@ Deno.test('rule: the voices of a recording are one fact, when speakersAt is writ
 
   const later = await deriveEvents(updated(['description']), ctx, 100);
   assertEquals(later.filter((f) => f.type === MEDIA_EVENTS.speakersDetected).length, 0);
+});
+
+Deno.test('rule: a mode change announces a recording once when voices of it wait for it to be no longer hidden', async () => {
+  const voice = (name: string, attrs: Record<string, unknown>) => ({
+    path: `${VID}/metadata/transcript/speakers/${name}`,
+    node: { id: name, type: 'embedding', attrs: { embeddingType: 'voice', awaitsUnhide: true, ...attrs } },
+  });
+  const nodes = indexedVideo({ speakersAt: '2026-10-10T08:00:00Z', speakerCount: 3 });
+  const announced = async (voices: ReturnType<typeof voice>[], change: Partial<VfsEventInput> = { changedAttrs: [], changedProps: ['mode'] }) =>
+    (await deriveEvents({ ...event('file', VID, 'updated'), ...change }, tree(nodes, { awaitingUnhideIn: () => Promise.resolve(voices) }), 100))
+      .map((fact) => [fact.type, fact.subject, fact.nodeId, fact.data?.speakerCount]);
+
+  const waiting = [voice('s0', {}), voice('s1', {})];
+  assertEquals(await announced(waiting), [[MEDIA_EVENTS.speakersDetected, VID, 'f1', 3]]);
+  assertEquals(await announced([voice('s0', { personId: 'p1' })]), [], 'one named by hand meanwhile waits for nothing');
+  assertEquals(await announced([]), []);
+  assertEquals(await announced(waiting, { changedAttrs: [], changedProps: ['gid'] }), []);
 });
 
 Deno.test("rule: a video's faces complete on the write that finished detection, saying whether its voices are there", async () => {

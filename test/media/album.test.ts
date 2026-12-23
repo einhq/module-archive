@@ -389,7 +389,7 @@ Deno.test({
     });
 
     await t.step('list and info count only what the reader may read, a link only when it may read the target, and hide a cover it may not', async () => {
-      // A link to the private picture, and the cover set on it, both made after it was made private.
+      // A link to the hidden picture, and the cover set on it, both made after it was hidden.
       await cmd.shouldSucceed('ln -s /veiled/trip/IMG.jpg /veiled/trip/again && album set /veiled/trip cover /veiled/trip/IMG.jpg');
       const counted = async (shell: typeof client) => {
         const page = await shell.execJson<AlbumListResult>('album list /veiled');

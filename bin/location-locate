@@ -28,7 +28,7 @@
  */
 import { LOCATIONS_ROOT } from '@archive/paths';
 import type { CmdReturn, Command } from '@ein/client';
-import { collectUnknownFlags, isHiddenMode, parseArgs, reportUnknownFlags, shq } from '@ein/client';
+import { collectUnknownFlags, parseArgs, reportUnknownFlags, shq, withoutHidden } from '@ein/client';
 import { centroidOf, DEFAULT_MAX_SPREAD_M, DEFAULT_MIN_POINTS } from '@archive/location/centroid';
 import type { Point } from '@archive/location/centroid';
 import { basename, dirname, resolve } from '@std/path';
@@ -100,7 +100,7 @@ type LocationResult = {
  * linked file and its point. The join is on the file's node id, which
  * `findLinks` hands back as the link's parent — no path arithmetic.
  *
- * Hidden media (`isHiddenMode`) is left out: a location's position and
+ * Hidden media (`withoutHidden`) is left out: a location's position and
  * its count of photos are there for everyone who reads it.
  */
 const collectPoints = async (
@@ -132,9 +132,7 @@ const collectPoints = async (
   const fileIds = [...new Set(links.map((link) => link.parentId))];
   const shown = new Set<string>();
   for (let offset = 0; offset < fileIds.length; offset += FILE_CHUNK) {
-    for (const [id, file] of await vfs.getNodesByIds(access, fileIds.slice(offset, offset + FILE_CHUNK))) {
-      if (!isHiddenMode(file.props.mode)) shown.add(id);
-    }
+    for (const id of (await vfs.getNodesByIds(withoutHidden(access), fileIds.slice(offset, offset + FILE_CHUNK))).keys()) shown.add(id);
   }
 
   /** File node id -> the id of its `position` child. */
@@ -226,6 +224,8 @@ export const locationLocate = async (cmd: Command): CmdReturn => {
   const geocodeFlags = [
     flags.force ? '--force' : '',
     flags['dry-run'] ? '--dry-run' : '',
+    // One location is a person's address; all of them are a long run.
+    flags.all ? '--background' : '',
     radius !== undefined ? `--radius ${shq(String(radius))}` : '',
   ].filter(Boolean).join(' ');
 
@@ -248,8 +248,8 @@ export const locationLocate = async (cmd: Command): CmdReturn => {
       }),
     );
 
-    // No pacing here: `nominatimSearch` throttles the public instance itself,
-    // which is the only layer that sees all of a lookup's retries.
+    // No pacing here: `nominatimFetch` paces the public instance itself,
+    // which is the only layer that sees all of a lookup's requests.
   }
 
   // ----- report -----

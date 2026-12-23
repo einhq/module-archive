@@ -15,6 +15,7 @@ import {
 import { canWrite, countOf, matchesText, plainMarkdown } from '@ein/ui/lib';
 import { useAccessIds, usePersistedState, useUrlParam } from '@ein/ui/hooks';
 import { type CameraEntry, type CameraProposal, useCameras } from '../hooks/useCameras.ts';
+import { registerRoute } from '../lib/link-camera.ts';
 import { mayWrite, openDialog } from '@ein/ui/signals';
 import { useMemo, useState } from 'react';
 
@@ -136,11 +137,7 @@ export default function CamerasPage() {
     }
   };
 
-  const register = (proposal: CameraProposal) => {
-    const known = { name: proposal.suggestedName, make: proposal.make, model: proposal.model, serial: proposal.serialNumber };
-    const query = new URLSearchParams(Object.entries(known).flatMap(([key, value]) => (value ? [[key, value]] : [])));
-    openDialog(`/cameras/new?${query}`);
-  };
+  const register = (proposal: CameraProposal) => openDialog(registerRoute(proposal));
 
   return (
     <Box>

@@ -9,8 +9,8 @@
  */
 
 import { ALBUMS_ROOT } from '@archive/paths';
-import { assertEquals, assertGreaterOrEqual, assertLess, assertLessOrEqual } from '@std/assert';
-import { ADMIN_ACCESS, createTestContext, testCommands } from '@ein/testing';
+import { assertEquals, assertGreaterOrEqual, assertLessOrEqual } from '@std/assert';
+import { ADMIN_ACCESS, createTestContext, PATIENCE_MS, testCommands } from '@ein/testing';
 import { startStubEms } from '@ems/testing';
 
 const testCtx = createTestContext({ boot: true, modules: ['archive'] });
@@ -199,24 +199,22 @@ Deno.test({
     });
 
     await t.step('a cancelled search hangs up its query embeds, which carry a minute of deadline', async () => {
-      const stub = startStubEms({ ops: { 'text.embed': BGE, 'vision.embed_text': { result: { embedding: [1, 0, 0] } } }, delayMs: 30_000 });
+      const stub = startStubEms({ ops: { 'text.embed': BGE, 'vision.embed_text': { result: { embedding: [1, 0, 0] } } }, delayMs: 10 * PATIENCE_MS });
       try {
         const controller = new AbortController();
         const started = Date.now();
-        const search = client.exec(`CFG_EMS_URL=${stub.url} search 'a boat'`, { signal: controller.signal, timeout: 60_000 });
+        const search = client.exec(`CFG_EMS_URL=${stub.url} search 'a boat'`, { signal: controller.signal });
         // Cancelled once the providers' embeds are waiting on EMS: both of search-media's, and the
-        // other providers' text embeds. The first search of the file probes every provider first,
-        // which the parallel fast tier can stretch past ten seconds, so the wait is a generous one.
+        // other providers' text embeds.
         const ops = () => new Set(stub.requests.map((request) => request.op));
-        while (ops().size < 2 && Date.now() - started < 45_000) await new Promise((resolve) => setTimeout(resolve, 20));
+        while (ops().size < 2 && Date.now() - started < PATIENCE_MS) await new Promise((resolve) => setTimeout(resolve, 20));
         assertEquals(ops(), new Set(['text.embed', 'vision.embed_text']), 'the embeds never reached EMS');
         await new Promise((resolve) => setTimeout(resolve, 300));
-        const aborted = Date.now();
         controller.abort();
+        // The answers are ten times as far away as the exec's own deadline: a search that waited for
+        // them is one the cancel did not end, and fails here.
         await search;
         const ended = Date.now();
-        // The answers are 30 s away: a search that waited for them is a search the cancel did not end.
-        assertLess(ended - aborted, 10_000);
 
         // Each embed asks for a minute from when it was sent, some time within the search.
         const deadlines = stub.requests.map((request) => (request.body.options as { deadline?: number } | undefined)?.deadline ?? 0);
@@ -224,7 +222,7 @@ Deno.test({
           assertGreaterOrEqual(deadline, Math.floor(started / 1000) + 60);
           assertLessOrEqual(deadline, Math.ceil(ended / 1000) + 60);
         }
-        for (let i = 0; i < 100 && stub.hungUp.length < stub.requests.length; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+        for (const end = Date.now() + PATIENCE_MS; Date.now() < end && stub.hungUp.length < stub.requests.length;) await new Promise((resolve) => setTimeout(resolve, 20));
         assertEquals([...stub.hungUp].sort(), stub.requests.map((request) => request.op).sort());
         assertEquals(ops(), new Set(['text.embed', 'vision.embed_text']));
       } finally {

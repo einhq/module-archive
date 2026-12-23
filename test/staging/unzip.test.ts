@@ -12,14 +12,14 @@
 
 import { POOLS_PATH } from '@ein/paths';
 import { assertEquals } from '@std/assert';
-import { ADMIN_ACCESS, SystemTestHarness } from '@ein/testing';
+import { ADMIN_ACCESS, PATIENCE_MS, SystemTestHarness } from '@ein/testing';
 
 const harness = new SystemTestHarness({ boot: true });
 
 const DEFINITION = new URL('../../pipelines/staging-unzip.yaml', import.meta.url);
 const ZIP = new URL('fixtures/trip.zip', import.meta.url);
 
-async function waitFor(predicate: () => Promise<boolean>, what: string, timeoutMs = 15000): Promise<void> {
+async function waitFor(predicate: () => Promise<boolean>, what: string, timeoutMs = PATIENCE_MS): Promise<void> {
   const start = Date.now();
   while (!(await predicate())) {
     if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for ${what}`);
@@ -149,7 +149,7 @@ Deno.test({
         const zip = await vfs.get(ADMIN_ACCESS, `${linked}/trip.zip`);
         const instance = `/var/pipelines/instances/staging-unzip/${zip.id}`;
         const status = async () => (await vfs.get<{ status?: string }>(ADMIN_ACCESS, instance).catch(() => undefined))?.attrs.status;
-        await waitFor(async () => ['completed', 'failed', 'cancelled'].includes((await status()) ?? ''), 'the run to end', 30000);
+        await waitFor(async () => ['completed', 'failed', 'cancelled'].includes((await status()) ?? ''), 'the run to end');
         assertEquals(await status(), 'failed');
         assertEquals(await vfs.exists(ADMIN_ACCESS, `${linked}/trip.zip`), true);
         assertEquals(await vfs.exists(ADMIN_ACCESS, '/home/dag/anteckningar.txt'), false);

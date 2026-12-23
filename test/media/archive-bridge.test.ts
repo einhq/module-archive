@@ -11,7 +11,7 @@ import { PIPELINE_DEFINITIONS_PATH, PIPELINE_INSTANCES_PATH, PIPELINE_QUEUE_PATH
 import { ALBUMS_ROOT } from '@archive/paths';
 import { MEDIA_EVENTS } from '@archive/media/event-rules';
 import { assertEquals, assertStringIncludes } from '@std/assert';
-import { ADMIN_ACCESS } from '@ein/testing';
+import { ADMIN_ACCESS, PATIENCE_MS } from '@ein/testing';
 import { EVENTS_ROUTING_KEY, MODE_HIDDEN } from '@ein/client';
 import { createTestContext } from '@ein/testing';
 
@@ -19,7 +19,7 @@ import { createTestContext } from '@ein/testing';
 // service, /dev/events), not about calling the bins directly.
 const testCtx = createTestContext({ modules: ['archive'], boot: true });
 
-async function waitFor(predicate: () => Promise<boolean>, what: string, timeoutMs = 20000): Promise<void> {
+async function waitFor(predicate: () => Promise<boolean>, what: string, timeoutMs = PATIENCE_MS): Promise<void> {
   const start = Date.now();
   while (!(await predicate())) {
     if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for ${what}`);
@@ -235,7 +235,7 @@ Deno.test({
       const handle = await vfs.open(ADMIN_ACCESS, '/tmp/events-tail', { mode: 'r' });
 
       try {
-        const signal = AbortSignal.timeout(10000);
+        const signal = AbortSignal.timeout(PATIENCE_MS);
         const removed = (async () => {
           for (;;) {
             const data = await handle.read(1, signal);
@@ -263,7 +263,7 @@ Deno.test({
 
       // The subject is the album, not the members: the fact rides on the album's
       // own `child-attached`, held by `debounceMs` so a burst is one instance.
-      await waitFor(() => hasInstance('media-album', albumId), 'media-album instance', 30000);
+      await waitFor(() => hasInstance('media-album', albumId), 'media-album instance');
       assertEquals(await hasInstance('media-album', await nodeIdOf(`${ALBUMS_ROOT}/coalesced/b.jpg`)), false);
       await waitFor(
         async () => {
@@ -322,6 +322,26 @@ Deno.test({
 
       await waitFor(() => hasInstance('media-face-assign', waiting.id), 'media-face-assign for the waiting face');
       assertEquals(await hasInstance('media-face-assign', other.id), false, 'a face that does not wait is not assigned again');
+    });
+
+    await t.step('a recording no longer hidden has its waiting voices decided again', async () => {
+      const folder = `${ALBUMS_ROOT}/t`;
+      /** A hidden recording whose voice is there already: a file made with `speakersAt` announces no voices. */
+      const hiddenRecording = async (name: string, voice: Record<string, unknown>) => {
+        const attrs = { mimetype: 'video/mp4', sha256: 'sha-1', speakersAt: '2026-09-07T07:00:00Z', speakerCount: 1 };
+        const file = await vfs.create(ADMIN_ACCESS, 'file', folder, name, { attrs });
+        await client.exec(`mkdir -p ${folder}/${name}/metadata/transcript/speakers`);
+        await vfs.create(ADMIN_ACCESS, 'exif', `${folder}/${name}/metadata`, 'exif', { attrs: { indexedAt: '2026-09-07T07:00:00Z', sourceSha256: 'sha-1' } });
+        await vfs.create(ADMIN_ACCESS, 'embedding', `${folder}/${name}/metadata/transcript/speakers`, 's0', { attrs: { embeddingType: 'voice', capacity: 8, ...voice } });
+        await vfs.update(ADMIN_ACCESS, `${folder}/${name}`, { props: { mode: file.props.mode | MODE_HIDDEN } });
+        return file.id;
+      };
+      const settled = await hiddenRecording('settled.mp4', {});
+      const waiting = await hiddenRecording('waiting.mp4', { awaitsUnhide: true });
+      await client.exec(`hidden on --password=admin && access-set ${folder}/settled.mp4 --unhide && access-set ${folder}/waiting.mp4 --unhide`);
+
+      await waitFor(() => hasInstance('media-speaker-assign', waiting), 'media-speaker-assign for the recording whose voice waits');
+      assertEquals(await hasInstance('media-speaker-assign', settled), false, 'a recording none of whose voices wait is not decided again');
     });
 
     await t.step('media-scan walks module container types, not just directories', async () => {

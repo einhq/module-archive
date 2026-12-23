@@ -13,7 +13,7 @@
  * reading of its metadata (`interpretedAt`): a near check compares prints, and tells two shots from
  * one by their capture times. A staged file whose prints came first is announced on its reading.
  * And a file in an inbox or the library is announced when who reads it changes (its mode, owner,
- * group or access list): made private, it is no twin's original nor anyone's look-alike any more.
+ * group or access list): made hidden, it is no twin's original nor anyone's look-alike any more.
  *
  * Decided on the event's paths first; a file is read for a move that crossed an edge.
  *

@@ -36,8 +36,6 @@ const READ_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 /** Albums per query page. */
 const ALBUM_PAGE = 200;
 
-const encoder = new TextEncoder();
-
 type TrackReader = {
   readPoints(opts: { from?: string; to?: string }): Promise<{ segments: { points: { lat: number; lng: number; ts?: string }[] }[] }>;
   close(): Promise<void>;
@@ -70,14 +68,7 @@ export const writeTrackTrips = async (cmd: Command, track: string, trips: TrackT
   const { mode, gid, acl } = (await cmd.sys.vfs.get(cmd.access, track)).props;
   await cmd.sys.vfs.ensure(cmd.access, 'file', track, TRIPS_FILE, { props: { mode, gid, ...(acl?.length ? { acl } : {}) }, attrs: { mimetype: 'application/json' } });
   const path = `${track}/${TRIPS_FILE}`;
-  const bytes = encoder.encode(JSON.stringify(trips));
-  const handle = await cmd.sys.vfs.open(cmd.access, path, { mode: 'w' });
-  try {
-    await handle.write(bytes);
-  } finally {
-    await handle.close();
-  }
-  await cmd.sys.vfs.update(cmd.access, path, { attrs: { size: bytes.length } });
+  await cmd.sys.vfs.rewrite(cmd.access, path, () => JSON.stringify(trips));
   await refreshTripAlbums(cmd, track, trips);
 };
 

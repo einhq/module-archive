@@ -1,10 +1,10 @@
-import { Alert, Button, Stack, TagsInput } from '@mantine/core';
+import { Alert, Button, Stack } from '@mantine/core';
 import { useState } from 'react';
 import type { LabelEntry } from '@ein/api';
 import { execCommand } from '@ein/ui/signals';
 import { countOf, shq } from '@ein/ui/lib';
 import { Dialog, DialogActions, SelectionActionButton, TablerIcon } from '@ein/ui/components';
-import { labelsChanged, labelWords } from '../../components/NodeLabels.tsx';
+import { labelsChanged, LabelsInput, labelWords } from '../../components/NodeLabels.tsx';
 
 type Props = {
   /** The files to label: a selection's, or the one picture the lightbox shows. */
@@ -74,17 +74,7 @@ export function LabelAction({ paths, onDone }: Props) {
         size='md'
       >
         <Stack gap='md'>
-          <TagsInput
-            data-autofocus
-            label='Labels'
-            description='Pick a label in use or type a new one. A space starts the next label.'
-            placeholder='e.g. sailing'
-            data={known}
-            value={labels}
-            onChange={(next) => setLabels(next.flatMap(labelWords))}
-            splitChars={[',', ' ']}
-            clearable
-          />
+          <LabelsInput autoFocus known={known} value={labels} onChange={(next) => setLabels(next.flatMap(labelWords))} />
           {error && <Alert color='red' variant='light' icon={<TablerIcon name='alert-circle' size={16} />}>{error}</Alert>}
         </Stack>
         <DialogActions>

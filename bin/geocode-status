@@ -1,0 +1,45 @@
+#!ts
+/**
+ * geocode-status — how the lookups of pictures' street addresses stand, as `health`'s checks.
+ *
+ * The `geocoder` service's `checkCommand`. It has one thing to say, and says it only while it holds:
+ * that many pictures wait for OpenStreetMap's public Nominatim, which allows few lookups a minute
+ * (`@archive/location/geocode-status`). It asks no server.
+ */
+import { type CmdReturn, type Command, readSettings, shq } from '@ein/client';
+import type { PoolStatAnswer } from '@ein/api';
+import { POOLS_PATH } from '@ein/paths';
+import { nominatimServers, publicNominatimState } from '@archive/location/geocode';
+import { lookupChecks } from '@archive/location/geocode-status';
+
+/** The kind `media-geocode`'s step queues under in the media pool. */
+const KIND = 'geocode';
+
+/** How many of the pictures' lookups are not done; 0 before the pool exists. */
+const lookupsLeft = async (cmd: Command): Promise<number> => {
+  const { code, stdout } = await cmd.execute(`JSON_OUTPUT=1 pool-stat ${shq(`${cmd.env.POOLS_PATH || POOLS_PATH}/media`)}`);
+  if (code !== 0) return 0;
+  const kind = (JSON.parse(stdout) as PoolStatAnswer).kinds?.find((each) => each.kind === KIND);
+  return kind ? kind.ready + kind.claimed : 0;
+};
+
+const geocodeStatus = async (cmd: Command): CmdReturn => {
+  const servers = nominatimServers((await readSettings(cmd, cmd.access)).CFG_NOMINATIM_URL);
+  const checks = lookupChecks({ left: await lookupsLeft(cmd), servers, state: publicNominatimState() });
+  if (cmd.json) {
+    await cmd.writeJSON(checks);
+    return 0;
+  }
+  for (const check of checks) await cmd.writeLn(`${check.state.padEnd(5)} ${check.name}  ${check.reason}`);
+  return 0;
+};
+
+geocodeStatus.spec = {
+  name: 'geocode-status',
+  effect: 'read' as const,
+  description: "Say whether many pictures wait for their street address at OpenStreetMap's public server",
+  args: [],
+  returns: 'HealthCheck[]: a warning while they do, with how many are left and how long they can take; empty otherwise.',
+};
+
+export default geocodeStatus;

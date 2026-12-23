@@ -528,7 +528,13 @@ const readFingerprints = async (vfs: Vfs, access: Access, path: string): Promise
 const readVersions = async (vfs: Vfs, access: Access, path: string, shown: unknown): Promise<MediaVersion[]> => {
   try {
     const entries = await vfs.children<
-      { mimetype?: string; size?: number; restoration?: { steps?: { op?: string; params?: Record<string, unknown> }[]; at?: string; marked?: number } }
+      {
+        mimetype?: string;
+        size?: number;
+        width?: number;
+        height?: number;
+        restoration?: { steps?: { op?: string; params?: Record<string, unknown> }[]; at?: string; marked?: number };
+      }
     >(
       access,
       `${path}/versions`,
@@ -546,6 +552,7 @@ const readVersions = async (vfs: Vfs, access: Access, path: string, shown: unkno
             path: versionPath,
             ...(attrs.mimetype ? { mimetype: attrs.mimetype } : {}),
             ...(attrs.size !== undefined ? { size: attrs.size } : {}),
+            ...(Number(attrs.width) > 0 && Number(attrs.height) > 0 ? { width: Number(attrs.width), height: Number(attrs.height) } : {}),
             ...(below.has('thumbnails') ? { thumbnails: true as const } : {}),
             ...(below.has('thumbnails') && shown === `versions/${entry.name}` ? { shown: true as const } : {}),
             ...(restoration

@@ -34,7 +34,7 @@ const FIELDS: FormField[] = [
   },
 ];
 
-const build = (v: FormValues) => {
+const build = (stay: boolean) => (v: FormValues) => {
   const id = cameraSlug(v.name);
   let command = `camera-create ${shq(`${CAMERAS_ROOT}/${id}`)} --name ${shq(v.name)}`;
   if (v.make) command += ` --make ${shq(v.make)}`;
@@ -43,15 +43,16 @@ const build = (v: FormValues) => {
   if (v.timezone) command += ` --timezone ${shq(v.timezone)}`;
   if (v.digitizer === 'true') command += ' --digitizer';
   if (v.quicktimeUtc === 'true') command += ' --quicktime-utc';
-  return { command, navigateTo: `/cameras/${id}` };
+  return stay ? { command } : { command, navigateTo: `/cameras/${id}` };
 };
 
 /**
  * `/cameras/new`: register a camera — in the dialog from the top bar's Create menu or a scan
- * proposal (whose make, model and serial come along in the query), or as a page of its own.
+ * proposal (whose make, model and serial come along in the query), or as a page of its own. With `?stay=1` the dialog closes on the page
+ * it was opened over, rather than opening the camera's.
  */
 export default function NewCameraPage() {
   const [params] = useSearchParams();
   const initial = Object.fromEntries(['name', 'make', 'model', 'serial'].flatMap((key) => (params.get(key) ? [[key, params.get(key)!]] : [])));
-  return <CommandForm fields={FIELDS} initial={initial} build={build} submitLabel='Register' />;
+  return <CommandForm fields={FIELDS} initial={initial} build={build(params.get('stay') === '1')} submitLabel='Register' />;
 }

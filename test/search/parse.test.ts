@@ -134,6 +134,52 @@ Deno.test({
       assertEquals(nominatimQueries.length, before);
     });
 
+    await t.step("a location's whole name in the search wins over the part of it the model proposed", async () => {
+      const COTTAGE = { name: 'The cottage at Malpas', ref: 'The_cottage_at_Malpas', matches: [{ name: 'The cottage at Malpas', ref: 'The_cottage_at_Malpas' }] };
+      const before = nominatimQueries.length;
+      await cmd.shouldSucceed(`mknode -t location ${LOCATIONS_ROOT}/The_cottage_at_Malpas`);
+      await cmd.shouldSucceed(`attrs ${LOCATIONS_ROOT}/The_cottage_at_Malpas -s name='The cottage at Malpas'`);
+
+      const sentence = await withModel(
+        answer({ people: ['Olof Junior'], locations: ['Malpas'], from: '1968', to: '1968', text: 'cottage' }),
+        "'Olof Junior at the cottage at Malpas in 1968'",
+      );
+      assertEquals(ofKind(sentence.parsed, 'person').map((person) => person.ref), ['olof-junior']);
+      assertEquals(ofKind(sentence.parsed, 'location'), [COTTAGE]);
+      assertEquals([sentence.parsed.text, sentence.parsed.region, sentence.parsed.from], ['', undefined, '1968']);
+
+      // Without its article, in two parts, or with more to show than the name.
+      const bare = await withModel(answer({ locations: ['cottage at Malpas'] }), "'cottage at Malpas'");
+      assertEquals([ofKind(bare.parsed, 'location'), bare.parsed.text], [[COTTAGE], '']);
+      const parts = await withModel(answer({ locations: ['the cottage', 'Malpas'] }), "'the cottage at Malpas'");
+      assertEquals([ofKind(parts.parsed, 'location'), parts.parsed.text], [[COTTAGE], '']);
+      const more = await withModel(answer({ locations: ['Malpas'], text: 'a red car by the cottage' }), "'a red car by the cottage at Malpas'");
+      assertEquals([ofKind(more.parsed, 'location'), more.parsed.text], [[COTTAGE], 'red car']);
+      assertEquals(nominatimQueries.length, before);
+
+      // An article is part of a name the search has only the start of.
+      await cmd.shouldSucceed(`mknode -t location ${LOCATIONS_ROOT}/pier`);
+      await cmd.shouldSucceed(`attrs ${LOCATIONS_ROOT}/pier -s name='The Pier, Exempelstad'`);
+      const start = await withModel(answer({ locations: ['the Pier'] }), "'snow on the Pier'");
+      assertEquals(ofKind(start.parsed, 'location').map((location) => location.ref), ['pier']);
+      assertEquals(nominatimQueries.length, before);
+
+      // The name is not there whole: the word it shares is a town like any other.
+      const town = await withModel(answer({ locations: ['Malpas'], text: 'cottage' }), "'a cottage near Malpas'");
+      assertEquals(ofKind(town.parsed, 'location'), []);
+      assertEquals(nominatimQueries.at(-1), 'Malpas');
+    });
+
+    await t.step('a city is its area, not a location in it', async () => {
+      await cmd.shouldSucceed(`mknode -t location ${LOCATIONS_ROOT}/storgatan-5`);
+      await cmd.shouldSucceed(`attrs ${LOCATIONS_ROOT}/storgatan-5 -s name='Storgatan 5' -s city='Little Italy'`);
+      const city = await withModel(answer({ locations: ['Little Italy'] }), "'photos from Little Italy'");
+      assertEquals(ofKind(city.parsed, 'location'), []);
+      assertEquals(city.parsed.region, { shape: 'bbox', north: 47.1, south: 35.4, east: 18.5, west: 6.6 });
+      const street = await withModel(answer({ locations: ['Storgatan'] }), "'photos from Storgatan'");
+      assertEquals(ofKind(street.parsed, 'location').map((location) => location.ref), ['storgatan-5']);
+    });
+
     await t.step('a person who is nobody but is a location node is that location; a stranger is not geocoded', async () => {
       const before = nominatimQueries.length;
       const { parsed } = await withModel(answer({ people: ['Olof Junior', 'Hemma', 'Stina'] }), "'Olof Junior Hemma Stina'");

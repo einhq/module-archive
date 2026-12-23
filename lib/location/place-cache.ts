@@ -126,11 +126,6 @@ export class PlaceNamer {
     const { access } = this.cmd;
     await ensureFolder(vfs, access, PLACES_CACHE);
     await vfs.ensure(access, 'file', PLACES_CACHE, `${key}.json`, { props: { tier: 'db' }, attrs: { mimetype: 'application/json' } });
-    const handle = await vfs.open(access, `${PLACES_CACHE}/${key}.json`, { mode: 'w' });
-    try {
-      await handle.write(new TextEncoder().encode(JSON.stringify(cache)));
-    } finally {
-      await handle.close();
-    }
+    await vfs.rewrite(access, `${PLACES_CACHE}/${key}.json`, () => JSON.stringify(cache));
   }
 }

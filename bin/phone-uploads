@@ -1,0 +1,46 @@
+#!ts
+/**
+ * phone-uploads — the folder a phone's photo backup goes into: a staging category called after
+ * the phone, made when there is none of that name, so what the phone sends waits to be sorted.
+ *
+ * Core asks it when a phone signs in with Nextcloud's app, as the command `CFG_PHONE_UPLOADS`
+ * names (set in archive's `etc/config`), running it as whoever lets the phone in.
+ */
+
+import type { PhoneUploads } from '@ein/api';
+import type { CmdReturn, Command } from '@ein/client';
+import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
+import { phoneCategory } from '@archive/staging/phone';
+
+const phoneUploads = async (cmd: Command): CmdReturn => {
+  const unknown: string[] = [];
+  const flags = parseArgs(cmd.args, { unknown: collectUnknownFlags(unknown) });
+  if (await reportUnknownFlags(cmd, unknown)) return 1;
+  const label = (flags._ as string[]).join(' ').trim();
+  const user = cmd.env.USER;
+  if (!label || !user) {
+    await cmd.writeError(label ? 'phone-uploads: no account to make the folder for\n' : 'phone-uploads: what is the phone called?\n');
+    return 1;
+  }
+
+  try {
+    const category = await phoneCategory(cmd, user, label);
+    if (cmd.json) await cmd.writeJSON({ path: category.path, label: category.settings.label } satisfies PhoneUploads);
+    else await cmd.writeLn(category.path);
+    return 0;
+  } catch (error) {
+    await cmd.writeError(`phone-uploads: ${error instanceof Error ? error.message : String(error)}\n`);
+    return 1;
+  }
+};
+
+phoneUploads.spec = {
+  name: 'phone-uploads',
+  effect: 'write' as const,
+  description: "The staging category a phone's photo backup goes into: yours called what the phone is, made when there is none",
+  args: [{ name: 'phone', type: 'string' as const, variadic: true, description: 'What the phone is called' }],
+  examples: ["phone-uploads 'Pixel 9'"],
+  returns: 'PhoneUploads',
+};
+
+export default phoneUploads;

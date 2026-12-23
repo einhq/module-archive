@@ -249,12 +249,31 @@ Deno.test({
       await mkmedia(`${album}/sailboat.jpg`, { ...captureTime('2000-07-01T10:00:00') });
       await mkmedia(`${album}/late.jpg`, { ...captureTime('2010-08-01T10:00:00') });
       await cmd.shouldSucceed(`access-set ${album}/early.jpg ${album}/late.jpg --mode 0700 --hide -b --drop-links --pin`);
-      // A link made after it was made private, to a picture as private.
+      // A link made after they were hidden, to a picture as hidden.
       await mklink(album, 'linked', `${ALBUMS_ROOT}/flat/a1995.jpg`);
       await cmd.shouldSucceed(`access-set ${ALBUMS_ROOT}/flat/a1995.jpg --mode 0700 --hide -b --pin`);
 
       await cmd.shouldSucceed(`album-span ${album}`);
       assertEquals(await spanOf(album), { timeStart: '2000-07-01T10:00:00', timeEnd: '2000-07-01T10:00:00', mediaCount: 1 });
+    });
+
+    await t.step('what lies in a hidden album counts in it alone, not in an open one that links it', async () => {
+      const veiled = `${ALBUMS_ROOT}/veiled`;
+      const open = `${ALBUMS_ROOT}/open`;
+      for (const name of ['veiled', 'open']) await mkalbum(name);
+      await mkmedia(`${veiled}/before.jpg`, { ...captureTime('2001-05-01T10:00:00') });
+      await cmd.shouldSucceed(`access-set ${veiled} --hide`);
+      // The pipeline that spans albums sees hidden things.
+      await cmd.shouldSucceed('hidden on --password=admin');
+      // Put there after that, this one has no hidden bit of its own.
+      await mkmedia(`${veiled}/after.jpg`, { ...captureTime('2002-05-01T10:00:00') });
+      await mkmedia(`${open}/shown.jpg`, { ...captureTime('2003-05-01T10:00:00') });
+      await mklink(open, 'linked', `${veiled}/after.jpg`);
+
+      await cmd.shouldSucceed(`album-span ${open} ${veiled}`);
+      assertEquals(await spanOf(open), { timeStart: '2003-05-01T10:00:00', timeEnd: '2003-05-01T10:00:00', mediaCount: 1 });
+      assertEquals(await spanOf(veiled), { timeStart: '2001-05-01T10:00:00', timeEnd: '2002-05-01T10:00:00', mediaCount: 2 });
+      await cmd.shouldSucceed('hidden off');
     });
 
     await t.step('an album that cannot be spanned is reported, and the others are spanned all the same', async () => {

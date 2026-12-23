@@ -1,9 +1,9 @@
 {
   "name": "archive",
-  "version": "0.22.16",
+  "version": "0.22.17",
   "description": "The archive: people and their family tree, locations and the trips devices make, cameras, photos, videos and documents, and finding things among them",
   "license": "MIT",
-  "coreApi": "^0.16.19",
+  "coreApi": "^0.16.26",
   "exports": {
     "./labels/api": "./lib/labels/api.ts",
     "./location/api": "./lib/location/api.ts",
@@ -30,13 +30,17 @@
   },
   "dependencies": {
     "ems": "^0.15.0",
-    "media": "^0.5.2"
+    "media": "^0.5.3"
+  },
+  "optionalServices": {
+    "nominatim": "Looks up the street addresses of pictures taken in one region on this machine, as fast as it answers; the public server takes four a minute."
   },
   "imports": {
     "@archive/camera/api": "./lib/camera/api.ts",
     "@archive/camera/camera": "./lib/camera/camera.ts",
     "@archive/camera/camera-zone": "./lib/camera/camera-zone.ts",
     "@archive/camera/clock-offset": "./lib/camera/clock-offset.ts",
+    "@archive/camera/exif-nodes": "./lib/camera/exif-nodes.ts",
     "@archive/camera/maker-notes": "./lib/camera/maker-notes.ts",
     "@archive/camera/types": "./types/camera/mod.ts",
     "@archive/event-rules": "./lib/event-rules.ts",
@@ -49,7 +53,9 @@
     "@archive/location/centroid": "./lib/location/centroid.ts",
     "@archive/location/geocode": "./lib/location/geocode.ts",
     "@archive/location/event-rules": "./lib/location/event-rules.ts",
+    "@archive/location/geocode-status": "./lib/location/geocode-status.ts",
     "@archive/location/location-link": "./lib/location/location-link.ts",
+    "@archive/location/pace": "./lib/location/pace.ts",
     "@archive/location/place-cache": "./lib/location/place-cache.ts",
     "@archive/location/place-name": "./lib/location/place-name.ts",
     "@archive/location/track": "./lib/location/track.ts",
@@ -132,6 +138,7 @@
     "@archive/staging/near-candidates": "./lib/staging/near-candidates.ts",
     "@archive/staging/nodes-at": "./lib/staging/nodes-at.ts",
     "@archive/staging/organizer": "./lib/staging/organizer.ts",
+    "@archive/staging/phone": "./lib/staging/phone.ts",
     "@archive/staging/reject": "./lib/staging/reject.ts",
     "@archive/staging/rows": "./lib/staging/rows.ts",
     "@archive/staging/scoring": "./lib/staging/scoring.ts",
@@ -396,8 +403,12 @@
         "type": "string",
         "default": "https://nominatim.openstreetmap.org",
         "label": "Address lookup servers",
-        "description": "The Nominatim servers EiN asks for addresses and places, separated by spaces, from the one that covers least to the one that covers most. A picture's position, or an address in a country, is asked of each in turn until one knows it; a place name that can be anywhere is asked of the last. OpenStreetMap's own server is shared by everyone, answers one question a second, and blocks an installation that asks too much: for a large archive, put a server of your own first.",
-        "group": "Places"
+        "description": "The Nominatim servers EiN asks for addresses and places, separated by spaces, from the one that covers least to the one that covers most. A picture's position, or an address in a country, is asked of each in turn until one knows it; a place name that can be anywhere is asked of the last. OpenStreetMap's own server is shared by everyone and blocks an installation that asks too much, so after a few hundred questions EiN asks it four a minute: for a large archive, put a server of your own first.",
+        "group": "Places",
+        "restarts": [
+          "geocoder",
+          "pipeline-engine"
+        ]
       },
       {
         "key": "CFG_WEATHER",

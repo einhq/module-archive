@@ -39,7 +39,7 @@ import {
   writesNothing,
 } from '@ein/ui/lib';
 import { zoomFromTile, zoomToTile } from '../lib/lightbox-tile-zoom.ts';
-import { itemAtAngle, lightboxPhotoSources } from '../lib/lightbox-image.ts';
+import { itemAtAngle, itemShownLarger, lightboxPhotoSources } from '../lib/lightbox-image.ts';
 import { lightboxSheetOpens, lightboxSwipeAction, lightboxSwipeFinish, type LightboxTouchPoint, releaseVelocityX, releaseVelocityY } from '../lib/lightbox-gesture.ts';
 import { THUMB_MENU_STYLES } from '../lib/lightbox-presentation.ts';
 import {
@@ -3188,7 +3188,7 @@ export function MediaLightbox() {
                     )}
                     <LightboxPhoto
                       key={`${media.id}-${reloadToken}`}
-                      media={media}
+                      media={itemShownLarger(media, currentDetails?.versions ?? [])}
                       reloadToken={reloadToken}
                       data-lightbox-slideshow-incoming={activeSlideshowPhotoTransition ? '' : undefined}
                       imageRef={(el) => {

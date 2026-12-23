@@ -1,17 +1,16 @@
 import { LOCATIONS_ROOT } from '@archive/paths';
 import { parseArgs } from '@ein/client';
 import { shq } from '@ein/client';
-import type { AttrCondition, ContainerListing, NodeAttrs, NodeId } from '@ein/client';
+import type { AttrCondition, ContainerListing, GeoBounds, NodeAttrs, NodeId } from '@ein/client';
 import type { WithinMatch } from '@ein/client';
-import { unlistedIds } from '@ein/client';
+import { unlistedIds, unlistedRoots } from '@ein/client';
 import { lowerBound as parseDateBound, taggedPaths, upperBoundExclusive as exclusiveUpperBound } from '@ein/client';
 import { resolveSubject, subjectMediaIds } from '@archive/subjects';
-import { clusterPoints } from './cluster.ts';
 import type { Command } from '@ein/client';
 import type { CmdReturn } from '@ein/client';
 
 /**
- * Both modes answer for the whole box and then decide what to send, so the scan
+ * The flat answer reads the whole box and then decides what to send, so the scan
  * is never the page. The cap is only there so a runaway query cannot pull an
  * unbounded result set into memory.
  *
@@ -305,11 +304,12 @@ export const findWithin = async (cmd: Command): CmdReturn => {
       if (!Number.isFinite(cell) || cell <= 0) throw new Error(`requires a positive --cell size in degrees`);
     }
 
-    // In cluster mode the answer is the whole box, so a page size means
-    // nothing; `--limit` there caps the scan instead.
-    const limit = flags.limit !== undefined ? Number(flags.limit) : (cell !== undefined ? SCAN_LIMIT : 100);
+    const limit = flags.limit !== undefined ? Number(flags.limit) : 100;
     if (!Number.isFinite(limit) || limit <= 0) throw new Error('requires a positive --limit');
 
+    if (flags.limit !== undefined && cell !== undefined) {
+      throw new Error('--limit pages the flat answer; a clustered one is the whole box at once');
+    }
     if (flags.cursor !== undefined && cell !== undefined) {
       throw new Error('--cursor pages the flat answer; a clustered one is the whole box at once');
     }
@@ -343,13 +343,12 @@ export const findWithin = async (cmd: Command): CmdReturn => {
     // and every hit is then a membership test rather than a lookup.
     const admitted = await filterIds(cmd, { person: flags.person, location: flags.location, tag: flags.tag, query: flags.q, under: flags.under }, bounds);
 
-    const matches = await cmd.sys.vfs.findWithin(cmd.access, bounds, cell !== undefined ? limit : SCAN_LIMIT);
-
     if (cell !== undefined) {
-      await writeClustered(cmd, matches, { cell, limit, from, to, timed, admitted, includeHits: flags['include-hits'], covers: flags.covers });
+      await writeClustered(cmd, { bounds, cell, from, to, admitted, includeHits: flags['include-hits'], covers: flags.covers });
       return 0;
     }
 
+    const matches = await cmd.sys.vfs.findWithin(cmd.access, bounds, SCAN_LIMIT);
     await writeFlat(cmd, matches, { limit, from, to, timed, admitted, cursor: flags.cursor, facets: flags.facets, dir });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -397,9 +396,9 @@ async function locationIds(cmd: Command): Promise<Set<NodeId>> {
  * The map is a view of the library, so a hit whose files all lie in an unlisted
  * tree (staging) is left out, and so is a position of its own there.
  */
-async function splitByParent(cmd: Command, matches: WithinMatch[]): Promise<{
-  media: WithinMatch[];
-  others: WithinMatch[];
+async function splitByParent<T extends { id: NodeId }>(cmd: Command, matches: T[]): Promise<{
+  media: T[];
+  others: T[];
   parents: Map<NodeId, NodeId[]>;
 }> {
   const [links, locations] = await Promise.all([
@@ -407,8 +406,8 @@ async function splitByParent(cmd: Command, matches: WithinMatch[]): Promise<{
     locationIds(cmd),
   ]);
 
-  const media: WithinMatch[] = [];
-  const others: WithinMatch[] = [];
+  const media: T[] = [];
+  const others: T[] = [];
   const parents = new Map<NodeId, NodeId[]>();
 
   for (const match of matches) {
@@ -601,112 +600,80 @@ async function writeFacets(cmd: Command, rows: { takenAt?: string }[]): Promise<
 }
 
 /**
- * The media whose date falls in the window.
- *
- * The store decides it: the files above the hits are asked which of them carry a `takenAt` inside
- * the window, and answer with ids alone, so no node is read for a hit that is only counted. A
- * position under several files is dated by the earliest of them, as `factsFor` dates it in the
- * flat answer, so those few files are read in full.
+ * What stands on the map as itself: the locations in the box, and any position that is no file's.
+ * A location's row has its own id, not its position's.
  */
-async function inWindowMedia(cmd: Command, media: WithinMatch[], parents: Map<NodeId, NodeId[]>, opts: Window): Promise<WithinMatch[]> {
-  const ownersOf = (match: WithinMatch) => parents.get(match.id) ?? [];
-  const shared = media.filter((match) => ownersOf(match).length > 1);
-  const where: AttrCondition[] = [
-    ...(opts.from !== undefined ? [{ ref: 'takenAt', op: 'gte' as const, value: opts.from }] : []),
-    ...(opts.to !== undefined ? [{ ref: 'takenAt', op: 'lt' as const, value: opts.to }] : []),
-  ];
-  const [dated, facts] = await Promise.all([
-    cmd.sys.vfs.aggregate(cmd.access, {
-      ids: media.filter((match) => ownersOf(match).length === 1).map((match) => ownersOf(match)[0]),
-      where,
-      group: [{ column: 'id' }],
-    }),
-    readMediaFacts(cmd, shared.flatMap(ownersOf)),
-  ]);
-  const inside = new Set(dated.map((bucket) => bucket.key[0]));
-  return media.filter((match) => {
-    const owners = ownersOf(match);
-    return owners.length === 1 ? inside.has(owners[0]) : inWindow(factsFor(owners, facts).takenAt, opts.from, opts.to);
-  });
+async function ownMarkers(cmd: Command, bounds: GeoBounds): Promise<WithinMatch[]> {
+  const matches = await cmd.sys.vfs.findWithin(cmd.access, bounds, SCAN_LIMIT, { notOwnerTypes: ['file'] });
+  const { media, others } = await splitByParent(cmd, matches);
+  return [...others, ...media];
 }
 
 /**
  * Media as grid cells, everything else as itself.
  *
- * Nothing here resolves a path it does not have to: what a hit *is* comes from
- * its parent link — a media position is the child called `position` of the file
- * it belongs to — which one indexed query answers for the whole batch.
+ * The store counts the cells (`gridWithin`), so only the pictures sent as content are looked up:
+ * their paths, and the date and shape of the file each is under.
  */
 async function writeClustered(
   cmd: Command,
-  matches: WithinMatch[],
-  opts: Window & { cell: number; limit: number; includeHits?: boolean; covers?: boolean },
+  opts: Omit<Window, 'timed'> & { bounds: GeoBounds; cell: number; includeHits?: boolean; covers?: boolean },
 ): Promise<void> {
-  const split = await splitByParent(cmd, matches);
-  const { others: unclustered, parents: mediaParents } = split;
-  let media = split.media;
-
-  // Filtered before anything is bucketed, so a cluster's number counts what is drawn.
-  if (opts.admitted) media = media.filter((match) => admits(opts, mediaParents.get(match.id) ?? []));
-
-  // A time bound decides which media is counted, so it is applied before anything is bucketed.
-  if (opts.timed) media = await inWindowMedia(cmd, media, mediaParents, opts);
-
-  const clusters = clusterPoints(media, opts.cell);
-
-  // A filtered result small enough to send in full can seed its dialogs from
-  // this same search. Large and unfiltered maps preserve the count-only path:
-  // resolving thousands of paths is the cost clustering exists to avoid.
-  const includeHits = opts.includeHits === true && media.length <= INLINE_CLUSTER_HIT_LIMIT;
-  // A cell's cover is its first member: any of them stands for the pile, and choosing by date
-  // would read every member's date, which is what counting instead of listing saves.
-  const coverOf = (cluster: { memberIds: NodeId[]; singleId?: NodeId }) => opts.covers && cluster.singleId === undefined ? cluster.memberIds[0] : undefined;
-  const resolvedIds = includeHits
-    ? clusters.flatMap((cluster) => cluster.memberIds)
-    : clusters.flatMap((cluster) => cluster.singleId !== undefined ? [cluster.singleId] : coverOf(cluster) !== undefined ? [coverOf(cluster)!] : []);
-  // Only the hits sent as content need their facts: a few hundred reads instead of thousands.
-  const [resolvedPaths, facts] = await Promise.all([
-    cmd.sys.vfs.resolveIdEntries(cmd.access, resolvedIds),
-    readMediaFacts(cmd, resolvedIds.flatMap((id) => mediaParents.get(id) ?? [])),
+  const where: AttrCondition[] = [
+    ...(opts.from !== undefined ? [{ ref: 'takenAt', op: 'gte' as const, value: opts.from }] : []),
+    ...(opts.to !== undefined ? [{ ref: 'takenAt', op: 'lt' as const, value: opts.to }] : []),
+  ];
+  const [cells, own] = await Promise.all([
+    unlistedRoots(cmd.sys.vfs).then((roots) =>
+      cmd.sys.vfs.gridWithin(cmd.access, {
+        bounds: opts.bounds,
+        cell: opts.cell,
+        filter: { ownerTypes: ['file'] },
+        ...(opts.admitted ? { ownerIds: [...opts.admitted] } : {}),
+        ...(where.length > 0 ? { where } : {}),
+        // A position under several files is dated by the earliest of them, as `factsFor` dates it.
+        firstBy: 'takenAtUtc',
+        notWithin: [...roots],
+        ...(opts.includeHits ? { listUpTo: INLINE_CLUSTER_HIT_LIMIT } : {}),
+      })
+    ),
+    // A media filter is a statement about pictures. Locations carry none, so a
+    // filtered map shows only what matched rather than leaving every location pin
+    // floating over an empty map.
+    opts.admitted ? [] : ownMarkers(cmd, opts.bounds),
   ]);
 
-  // A media filter is a statement about pictures. Locations carry none, so a
-  // filtered map shows only what matched rather than leaving every location pin
-  // floating over an empty map.
-  const locations = opts.admitted ? [] : unclustered.slice(0, UNCLUSTERED_LIMIT);
-  const locationPaths = await cmd.sys.vfs.resolveIdEntries(cmd.access, locations.map((match) => match.id));
+  // A filtered result small enough to send in full can seed its dialogs from
+  // this same search. Large and unfiltered maps stay with counts: resolving
+  // thousands of paths is the cost clustering exists to avoid.
+  const contentIds = cells.flatMap((cell) => cell.ids ?? (cell.count === 1 || opts.covers ? [cell.id] : []));
+  const markers = own.slice(0, UNCLUSTERED_LIMIT);
+  const [paths, facts] = await Promise.all([
+    cmd.sys.vfs.resolveIdEntries(cmd.access, [...contentIds, ...markers.map((match) => match.id)]),
+    contentFacts(cmd, contentIds),
+  ]);
+  const pathsOf = (id: NodeId) => (paths.get(id) ?? []).map((entry) => entry.path);
 
-  const results: FlatHit[] = [];
-  for (const match of locations) {
-    const entries = locationPaths.get(match.id);
-    if (!entries || entries.length === 0) continue;
-    results.push({ id: match.id, lat: match.lat, lng: match.lng, paths: entries.map((entry) => entry.path) });
-  }
+  const results: FlatHit[] = markers
+    .map((match) => ({ id: match.id, lat: match.lat, lng: match.lng, paths: pathsOf(match.id) }))
+    .filter((hit) => hit.paths.length > 0);
 
-  const content = (id: NodeId) => {
-    const entries = resolvedPaths.get(id) ?? [];
-    return {
-      id,
-      paths: entries.map((entry) => entry.path),
-      ...factsFor(mediaParents.get(id) ?? [], facts),
-    };
-  };
-
-  const rows = clusters.map(({ memberIds, singleId, ...cluster }) => {
-    if (includeHits) {
-      const hits = memberIds.map(content).filter((hit) => hit.paths.length > 0).sort(byRecency);
+  const content = (id: NodeId) => ({ id, paths: pathsOf(id), ...facts.get(id) });
+  const clusters = cells.map((cell) => {
+    const cluster = { key: `${cell.x}:${cell.y}`, lat: cell.lat, lng: cell.lng, count: cell.count };
+    if (cell.ids) {
+      const hits = cell.ids.map(content).filter((hit) => hit.paths.length > 0).sort(byRecency);
       return { ...cluster, hits, ...(hits.length === 1 ? { hit: hits[0] } : hits.length > 1 && opts.covers ? { cover: hits[0] } : {}) };
     }
-    if (singleId !== undefined) return { ...cluster, hit: content(singleId) };
-    const cover = coverOf({ memberIds, singleId });
-    return cover !== undefined ? { ...cluster, cover: content(cover) } : cluster;
+    if (cell.count === 1) return { ...cluster, hit: content(cell.id) };
+    return opts.covers ? { ...cluster, cover: content(cell.id) } : cluster;
   });
 
   const payload = {
-    clusters: rows,
+    clusters,
     results,
-    total: media.length,
-    truncated: matches.length >= opts.limit || unclustered.length > UNCLUSTERED_LIMIT,
+    total: cells.reduce((sum, cell) => sum + cell.count, 0),
+    truncated: own.length > UNCLUSTERED_LIMIT,
   };
 
   if (cmd.json) {
@@ -724,6 +691,13 @@ async function writeClustered(
   }
 }
 
+/** The facts of each of `ids`, media positions, from the listed files above it. */
+async function contentFacts(cmd: Command, ids: NodeId[]): Promise<Map<NodeId, MediaFacts>> {
+  const { parents } = await splitByParent(cmd, ids.map((id) => ({ id })));
+  const facts = await readMediaFacts(cmd, [...parents.values()].flat());
+  return new Map([...parents].map(([id, owners]) => [id, factsFor(owners, facts)]));
+}
+
 findWithin.spec = {
   name: 'find-within',
   effect: 'read' as const,
@@ -734,7 +708,7 @@ findWithin.spec = {
     { name: 'south', type: 'string' as const, description: 'south edge latitude' },
     { name: 'east', type: 'string' as const, description: 'east edge longitude' },
     { name: 'west', type: 'string' as const, description: 'west edge longitude' },
-    { name: 'limit', type: 'string' as const, description: 'page size (default: 100; with --cell, max points scanned, default 200000)' },
+    { name: 'limit', type: 'string' as const, description: 'page size (default: 100); not with --cell' },
     { name: 'cursor', type: 'string' as const, description: "resume after this row, from a previous answer's cursor" },
     { name: 'from', type: 'string' as const, description: 'taken at/after this date (2020, 2020-05, 2020-05-01)' },
     { name: 'to', type: 'string' as const, description: 'taken before this date, exclusive (--to 2000 includes all of 2000)' },
