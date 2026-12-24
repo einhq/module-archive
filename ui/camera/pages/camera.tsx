@@ -5,6 +5,7 @@ import { TimelineFeed } from '../../components/TimelineFeed.tsx';
 import { EntityDetailHeader, PageLoader, TablerIcon } from '@ein/ui/components';
 import { forgetSubjectFacets, useSubjectFacets } from '../../hooks/useSubjectFacets.ts';
 import { useSubjectTimeline } from '../../hooks/useSubjectTimeline.ts';
+import { useFollowPath } from '../../hooks/useFollowPath.ts';
 import { useAccessIds } from '@ein/ui/hooks';
 import { canWrite, subjectArg } from '@ein/ui/lib';
 import { EventModal } from '../../people/components/EventModal.tsx';
@@ -42,6 +43,7 @@ export default function CameraDetailPage() {
   const tab: CameraTab = isTab(asked) ? asked : 'info';
   const setTab = (value: string | null) => setSearchParams(value && value !== 'info' ? { tab: value } : {}, { replace: true });
 
+  const follow = useFollowPath('camera');
   const [editing, setEditing] = useState(false);
   const [addingEvent, setAddingEvent] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -143,7 +145,6 @@ export default function CameraDetailPage() {
         }
         actions={editable
           ? {
-            access: camera.path,
             edit: () => setEditing(true),
             items: [{ label: 'Add event', icon: 'calendar-event', onClick: () => setAddingEvent(true) }],
             trash: { path: camera.path, name: camera.name, leaveTo: '/cameras' },
@@ -216,7 +217,8 @@ export default function CameraDetailPage() {
         onClose={() => setEditing(false)}
         camera={camera}
         save={save}
-        onSaved={(note) => {
+        onSaved={(path, note) => {
+          if (path !== camera.path) follow(path);
           setError(null);
           setMessage(note ?? null);
         }}

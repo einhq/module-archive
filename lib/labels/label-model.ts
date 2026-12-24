@@ -40,9 +40,11 @@ const NEGATIVES = 1500;
 const MAX_POSITIVES = 1000;
 /** Rows read at each random cursor while sampling: few, so one album's run of pictures is not most of a sample. */
 const PER_CURSOR = 4;
-/** Cursors read at once while sampling, and how many batches in a row may find nothing new before it stops. */
+/** Cursors in a batch while sampling, and how many batches in a row may find nothing new before it stops. */
 const CURSOR_BATCH = 25;
 const IDLE_BATCHES = 3;
+/** Cursors of a batch read at once: each holds a connection to the database, which everyone's pages share. */
+const CURSORS_AT_ONCE = 4;
 /** A rejected picture counts as this many sampled ones: someone said it is not the label. */
 const REJECTED_WEIGHT = 3;
 /**
@@ -73,8 +75,8 @@ const VOCABULARY_FLOOR = 0.12;
 const REFRESH_AFTER_MS = 7 * 24 * 3600 * 1000;
 /** Matches counted for `LabelModel.matches`. */
 const MATCH_CAP = 1000;
-/** Albums whose members are read at once. */
-const ALBUM_CONCURRENCY = 16;
+/** Albums whose members are read at once: few, as `CURSORS_AT_ONCE`. */
+const ALBUM_CONCURRENCY = 4;
 /** Ids per batched VFS call. */
 const IDS_PER_CALL = 1000;
 
@@ -96,6 +98,11 @@ const chunks = <T>(items: T[], size = IDS_PER_CALL): T[][] => {
   const out: T[][] = [];
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
   return out;
+};
+
+/** Throws once the command is told to stop, as the service's is when it stops or restarts. */
+const goOn = (cmd: Command): void => {
+  if (cmd.interrupted) throw new Error('interrupted');
 };
 
 const round3 = (value: number): number => Math.round(value * 1000) / 1000;
@@ -195,16 +202,21 @@ const sampleFiles = async (cmd: Command, count: number, exclude: ReadonlySet<str
   const ids = new Set<string>();
   const attempts = Math.ceil(count / PER_CURSOR) * 3;
   let idle = 0;
+  const pageAfter = (value: string) =>
+    cmd.sys.vfs.query(withoutHidden(cmd.access), {
+      types: ['file'],
+      // Originals: a rendition has the picture's look but no vector of its own.
+      where: [{ ref: 'sourceId', op: 'missing' }],
+      orderBy: { ref: 'sha256', dir: 'asc' },
+      after: { value, id: '' },
+      limit: PER_CURSOR,
+    });
   for (let tried = 0; ids.size < count && tried < attempts && idle < IDLE_BATCHES; tried += CURSOR_BATCH) {
-    const pages = await Promise.all(Array.from({ length: CURSOR_BATCH }, () =>
-      cmd.sys.vfs.query(withoutHidden(cmd.access), {
-        types: ['file'],
-        // Originals: a rendition has the picture's look but no vector of its own.
-        where: [{ ref: 'sourceId', op: 'missing' }],
-        orderBy: { ref: 'sha256', dir: 'asc' },
-        after: { value: hex(), id: '' },
-        limit: PER_CURSOR,
-      })));
+    const pages: Awaited<ReturnType<typeof pageAfter>>[] = [];
+    for (const cursors of chunks(Array.from({ length: CURSOR_BATCH }, hex), CURSORS_AT_ONCE)) {
+      goOn(cmd);
+      pages.push(...await Promise.all(cursors.map(pageAfter)));
+    }
     const before = ids.size;
     for (const entry of pages.flat()) if (isPicture(entry.node.attrs) && !exclude.has(entry.id)) ids.add(entry.id);
     // An archive with fewer pictures than the sample wants soon has all of them.
@@ -315,14 +327,19 @@ const stamp = (): string => new Date().toISOString().replace(/\.\d+Z$/, 'Z');
  * Learn a label from its pictures and keep the model on its tag directory. Answers why not when
  * there is nothing to learn from; a model is kept even when the label is not learnable, so the
  * page can say how it measured. A vocabulary word comes with its `prompt`, and is asked by it
- * while it has too few pictures to measure; its tag directory is made when it has none.
+ * while it has too few pictures to measure; its tag directory is made when it has none. Throws
+ * between two steps when the command is interrupted, and keeps no model then.
  */
 export const trainLabel = async (
   cmd: Command,
   label: string,
   prompt?: string,
-  phase: StepPhase = async () => {},
+  report: StepPhase = async () => {},
 ): Promise<{ model: LabelModel; summary: LabelModelSummary } | { reason: LabelModelReason }> => {
+  const phase: StepPhase = async (text) => {
+    await report(text);
+    goOn(cmd);
+  };
   const tagDir = tagDirOf(label);
   if (prompt !== undefined && !await cmd.sys.vfs.exists(cmd.access, tagDir)) await cmd.sys.vfs.ensure(cmd.access, 'directory', TAGS_ROOT, label);
   const node = await cmd.sys.vfs.get<TagDirAttrs>(cmd.access, tagDir);

@@ -15,7 +15,8 @@
 import type { CmdReturn, Command } from '@ein/client';
 import { parseArgs, shq } from '@ein/client';
 import { dirname, resolve } from '@std/path';
-import { CAMERAS_ROOT, isKnownTimezone, NODE_TYPE_CAMERA, OWNERS_DIR, slugifyCameraName } from '@archive/camera/camera';
+import { CAMERAS_ROOT, isKnownTimezone, NODE_TYPE_CAMERA, OWNERS_DIR } from '@archive/camera/camera';
+import { slugifyCameraName } from '@archive/people/slug';
 import type { RelinkResult } from '@archive/camera/api';
 
 const cameraCreate = async (cmd: Command): CmdReturn => {

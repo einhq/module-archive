@@ -7,7 +7,7 @@
  */
 import { PEOPLE_ROOT } from '@archive/paths';
 import type { AnniversaryEntry, TimelineKind } from '@archive/timeline/api';
-import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
+import { collectUnknownFlags, parseArgs, reportUnknownFlags, systemDay } from '@ein/client';
 import type { CmdReturn, Command } from '@ein/client';
 import { upcomingAnniversaries } from '../lib/timeline/anniversaries.ts';
 
@@ -30,7 +30,7 @@ const anniversaries = async (cmd: Command): CmdReturn => {
     await cmd.writeError('anniversaries: --days-ahead, --days-past and --limit are whole numbers, 0 or more\n');
     return 1;
   }
-  const today = flags.today ?? new Date().toISOString().slice(0, 10);
+  const today = flags.today ?? systemDay();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(today) || Number.isNaN(Date.parse(`${today}T00:00:00Z`))) {
     await cmd.writeError(`anniversaries: --today is YYYY-MM-DD, not '${today}'\n`);
     return 1;
@@ -68,7 +68,7 @@ anniversaries.spec = {
   description: 'Birthdays, memorials and wedding anniversaries around a day, nearest first, with the age or years married',
   args: [],
   flags: [
-    { name: 'today', type: 'string' as const, description: 'the day to look around, YYYY-MM-DD (default today, UTC)' },
+    { name: 'today', type: 'string' as const, description: "the day to look around, YYYY-MM-DD (default today in EiN's time zone)" },
     { name: 'days-ahead', type: 'string' as const, description: 'days after it to look at (default 30)' },
     { name: 'days-past', type: 'string' as const, description: 'days before it to look at (default 0)' },
     { name: 'limit', type: 'string' as const, description: 'at most this many (default 12)' },

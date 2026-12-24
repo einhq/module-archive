@@ -115,7 +115,7 @@ autoAlbumCluster.spec = {
     { name: 'home', type: 'string' as const, description: 'home for every year, as lat,lng or a location path (default the residence each year, else the densest cell)' },
     { name: 'members', type: 'bool' as const, description: "list each group's member paths" },
   ],
-  examples: ['auto-album-cluster /home/anna/staging/files/inbox', 'auto-album-cluster /archive/albums/2019-lake --members'],
+  examples: ['auto-album-cluster /home/anna/staging/files/inbox', 'auto-album-cluster /archive/albums/Lake_2019 --members'],
   returns: 'AutoAlbumClusterReport: the media read, the home each year, and the groups proposed, by kind',
 };
 

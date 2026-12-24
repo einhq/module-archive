@@ -17,6 +17,7 @@ import { RemoveRelationModal } from '../components/RemoveRelationModal.tsx';
 import { usePeople, usePerson } from '../hooks/usePeople.ts';
 import { forgetSubjectFacets, useSubjectFacets } from '../../hooks/useSubjectFacets.ts';
 import { useSubjectTimeline } from '../../hooks/useSubjectTimeline.ts';
+import { useFollowPath } from '../../hooks/useFollowPath.ts';
 import { useAccessIds } from '@ein/ui/hooks';
 import { canWrite, mediaItemFrom, subjectArg } from '@ein/ui/lib';
 import { openMediaAt, openRoute } from '@ein/ui/signals';
@@ -46,6 +47,7 @@ export default function PersonDetailPage() {
   const editable = person ? canWrite(person.ownership, access) : false;
   // Merge targets for a group that turns out to be somebody the archive knows.
   const { people: named } = usePeople();
+  const follow = useFollowPath('person');
   const [splitting, setSplitting] = useState(false);
   const [editing, setEditing] = useState(false);
   const [addingEvent, setAddingEvent] = useState(false);
@@ -119,7 +121,6 @@ export default function PersonDetailPage() {
         // The person node and what hangs off it. The photos they appear in are not below them — a
         // face links the other way — so Share shares the person, not their media.
         actions={{
-          access: editable ? person.path : undefined,
           edit: editable ? () => setEditing(true) : undefined,
           items: [
             ...(editable ? [{ label: 'Add event', icon: 'calendar-event', onClick: () => setAddingEvent(true) }] : []),
@@ -235,7 +236,7 @@ export default function PersonDetailPage() {
           }}
         />
 
-        <PersonEditModal opened={editing} onClose={() => setEditing(false)} person={person} onApplied={afterEdit} />
+        <PersonEditModal opened={editing} onClose={() => setEditing(false)} person={person} onApplied={(path) => path === person.path ? afterEdit() : follow(path)} />
 
         <EventModal
           ownerPath={person.path}

@@ -449,6 +449,12 @@ export type AlbumAddResult = {
   journal?: string[];
 };
 
+/** `album create`: where the new album is. */
+export type AlbumCreateAnswer = { path: string };
+
+/** `album set` of a name or a description: where the album is, which is another path when its name changed. */
+export type AlbumSetResult = { ok: true; path: string };
+
 /**
  * `album move`: which files moved into the album and where each now lives, the links taken away
  * because the album already had the picture, and what was not moved.

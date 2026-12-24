@@ -11,6 +11,7 @@ Deno.test('each decision is one command naming the group with its member key', (
     promoteNew(group, 'Lake weekend', ['/s/a.jpg', '/s/b.jpg']),
     `staging promote ${quotedGroup} --name 'Lake weekend' --except '/s/a.jpg' --except '/s/b.jpg' --expect '0f3a9c2b4d5e6f70'`,
   );
+  assertEquals(promoteNew(group, 'Lake weekend', [], 'unshared'), `staging promote ${quotedGroup} --name 'Lake weekend' --access unshared --expect '0f3a9c2b4d5e6f70'`);
   assertEquals(discardGroup(group), `staging discard ${quotedGroup} --expect '0f3a9c2b4d5e6f70'`);
 });
 

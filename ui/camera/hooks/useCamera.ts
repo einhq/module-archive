@@ -5,30 +5,9 @@ import type { StatNode } from '@ein/ui/hooks';
 import type { LogReadEntries } from '@ein/api';
 import { NodeChildEntry, NodeOwnership, shq } from '@ein/ui/lib';
 import { CAMERAS_ROOT } from './useCameras.ts';
+import { cameraChanges, type CameraFields, EMPTY } from '../lib/camera-changes.ts';
 import type { RelinkResult } from '@archive/camera/api';
 import { formatClockOffset } from '@archive/camera/clock-offset';
-
-/** The settings a camera carries, and the only fields the form writes. */
-export type CameraFields = {
-  name: string;
-  make: string;
-  model: string;
-  serial: string;
-  timezone: string;
-  description: string;
-  digitizer: boolean;
-  quicktimeUtc: boolean;
-  /** For a camera linking a device with a stream: what opens a clip of it, and how many days clips are kept; empty for the default. */
-  clips: string;
-  clipDays: string;
-  /**
-   * How far its clock ran ahead (`+23h 2m`), and from which date (`YYYY-MM-DD`, empty for all its
-   * pictures): the latest of its `configuration` log's clock offsets, empty when it has none.
-   * Saving a change adds a setting rather than replacing this one.
-   */
-  clockOffset: string;
-  clockFrom: string;
-};
 
 export type CameraDetail = CameraFields & {
   id: string;
@@ -50,6 +29,9 @@ export type CameraOwner = {
   to?: string;
 };
 
+/** Where a saved camera is, at another path when its name changed, and what the change did to its files. */
+export type CameraSaved = { path: string; relink?: RelinkResult };
+
 type UseCameraResult = {
   camera: CameraDetail | null;
   owners: CameraOwner[];
@@ -57,7 +39,7 @@ type UseCameraResult = {
   error: Error | null;
   refetch: () => void;
   /** Write the changed fields. An empty string clears the attr. */
-  save: (fields: CameraFields) => Promise<RelinkResult | null>;
+  save: (fields: CameraFields) => Promise<CameraSaved>;
   /** Add an owner, or with `update` rewrite an existing owner's dates (an omitted one is cleared). */
   addOwner: (personPath: string, span: { from?: string; to?: string }, update?: boolean) => Promise<void>;
   removeOwner: (personId: string) => Promise<void>;
@@ -71,21 +53,6 @@ type OwnerLinkAttrs = { relation?: { from?: string; to?: string } };
 
 const str = (value: unknown): string => (typeof value === 'string' ? value : '');
 
-const EMPTY: CameraFields = {
-  name: '',
-  make: '',
-  model: '',
-  serial: '',
-  timezone: '',
-  description: '',
-  digitizer: false,
-  quicktimeUtc: false,
-  clips: '',
-  clipDays: '',
-  clockOffset: '',
-  clockFrom: '',
-};
-
 /** The latest clock offset in a camera's `configuration` log, as the form shows it. */
 const latestClockOffset = (log: LogReadEntries): Pick<CameraFields, 'clockOffset' | 'clockFrom'> => {
   let latest: { at: string; seconds: number } | undefined;
@@ -95,19 +62,6 @@ const latestClockOffset = (log: LogReadEntries): Pick<CameraFields, 'clockOffset
   }
   if (!latest) return { clockOffset: '', clockFrom: '' };
   return { clockOffset: formatClockOffset(latest.seconds), clockFrom: Date.parse(latest.at) > 0 ? latest.at.slice(0, 10) : '' };
-};
-
-/** Flag name for each field, as `camera-update` spells it. */
-type TextCameraField = Exclude<keyof CameraFields, 'digitizer' | 'quicktimeUtc' | 'clockOffset' | 'clockFrom'>;
-const FLAGS: Record<TextCameraField, string> = {
-  name: 'name',
-  make: 'make',
-  model: 'model',
-  serial: 'serial',
-  timezone: 'timezone',
-  description: 'description',
-  clips: 'clips',
-  clipDays: 'clip-days',
 };
 
 /**
@@ -220,42 +174,15 @@ export function useCamera(id: string | undefined): UseCameraResult {
     fetchCamera();
   }, [fetchCamera]);
 
-  const save = useCallback(async (fields: CameraFields): Promise<RelinkResult | null> => {
-    if (!path) return null;
+  const save = useCallback(async (fields: CameraFields): Promise<CameraSaved> => {
+    if (!path) return { path: '' };
     const current = camera ?? EMPTY;
 
-    // Only what actually changed, and an emptied field is a *clear* rather than
-    // an empty string: `attrs -s serialNumber=` would leave the camera carrying
-    // a serial that matches nothing, and `camera-match` compares by equality.
-    const parts: string[] = [];
-    for (const key of Object.keys(FLAGS) as TextCameraField[]) {
-      const next = fields[key].trim();
-      if (next === (current[key] ?? '').trim()) continue;
-      parts.push(next === '' ? `--clear ${FLAGS[key]}` : `--${FLAGS[key]} ${shq(next)}`);
-    }
-
-    if (fields.digitizer !== current.digitizer) {
-      parts.push(fields.digitizer ? '--digitizer' : '--clear digitizer');
-    }
-    if (fields.quicktimeUtc !== current.quicktimeUtc) {
-      parts.push(fields.quicktimeUtc ? '--quicktime-utc' : '--clear quicktime-utc');
-    }
-    // A clock offset is a setting from a date, added to the ones before it; emptied, the clock was
-    // right from that date. Joined with `=`, since the offset may be negative.
-    const clockOffset = fields.clockOffset.trim();
-    const clockFrom = fields.clockFrom.trim();
-    if (clockOffset !== current.clockOffset || clockFrom !== current.clockFrom) {
-      parts.push(`--clock-offset=${shq(clockOffset || '0')}`);
-      if (clockFrom) parts.push(`--clock-from=${shq(clockFrom)}`);
-    }
-
-    let relink: RelinkResult | null = null;
-    if (parts.length > 0) {
-      const result = await execCommand<{ relink?: RelinkResult }>(`camera-update ${shq(path)} ${parts.join(' ')}`);
-      relink = result.relink ?? null;
-    }
-    await fetchCamera();
-    return relink;
+    const parts = cameraChanges(current, fields);
+    if (parts.length === 0) return { path };
+    const saved = await execCommand<CameraSaved>(`camera-update ${shq(path)} ${parts.join(' ')}`);
+    if (saved.path === path) await fetchCamera();
+    return saved;
   }, [path, camera, fetchCamera]);
 
   const addOwner = useCallback(async (personPath: string, span: { from?: string; to?: string }, update = false) => {

@@ -118,13 +118,13 @@ Deno.test({ name: 'camera-faces', sanitizeResources: false, sanitizeOps: false }
       });
       const faces = await until(
         'the picture',
-        () => admin.execJson<{ path: string }[]>('find /archive/cameras/Front_door/faces -name "*.jpg"'),
+        () => admin.execJson<{ path: string }[]>('find /archive/cameras/Front_Door/faces -name "*.jpg"'),
         (found) => found.length > 0,
       );
       const picture = faces[0].path;
-      assert(/\/archive\/cameras\/Front_door\/faces\/\d{4}-\d{2}-\d{2}\/\d{6}-1\.jpg$/.test(picture), picture);
+      assert(/\/archive\/cameras\/Front_Door\/faces\/\d{4}-\d{2}-\d{2}\/\d{6}-1\.jpg$/.test(picture), picture);
       assertEquals((await admin.execJson<{ attrs: { size: number; mimetype: string } }>(`stat ${picture}`)).attrs.size, 4);
-      assertEquals((await admin.execJson<{ softlink: string }>('props -L /archive/cameras/Front_door/device')).softlink, '/dev/front-door');
+      assertEquals((await admin.execJson<{ softlink: string }>('props -L /archive/cameras/Front_Door/device')).softlink, '/dev/front-door');
     });
 
     await t.step('a clip is filed beside the faces as a video, and dropped from EMS', async () => {
@@ -133,10 +133,10 @@ Deno.test({ name: 'camera-faces', sanitizeResources: false, sanitizeOps: false }
       ems.tell(id, { type: 'clip', clip: 'c1', start: start.toISOString(), end: start.toISOString(), duration: 16, size: 8, reasons: ['face'] });
       const clips = await until(
         'the clip',
-        () => admin.execJson<{ path: string }[]>(`find /archive/cameras/Front_door/${CLIPS_DIR} -name "*.mp4"`),
+        () => admin.execJson<{ path: string }[]>(`find /archive/cameras/Front_Door/${CLIPS_DIR} -name "*.mp4"`),
         (found) => found.length > 0,
       );
-      assert(/\/archive\/cameras\/Front_door\/clips\/\d{4}-\d{2}-\d{2}\/\d{6}\.mp4$/.test(clips[0].path), clips[0].path);
+      assert(/\/archive\/cameras\/Front_Door\/clips\/\d{4}-\d{2}-\d{2}\/\d{6}\.mp4$/.test(clips[0].path), clips[0].path);
       const stat = await admin.execJson<{ attrs: { size: number; mimetype: string } }>(`stat ${clips[0].path}`);
       assertEquals([stat.attrs.size, stat.attrs.mimetype], [8, 'video/mp4']);
       await until('the clip dropped', () => Promise.resolve(ems.clips.size), (size) => size === 0);
@@ -149,22 +149,22 @@ Deno.test({ name: 'camera-faces', sanitizeResources: false, sanitizeOps: false }
     });
 
     await t.step("the camera's clip settings reach the watch", async () => {
-      await admin.execString('camera-update /archive/cameras/Front_door --clips motion');
+      await admin.execString('camera-update /archive/cameras/Front_Door --clips motion');
       await admin.execString('service restart camera-faces');
       await until('clips on motion', () => Promise.resolve(ems.watches.get(id)?.clips as { on?: string[] } | undefined), (clips) => clips?.on?.length === 2);
-      await admin.execString('camera-update /archive/cameras/Front_door --clips off');
+      await admin.execString('camera-update /archive/cameras/Front_Door --clips off');
       await admin.execString('service restart camera-faces');
       await until('no clips', () => Promise.resolve(ems.watches.get(id)), (spec) => spec !== undefined && !('clips' in spec));
     });
 
     await t.step("clip days past the camera's clipDays are removed", async () => {
-      await admin.execString(`mkdir -p /archive/cameras/Front_door/${CLIPS_DIR}/2001-02-03`);
-      await admin.execString('camera-update /archive/cameras/Front_door --clip-days 2');
-      assertEquals((await admin.execJson<{ attrs: { clipDays: unknown } }>('stat /archive/cameras/Front_door')).attrs.clipDays, 2);
+      await admin.execString(`mkdir -p /archive/cameras/Front_Door/${CLIPS_DIR}/2001-02-03`);
+      await admin.execString('camera-update /archive/cameras/Front_Door --clip-days 2');
+      assertEquals((await admin.execJson<{ attrs: { clipDays: unknown } }>('stat /archive/cameras/Front_Door')).attrs.clipDays, 2);
       await admin.execString('service restart camera-faces');
       const days = await until(
         'the old day gone',
-        () => admin.execJson<{ name: string }[]>(`ls -l /archive/cameras/Front_door/${CLIPS_DIR}`),
+        () => admin.execJson<{ name: string }[]>(`ls -l /archive/cameras/Front_Door/${CLIPS_DIR}`),
         (found) => !found.some((day) => day.name === '2001-02-03'),
       );
       assertEquals(days.length, 1);

@@ -47,7 +47,7 @@ Deno.test({ name: 'the inbox owner decides and undoes', sanitizeResources: false
       const before = await listing(vfs, BATCH);
       const result = await anna.execJson<StagingPromoteResult>(`staging promote 2019-06-14 --name 'Lake weekend'`);
       assertEquals([result.moved, result.failed], [3, []]);
-      const album = await vfs.get(ADMIN_ACCESS, `${ALBUMS_ROOT}/Lake weekend`);
+      const album = await vfs.get(ADMIN_ACCESS, `${ALBUMS_ROOT}/Lake_Weekend`);
       assertEquals(album.props.uid, 3400);
       const undone = await undo(result.journal!);
       assertEquals(undone.restoredFiles, 3);

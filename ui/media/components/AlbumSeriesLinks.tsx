@@ -3,7 +3,8 @@ import { Link } from 'react-router-dom';
 import { TablerIcon } from '@ein/ui/components';
 import { useAlbumCover } from '@ein/ui/hooks';
 import { albumRoute } from '../lib/album-path.ts';
-import type { AlbumSeries, SeriesNeighbour } from '../hooks/useAlbumSeries.ts';
+import type { AlbumSeries } from '../hooks/useAlbumSeries.ts';
+import type { SeriesNeighbour } from '../lib/album-details.ts';
 import './album-series.css';
 
 /**

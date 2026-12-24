@@ -39,7 +39,7 @@ type AlbumMember = {
   vector?: number[];
 };
 
-type StackMarker = { mediaStack?: { version?: number; albumId?: string; albumPath?: string } };
+type StackMarker = { mediaStack?: { version?: number; albumId?: string } };
 
 type RefreshOptions = {
   threshold: number;
@@ -319,7 +319,7 @@ async function materializeGroup(
     props: { uid: cmd.access.uid, gid: cmd.access.gid, mode: 0o750 },
   });
   const groupPath = `${stackPath}/${albumId}`;
-  const marker = { mediaStack: { version: MEDIA_STACKS_VERSION, albumId, albumPath } };
+  const marker = { mediaStack: { version: MEDIA_STACKS_VERSION, albumId } };
 
   const expected = new Set(group.memberIds.flatMap((id) => {
     const member = id === group.frontId ? undefined : byId.get(id);
@@ -331,7 +331,7 @@ async function materializeGroup(
     if (node.type !== 'directory' || !markerMatches(node.attrs, albumId)) {
       throw new Error(`${groupPath}: refusing to replace an unmanaged stack directory`);
     }
-    if (node.attrs.mediaStack?.albumPath !== albumPath) await cmd.sys.vfs.update(cmd.access, groupPath, { attrs: marker, follow: false });
+
     for (const entry of await cmd.sys.vfs.children(cmd.access, groupPath)) {
       const target = entry.node.props.softlink;
       if (target && expected.delete(target)) {
@@ -405,7 +405,7 @@ async function materializationCurrent(
     const front = byId.get(group.frontId);
     if (!front) return false;
     const groupPath = `${front.path}/${STACK_DIR}/${albumId}`;
-    if (managed.get(groupPath)?.mediaStack?.albumPath !== albumPath) return false;
+    if (!managed.has(groupPath)) return false;
     try {
       const links = await cmd.sys.vfs.children(cmd.access, groupPath);
       const targets = new Set(links.flatMap((entry) => entry.node.props.softlink ? [entry.node.props.softlink] : []));

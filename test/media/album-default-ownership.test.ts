@@ -121,6 +121,14 @@ Deno.test({
         const diary = await vfs.get(ADMIN_ACCESS, `${ALBUMS_ROOT}/diary`);
         assertEquals([diary.props.uid, diary.props.mode & 0o777], [3100, 0o700]);
 
+        // One she may not see has its slug all the same, so hers gets the next number.
+        await cmd.shouldSucceed("album create --name 'Lighthouse' --access private");
+        const lighthouse = await anna.execJson<{ path: string }>("album create --name 'Lighthouse'");
+        assertEquals(lighthouse.path, `${ALBUMS_ROOT}/Lighthouse-2`);
+        await asAnna.shouldSucceed('echo beam > /tmp/beam.txt');
+        const added = await anna.execJson<{ album: string }>(`album add ${ALBUMS_ROOT}/Lighthouse /tmp/beam.txt --create --name 'Lighthouse' --access private`);
+        assertEquals(added.album, `${ALBUMS_ROOT}/Lighthouse-3`);
+
         // Neither as she likes: not to another user, not into a group she is not in.
         await asAnna.shouldSucceed(`mkdir ${ALBUMS_ROOT}/own`);
         assertEquals((await anna.exec(`chown admin ${ALBUMS_ROOT}/own`)).success, false);

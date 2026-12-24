@@ -71,11 +71,48 @@ Deno.test({ name: 'staging undo', sanitizeResources: false, sanitizeOps: false }
       assertEquals([await groupId('2019-06-14'), await groupId('2019-06-16')], ids);
     });
 
+    await t.step('an album set up and shared after promote --access unshared goes back as the group it was, with no link or neighbour left', async () => {
+      const before = await state();
+      const { album, journal } = await client.execJson<StagingPromoteResult>(`staging promote 2019-06-14 --name 'Lake weekend' --access unshared`);
+      const path = `'${album!.path}'`;
+      const made = await vfs.get(ADMIN_ACCESS, album!.path);
+      assertEquals([made.props.mode & 0o777, made.props.uid], [0o700, owner.uid]);
+      const entry = (await client.execJson<StagingJournalPage>('staging journal inbox --limit 1')).entries[0];
+      assertEquals([entry.id, entry.share], [journal, undefined]);
+
+      await cmd.shouldSucceed(`album set ${path} description 'By the lake'`);
+      await cmd.shouldSucceed(`album set ${path} spanStart 2019-06-12`);
+      await cmd.shouldSucceed(`album set ${path} next ${ALBUMS_ROOT}/summer`);
+      await cmd.shouldSucceed(`share-link create ${path}`);
+      await cmd.shouldSucceed(`access-set ${path} --mode 0750 -b --default-owner -m g:users:rx`);
+
+      const undone = await undo([journal!]);
+      assertEquals([undone.undone, undone.restoredFiles, undone.failed], [[journal], 3, []]);
+      assertEquals(await state(), before);
+      assertEquals(await client.execJson<unknown[]>('share-link list'), []);
+    });
+
     await t.step('promote --into: files leave the album, and the groups emptied come back', async () => {
       const before = await state();
       const result = await client.execJson<StagingPromoteResult>(`staging promote 2019-06-14 2019-06-15 --into ${ALBUMS_ROOT}/summer`);
       assertEquals([result.moved, (await listing(vfs, `${ALBUMS_ROOT}/summer`)).length], [5, 5]);
       await undo([result.journal!]);
+      assertEquals(await state(), before);
+    });
+
+    await t.step('an album given another name since, and its slug with it, is undone all the same', async () => {
+      const before = await state();
+      const made = await client.execJson<StagingPromoteResult>(`staging promote 2019-06-14 --name 'Lake weekend'`);
+      assertEquals(made.album?.path, `${ALBUMS_ROOT}/Lake_Weekend`);
+      assertEquals(await client.execJson(`album set ${made.album!.path} name 'Midsummer'`), { ok: true, path: `${ALBUMS_ROOT}/Midsummer` });
+      const undone = await undo([made.journal!]);
+      assertEquals([undone.restoredFiles, undone.failed], [3, []]);
+      assertEquals(await state(), before);
+
+      const filed = await client.execJson<StagingPromoteResult>(`staging promote 2019-06-15 --into ${ALBUMS_ROOT}/summer`);
+      await cmd.shouldSucceed(`album set ${ALBUMS_ROOT}/summer name 'Summer at the lake'`);
+      assertEquals((await undo([filed.journal!])).restoredFiles, 2);
+      await cmd.shouldSucceed(`mv ${ALBUMS_ROOT}/Summer_At_The_Lake ${ALBUMS_ROOT}/summer && attrs ${ALBUMS_ROOT}/summer -s name='Summer 2019'`);
       assertEquals(await state(), before);
     });
 

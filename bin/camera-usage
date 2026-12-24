@@ -112,7 +112,7 @@ cameraUsage.spec = {
   ],
   flags: [],
   examples: [
-    'camera-usage /archive/cameras/canon-eos',
+    'camera-usage /archive/cameras/Canon_EOS',
   ],
   returns:
     "how many files are linked to the camera; its shutter count as the highest a day's pictures carry, oldest first; each firmware with the days it was first and last seen; each lens with how many pictures, most used first.",

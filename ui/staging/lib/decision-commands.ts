@@ -27,11 +27,12 @@ export const promoteInto = (groups: GroupRef | readonly GroupRef[], album: strin
 
 /**
  * Make the groups one new album titled `title`. With `except`, those members stay in their group:
- * the selected pictures go, the rest stay.
+ * the selected pictures go, the rest stay. With `access` it is made its creator's alone, for good or
+ * until it is shared.
  */
-export const promoteNew = (groups: GroupRef | readonly GroupRef[], title: string, except?: readonly string[]): string => {
+export const promoteNew = (groups: GroupRef | readonly GroupRef[], title: string, except?: readonly string[], access?: 'private' | 'unshared'): string => {
   const list = listOf(groups);
-  return `staging promote ${paths(list)} --name ${shq(title)}${excepting(except)} ${expect(list)}`;
+  return `staging promote ${paths(list)} --name ${shq(title)}${access ? ` --access ${access}` : ''}${excepting(except)} ${expect(list)}`;
 };
 
 /** Discard the groups whole, or one group but for the members in `except`. */

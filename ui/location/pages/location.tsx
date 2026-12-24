@@ -10,6 +10,7 @@ import { LocationMap } from '../components/LocationMap.tsx';
 import { StaticMap } from '../components/StaticMap.tsx';
 import { useLocationDetail } from '../hooks/useLocationDetail.ts';
 import { useSubjectTimeline } from '../../hooks/useSubjectTimeline.ts';
+import { useFollowPath } from '../../hooks/useFollowPath.ts';
 import { useSubjectFacets } from '../../hooks/useSubjectFacets.ts';
 import { useAccessIds } from '@ein/ui/hooks';
 import { canWrite, subjectArg } from '@ein/ui/lib';
@@ -45,6 +46,7 @@ export default function LocationDetailPage() {
   const facetFilters = useMemo(() => ({ subjects: id ? [subjectArg('location', id)] : undefined }), [id]);
   const { facets } = useSubjectFacets(facetFilters, Boolean(id));
 
+  const follow = useFollowPath('location');
   const [editing, setEditing] = useState(false);
   const [addingEvent, setAddingEvent] = useState(false);
 
@@ -102,7 +104,6 @@ export default function LocationDetailPage() {
         }
         actions={editable
           ? {
-            access: location.path,
             edit: () => setEditing(true),
             items: [{ label: 'Add event', icon: 'calendar-event', onClick: () => setAddingEvent(true) }],
             trash: { path: location.path, name: location.name, leaveTo: '/locations' },
@@ -173,7 +174,7 @@ export default function LocationDetailPage() {
         onClose={() => setEditing(false)}
         location={location}
         saveShape={saveShape}
-        onApplied={changed}
+        onApplied={(path) => path === location.path ? changed() : follow(path)}
       />
       <EventModal
         ownerPath={location.path}

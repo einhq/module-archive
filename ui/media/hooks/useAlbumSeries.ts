@@ -2,9 +2,7 @@ import { useEffect, useState } from 'react';
 import { execCommand } from '@ein/ui/signals';
 import { shq } from '@ein/ui/lib';
 import type { AlbumInfoAnswer } from '@archive/media/api';
-
-/** One of an album's neighbours in a series: where it is and what it is called. */
-export type SeriesNeighbour = { path: string; title: string };
+import type { SeriesNeighbour } from '../lib/album-details.ts';
 
 export type AlbumSeries = { previous?: SeriesNeighbour; next?: SeriesNeighbour };
 

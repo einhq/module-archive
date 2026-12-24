@@ -15,7 +15,7 @@
  */
 
 import { LOCATIONS_ROOT, PEOPLE_ROOT } from '@archive/paths';
-import { parseArgs } from '@ein/client';
+import { parseArgs, systemDay } from '@ein/client';
 import { shq } from '@ein/client';
 import type { AttrCondition, Node } from '@ein/client';
 import type { Command } from '@ein/client';
@@ -466,7 +466,7 @@ export const timeline = async (cmd: Command): CmdReturn => {
   // A cursor already encodes where to resume, so `--at` only applies to the
   // first page of an anchored feed.
   const opts: SourceOpts = cursor ? { dir, cursor, since } : { dir, before, since };
-  const today = flags.today ?? new Date().toISOString().slice(0, 10);
+  const today = flags.today ?? systemDay();
 
   // ===== Filters =====
   //

@@ -8,6 +8,8 @@
  * and a field given empty is cleared. A date comes with how sure it is: `--born` alone says the
  * date is exact, and clears a qualifier there was; `--born-qualifier` says it is about, before or
  * after that date.
+ *
+ * A changed name takes the person's slug along, and all that refers to them by it (`followName`).
  */
 
 import type { CmdReturn, Command } from '@ein/client';
@@ -16,6 +18,7 @@ import { resolve } from '@std/path';
 import { validDate } from '@archive/people/genealogy';
 import { PERSON_GENDERS, type PersonContact, type PersonDetail } from '@archive/people/types';
 import { DATE_QUALIFIERS, isDateQualifier, QUALIFIER_ATTRS } from '@archive/people/date-qualifier';
+import { followName } from '@archive/rename';
 
 const TEXT_FIELDS = ['name', 'fullname', 'birthname', 'allergies', 'description'] as const;
 const DATE_FIELDS = ['born', 'died'] as const;
@@ -36,7 +39,7 @@ const personUpdate = async (cmd: Command): CmdReturn => {
     await cmd.writeError('person-update: usage: person-update <person> [--name …] [--born YYYY[-MM[-DD]]] …\n');
     return 1;
   }
-  const path = resolve(cmd.cwd, target);
+  let path = resolve(cmd.cwd, target);
 
   /** What to write: a value sets the field, `null` clears it. */
   const attrs: Record<string, unknown> = {};
@@ -108,11 +111,12 @@ const personUpdate = async (cmd: Command): CmdReturn => {
       if (attrs[QUALIFIER_ATTRS[field]] && !date) return await fail(`--${flagOf(QUALIFIER_ATTRS[field])} needs a date; give --${field} as well`);
     }
     await cmd.sys.vfs.update(cmd.access, path, { attrs });
+    path = await followName(cmd.sys.vfs, cmd.access, path, node, attrs.name);
   } catch (error) {
     return await fail(error instanceof Error ? error.message : String(error));
   }
 
-  if (cmd.json) await cmd.writeJSON({ ok: true });
+  if (cmd.json) await cmd.writeJSON({ ok: true, path });
   else await cmd.writeLn(`${path}: ${Object.keys(attrs).join(', ')} updated`);
   return 0;
 };
@@ -125,7 +129,7 @@ personUpdate.spec = {
     { name: 'person', type: 'path' as const, description: 'the person' },
   ],
   flags: [
-    { name: 'name', type: 'string' as const, description: 'the name shown everywhere (cannot be empty)' },
+    { name: 'name', type: 'string' as const, description: 'the name shown everywhere (cannot be empty); a changed one changes their slug too' },
     { name: 'fullname', type: 'string' as const, description: 'full name' },
     { name: 'birthname', type: 'string' as const, description: 'name at birth' },
     { name: 'born', type: 'string' as const, description: 'birth date, YYYY[-MM[-DD]]' },
@@ -143,7 +147,7 @@ personUpdate.spec = {
     'person-update /archive/people/Anna_Andersson --born=1890 --born-qualifier=about',
     'person-update /archive/people/Anna_Andersson --contact \'[{"type":"email","data":"anna@example.com"}]\'',
   ],
-  returns: 'nothing; the fields given are written, empty ones cleared.',
+  returns: 'where the person is: at another path when the name changed. The fields given are written, empty ones cleared.',
 };
 
 export default personUpdate;

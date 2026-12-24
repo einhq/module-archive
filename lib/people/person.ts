@@ -14,7 +14,7 @@
  * re-parents the existing node rather than creating a new one, so the node id
  * survives — which matters because every recognized face refers to its person by
  * id, and a copy-and-delete would strand all of them. What refers to a person by
- * path follows the move (`movePerson`).
+ * path follows the move (`@archive/rename`).
  *
  * Imported by the #!ts bins via the @archive/people/person alias (a bin copied to /tmp
  * cannot use relative imports, but the alias resolves to this file, whose own
@@ -25,14 +25,14 @@ import { fileOfSpeaker, longestTurn, type Span } from '@archive/media/speakers';
 import { PEOPLE_ROOT } from '@archive/paths';
 import { moveSources, readSources, SOURCES_DIR } from '@archive/sources';
 import type { AttrCondition, Command, NodeAggregateQuery } from '@ein/client';
-import { ADMIN_ACCESS, readFormerUsers, repointFormerUsers, unlistedRoots } from '@ein/client';
+import { ADMIN_ACCESS, unlistedRoots } from '@ein/client';
 import { HOMES_PATH, USER_TRASH_DIR } from '@ein/paths';
 import { basename, dirname, resolve } from '@std/path';
 import { ulid } from '@std/ulid';
 import { CHILDREN_DIR, createRelationPair, makeCtx, PARENTS_DIR, PARTNERS_DIR, readRelationDir, removeRelationPair, wouldCreateCycle } from '@archive/people/genealogy';
 import type { PersonAttrs, PersonGender } from '@archive/people/types';
-import type { FaceDoubtView, PersonRename } from '@archive/people/api';
-import { slugifyName, styledSlugs } from '@archive/people/slug';
+import type { FaceDoubtView } from '@archive/people/api';
+import { moveNamed, slugOf, uniqueSlug } from '@archive/rename';
 import { CROP_PADDING, MAX_CROP_DIMENSION } from '@archive/media/face-crop';
 import { FACE_EMBEDDING_NAME, REGION_TYPE } from '@archive/media/regions';
 import { facesBeforeBirth } from '@archive/people/before-birth';
@@ -73,16 +73,6 @@ export type PersonNodeAttrs = PersonAttrs & UnnamedAttrs;
 
 /** True while nobody has named this person. */
 export const isUnnamed = (attrs: PersonNodeAttrs | undefined): boolean => attrs?.unnamed === true;
-
-/** `base`, else `base-2`, `base-3`, … — the first name free under `parent`. */
-export const uniqueSlug = async (vfs: Vfs, access: Access, parent: string, base: string): Promise<string> => {
-  const stem = base || 'Person';
-  for (let n = 1; n < 1000; n++) {
-    const candidate = n === 1 ? stem : `${stem}-${n}`;
-    if (!(await vfs.exists(access, `${parent}/${candidate}`, { follow: false }))) return candidate;
-  }
-  throw new Error(`could not find a free slug for ${stem}`);
-};
 
 const ensureDir = async (vfs: Vfs, access: Access, path: string): Promise<void> => {
   await vfs.ensure(access, NODE_TYPE_DIRECTORY, dirname(path), basename(path));
@@ -523,37 +513,9 @@ export type NameFields = Pick<PersonAttrs, 'name'> & Partial<Omit<PersonAttrs, '
 
 type NamedPerson = { id: string; path: string; slug: string };
 
-/** The slug a name gives; throws for a name without a letter or digit, which gives none. */
-const stemOf = (name: string): string => {
-  const stem = slugifyName(name);
-  if (!stem) throw new Error(`could not derive a slug from "${name}" — pass an explicit slug`);
-  return stem;
-};
-
-/**
- * Move the person at `from` to `to`, with all that refers to them by path. Every softlink to them is
- * re-pointed, a relation's other half with it, and one named after their slug takes the new one, all
- * in the move's own transaction; then the former users whose person they are. Should that fail, the
- * move is undone.
- */
-const movePerson = async (vfs: Vfs, access: Access, from: string, to: string): Promise<Pick<PersonRename, 'links' | 'linksRenamed' | 'formerUsers'>> => {
-  const move = async (source: string, dest: string) => {
-    const [moved] = await vfs.renameMany(access, [{ from: source, to: dest }], { failIfExists: true, renameLinks: true });
-    if (moved.status === 'rejected') throw moved.reason;
-    return moved.value;
-  };
-  const { relinked, linksRenamed = 0 } = await move(from, to);
-  try {
-    return { links: relinked, linksRenamed, formerUsers: await repointFormerUsers(vfs, from, to) };
-  } catch (error) {
-    await move(to, from);
-    throw error;
-  }
-};
-
 /**
  * Give an unnamed person a name and move them into `/people`. A person who has a name keeps it here:
- * `renamePerson` changes their slug.
+ * `person-rename` changes their slug, and `person-update` their name.
  */
 export const namePerson = async (
   vfs: Vfs,
@@ -570,7 +532,7 @@ export const namePerson = async (
   const node = await vfs.get<PersonNodeAttrs>(access, personPath, { follow: false });
   if (node.type !== NODE_TYPE_PERSON) throw new Error(`${personPath}: not a person node (is ${node.type})`);
 
-  const slug = slugOverride ? stemOf(slugOverride) : await uniqueSlug(vfs, access, PEOPLE_ROOT, stemOf(fields.name));
+  const slug = slugOverride ? slugOf('person', slugOverride) : await uniqueSlug(vfs, access, PEOPLE_ROOT, slugOf('person', fields.name));
 
   const path = `${PEOPLE_ROOT}/${slug}`;
   if (await vfs.exists(access, path, { follow: false })) throw new Error(`${path}: taken`);
@@ -589,7 +551,7 @@ export const namePerson = async (
     },
   });
 
-  await movePerson(vfs, access, personPath, path);
+  await moveNamed(vfs, access, 'person', personPath, path);
 
   // Naming is an endorsement of the grouping: a human looked at these faces and
   // said who they are. Promote them to `manual` so `face-reset`, which undoes
@@ -597,56 +559,6 @@ export const namePerson = async (
   await promoteFaces(vfs, access, node.id);
 
   return { id: node.id, path, slug };
-};
-
-/** The links a rename shows at most: more than one person has. */
-const LINK_LIMIT = 100_000;
-
-/**
- * Give a named person the slug `slug`, moving them to `/people/<slug>` with all that refers to them
- * (`movePerson`). `dryRun` changes nothing, and answers what would change.
- */
-export const renamePerson = async (vfs: Vfs, access: Access, path: string, slug: string, opts: { dryRun?: boolean; listLinks?: boolean } = {}): Promise<PersonRename> => {
-  const node = await vfs.get<PersonNodeAttrs>(access, path, { follow: false });
-  if (node.type !== NODE_TYPE_PERSON) throw new Error(`${path}: not a person node (is ${node.type})`);
-  if (dirname(path) !== PEOPLE_ROOT) throw new Error(`${path}: not a named person directly under ${PEOPLE_ROOT}`);
-
-  const to = `${PEOPLE_ROOT}/${slug}`;
-  if (to === path) throw new Error(`${path}: is the slug they have`);
-  if (await vfs.exists(access, to, { follow: false })) throw new Error(`${to}: taken`);
-
-  const found = opts.dryRun || opts.listLinks ? await vfs.findLinksUnder(access, [path], LINK_LIMIT) : [];
-  const links = found.map((link) => {
-    const renamed = link.target === path && basename(link.absPath) === basename(path) && !link.absPath.startsWith(`${path}/`);
-    return { path: link.absPath, ...(renamed ? { to: `${dirname(link.absPath)}/${slug}` } : {}) };
-  });
-  const moved = opts.dryRun
-    ? {
-      links: links.length,
-      linksRenamed: links.filter((link) => link.to).length,
-      formerUsers: [...(await readFormerUsers(vfs)).values()].filter((user) => user.personPath === path).length,
-    }
-    : await movePerson(vfs, access, path, to);
-
-  return { id: node.id, name: node.attrs.name ?? basename(path), from: path, to, ...moved, ...(opts.listLinks ? { linkList: links } : {}) };
-};
-
-/**
- * The slug of a named person as their name gives it now, or as `slug` says, written in the style of
- * `slugifyName`: the one they have where that is it, numbered or not.
- */
-export const slugFor = async (vfs: Vfs, access: Access, path: string, slug?: string): Promise<string> => {
-  if (slug !== undefined) return stemOf(slug);
-  const stem = stemOf((await vfs.get<PersonNodeAttrs>(access, path, { follow: false })).attrs.name ?? '');
-  const own = basename(path);
-  return own.startsWith(stem) && /^(-\d+)?$/.test(own.slice(stem.length)) ? own : await uniqueSlug(vfs, access, PEOPLE_ROOT, stem);
-};
-
-/** The named people whose slug is not in the style of `slugifyName`, and the one each gets. */
-export const unstyledPeople = async (vfs: Vfs, access: Access): Promise<{ path: string; slug: string }[]> => {
-  const people = (await vfs.children<PersonNodeAttrs>(access, PEOPLE_ROOT)).filter((child) => child.node.type === NODE_TYPE_PERSON);
-  const styled = styledSlugs(people.map((child) => ({ slug: child.name, name: child.node.attrs.name })));
-  return [...styled].filter(([from, to]) => from !== to).map(([from, slug]) => ({ path: `${PEOPLE_ROOT}/${from}`, slug }));
 };
 
 const EXPECTED_CHILDREN = new Set([EVENTS_DIR, PARENTS_DIR, CHILDREN_DIR, PARTNERS_DIR, SOURCES_DIR, 'homes', 'measurements', 'comments', 'coverPhoto']);

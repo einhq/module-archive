@@ -20,6 +20,8 @@
  * fingerprint, and a changed clock setting re-dates the media already linked, both through
  * `camera-relink`.
  *
+ * A changed name takes the camera's slug along, and all that refers to it by it (`followName`).
+ *
  * Clearing is explicit. `--clear timezone` removes the attr; passing an empty
  * `--timezone ''` does not, because "set it to nothing" and "unset it" are
  * different intentions and only one of them is ever meant.
@@ -30,6 +32,7 @@ import { resolve } from '@std/path';
 import { isKnownTimezone, NODE_TYPE_CAMERA } from '@archive/camera/camera';
 import { CLIP_TRIGGERS, type RelinkResult } from '@archive/camera/api';
 import { parseClockOffset } from '@archive/camera/clock-offset';
+import { followName } from '@archive/rename';
 
 /** Flag → attr name. `serial` is the flag; `serialNumber` is what the node carries. */
 const FIELDS: Record<string, string> = {
@@ -65,7 +68,7 @@ const cameraUpdate = async (cmd: Command): CmdReturn => {
     await cmd.writeError('camera-update: missing camera path\n');
     return 1;
   }
-  const path = resolve(cmd.cwd, target);
+  let path = resolve(cmd.cwd, target);
 
   const clear = (flags.clear ?? []) as string[];
   for (const field of clear) {
@@ -161,6 +164,12 @@ const cameraUpdate = async (cmd: Command): CmdReturn => {
       await cmd.writeError(`camera-update: ${path}: ${result.stderr.trim() || 'update failed'}\n`);
       return 1;
     }
+    try {
+      path = await followName(cmd.sys.vfs, cmd.access, path, node, flags.name);
+    } catch (error) {
+      await cmd.writeError(`camera-update: ${error instanceof Error ? error.message : String(error)}\n`);
+      return 1;
+    }
   }
 
   if (clockOffset !== undefined) {
@@ -224,7 +233,7 @@ cameraUpdate.spec = {
     { name: 'camera', type: 'path' as const, description: 'VFS path to camera node' },
   ],
   flags: [
-    { name: 'name', type: 'string' as const, description: 'display name' },
+    { name: 'name', type: 'string' as const, description: 'display name; a changed one changes its slug too' },
     { name: 'make', type: 'string' as const, description: 'manufacturer, as exif writes it' },
     { name: 'model', type: 'string' as const, description: 'model, as exif writes it' },
     { name: 'serial', type: 'string' as const, description: 'serial number (the strong match key)' },

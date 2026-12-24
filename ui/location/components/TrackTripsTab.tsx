@@ -1,5 +1,6 @@
 import { Accordion, Alert, Anchor, Badge, Button, Card, Group, Stack, Table, Text } from '@mantine/core';
 import { EmptyState, PageLoader, TablerIcon } from '@ein/ui/components';
+import { useNodeNames } from '@ein/ui/hooks';
 import { openDialog } from '@ein/ui/signals';
 import { Link } from 'react-router-dom';
 import { useState } from 'react';
@@ -18,7 +19,7 @@ const showDay = (day: string): string => formatDate(`${day}T00:00:00Z`, DAY);
 
 const span = (trip: Trip): string => trip.days.length === 1 ? showDay(trip.day) : `${showDay(trip.day)} – ${showDay(trip.days[trip.days.length - 1])}`;
 
-const nameOf = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
+const slugOf = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
 
 /**
  * What a place a trip or leg starts or ends at was: one of the stays, by the name of its location
@@ -26,12 +27,13 @@ const nameOf = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
  */
 function PlaceLabel({ list, place }: { list: TripList; place: Pick<TripPlace, 'stay'> }) {
   const stay = place.stay === undefined ? undefined : list.stays[place.stay];
+  const names = useNodeNames(stay?.home && !stay.name ? [stay.home] : []);
   if (!stay) return <>a point on the way</>;
   if (stay.location && stay.name) {
-    const link = <Anchor component={Link} to={`/locations/${nameOf(stay.location)}`} inherit>{stay.name}</Anchor>;
+    const link = <Anchor component={Link} to={`/locations/${encodeURIComponent(slugOf(stay.location))}`} inherit>{stay.name}</Anchor>;
     return stay.kind === 'home' ? <>home ({link})</> : link;
   }
-  if (stay.kind === 'home') return <>{stay.home ? `home (${nameOf(stay.home)})` : 'home'}</>;
+  if (stay.kind === 'home') return <>{stay.home ? `home (${names.get(stay.home) ?? slugOf(stay.home)})` : 'home'}</>;
   return <>{stay.kind === 'rest' ? 'a long stay' : 'an overnight stay'}</>;
 }
 
@@ -60,6 +62,8 @@ const newAlbumRoute = (list: TripList, trip: Trip): string => {
  */
 function TripAlbum({ list, trip, editable, busy, onAlbum }: { list: TripList; trip: Trip; editable: boolean; busy: boolean; onAlbum: OnAlbum }) {
   const [picking, setPicking] = useState(false);
+  const names = useNodeNames(trip.album ? [trip.album] : trip.albums);
+  const nameOf = (path: string) => names.get(path) ?? slugOf(path);
   if (trip.album) {
     return (
       <Group gap='xs'>

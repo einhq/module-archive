@@ -9,7 +9,8 @@
  *
  * An edited address needs nothing further: `archive-bridge` announces the
  * change and `location-upkeep` looks the location up again, leaving a shape set by
- * hand alone (see `location-locate`).
+ * hand alone (see `location-locate`). A changed name takes the location's slug along, and all that
+ * refers to it by it (`followName`).
  *
  * Clearing is explicit, as in `camera-update`: `--clear city` removes the attr,
  * an empty `--city ''` is refused.
@@ -18,6 +19,7 @@ import type { CmdReturn, Command } from '@ein/client';
 import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
 import { resolve } from '@std/path';
 import { NODE_TYPE_LOCATION } from '@archive/location/types';
+import { followName } from '@archive/rename';
 
 const FIELDS = ['name', 'address', 'description', 'city', 'country'] as const;
 type Field = typeof FIELDS[number];
@@ -34,7 +36,7 @@ const locationUpdate = async (cmd: Command): CmdReturn => {
     await cmd.writeError('location-update: missing location path\n');
     return 1;
   }
-  const path = resolve(cmd.cwd, target);
+  let path = resolve(cmd.cwd, target);
 
   const patch: Record<string, string | null> = {};
   for (const field of FIELDS) {
@@ -83,13 +85,14 @@ const locationUpdate = async (cmd: Command): CmdReturn => {
     // A null deletes the attr. A name given here is a person's, which `track-places --rename`
     // leaves alone once it has no `nameSource`.
     await cmd.sys.vfs.update(cmd.access, path, { attrs: { ...patch, ...('name' in patch ? { nameSource: null } : {}) } });
+    path = await followName(cmd.sys.vfs, cmd.access, path, node, patch.name);
   } catch (err) {
     await cmd.writeError(`location-update: ${path}: ${err instanceof Error ? err.message : String(err)}\n`);
     return 1;
   }
 
   if (cmd.json) {
-    await cmd.writeJSON({ ok: true, changed: Object.keys(patch) });
+    await cmd.writeJSON({ ok: true, path, changed: Object.keys(patch) });
   } else {
     await cmd.writeLn(`Updated ${Object.keys(patch).join(', ')} on ${path}`);
   }
@@ -104,7 +107,11 @@ locationUpdate.spec = {
     { name: 'target', type: 'path' as const, description: 'VFS path to location node' },
   ],
   flags: [
-    { name: 'name', type: 'string' as const, description: 'what the location is called; a name given here is never looked up again (track-places --rename)' },
+    {
+      name: 'name',
+      type: 'string' as const,
+      description: 'what the location is called; its slug follows, and a name given here is never looked up again (track-places --rename)',
+    },
     { name: 'address', type: 'string' as const, description: 'the written address; a change is geocoded again by location-upkeep' },
     { name: 'description', type: 'string' as const, description: 'free text about the location' },
     { name: 'city', type: 'string' as const, description: 'city' },
@@ -112,10 +119,10 @@ locationUpdate.spec = {
     { name: 'clear', type: 'string' as const, description: 'remove a field (repeatable): address, description, city or country' },
   ],
   examples: [
-    "location-update /archive/locations/ekbacksvagen --address 'Ekbacksvägen 4, 123 45 Exempelby'",
-    'location-update /archive/locations/ekbacksvagen --clear description',
+    "location-update /archive/locations/Ekbacksvagen --address 'Ekbacksvägen 4, 123 45 Exempelby'",
+    'location-update /archive/locations/Ekbacksvagen --clear description',
   ],
-  returns: 'which fields changed.',
+  returns: 'which fields changed, and where the location is: at another path when its name changed.',
 };
 
 export default locationUpdate;

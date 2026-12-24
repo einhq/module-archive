@@ -1,0 +1,33 @@
+#!ts
+/**
+ * camera-rename — give a camera another slug, and move with it everything that refers to it: the photos it took and
+ * who owned it. `camera-update --name` does it by itself when its name changes.
+ */
+import type { CmdReturn, Command } from '@ein/client';
+import { CAMERAS_ROOT } from '@archive/paths';
+import { renameCommand } from '@archive/rename/command';
+
+const cameraRename = (cmd: Command): CmdReturn => renameCommand(cmd, 'camera');
+
+cameraRename.spec = {
+  name: 'camera-rename',
+  effect: 'write' as const,
+  description: 'Give a camera another slug, moving every link to it along (photos, owners)',
+  args: [
+    { name: 'camera...', type: 'path' as const, optional: true, description: `path of a camera, or its slug under ${CAMERAS_ROOT}` },
+  ],
+  flags: [
+    { name: 'slug', type: 'string' as const, description: "the new slug, written as Capital_Underscore, a model's capitals kept (default: derived from the name it has now)" },
+    { name: 'all', type: 'bool' as const, description: 'every camera whose slug is not Capital_Underscore, instead of the cameras named' },
+    { name: 'dry-run', dryRun: true, type: 'bool' as const, description: 'report what would change without changing anything' },
+    { name: 'verbose', type: 'bool' as const, description: 'list each link too' },
+  ],
+  examples: [
+    "camera-rename /archive/cameras/Canon_EOS_5D --slug 'Annas Canon'",
+    'camera-rename --all --dry-run',
+  ],
+  returns:
+    'RenameAnswer: each camera renamed, its old and new path, how many links followed, how many of those took the new slug as their name, and what else kept its path; with --dry-run, what would change.',
+};
+
+export default cameraRename;

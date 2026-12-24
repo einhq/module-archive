@@ -11,13 +11,17 @@ Deno.test({ name: 'location-update', sanitizeResources: false, sanitizeOps: fals
   await testCtx.setup();
   const client: ShellClient = await testCtx.server.createShellClient();
   const cmd = testCommands(client);
-  const location = `${LOCATIONS_ROOT}/torpet`;
 
   try {
     await cmd.shouldSucceed(`mkdir -p ${LOCATIONS_ROOT}`);
-    await cmd.shouldSucceed(`mknode -t location ${location} --as name=Torpet --as city=Exempelby`);
+    await cmd.shouldSucceed(`mknode -t location ${LOCATIONS_ROOT}/torpet --as name=Torpet --as city=Exempelby`);
 
-    await cmd.shouldSucceed(`location-update ${location} --name 'Stora torpet' --address 'Skogsvägen 1' --description 'A red cottage'`);
+    const updated = await client.execJson<{ path: string; changed: string[] }>(
+      `location-update ${LOCATIONS_ROOT}/torpet --name 'Stora torpet' --address 'Skogsvägen 1' --description 'A red cottage'`,
+    );
+    // The slug follows the name.
+    const location = `${LOCATIONS_ROOT}/Stora_Torpet`;
+    assertEquals([updated.path, updated.changed], [location, ['name', 'address', 'description']]);
     let attrs = await client.execJson<Attrs>(`attrs ${location}`);
     assertEquals(attrs.name, 'Stora torpet');
     assertEquals(attrs.address, 'Skogsvägen 1');

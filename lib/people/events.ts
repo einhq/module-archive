@@ -10,8 +10,8 @@
  * imports, but the import map resolves the alias to this file).
  */
 import type { Command } from '@ein/client';
-import { uniqueSlug } from '@archive/people/person';
 import { hyphenSlug } from '@archive/people/slug';
+import { uniqueSlug } from '@archive/rename';
 import { type DateQualifier, EVENT_QUALIFIER_ATTR, QUALIFIER_ATTRS } from '@archive/people/date-qualifier';
 import type { EventCitation } from '@archive/timeline/api';
 

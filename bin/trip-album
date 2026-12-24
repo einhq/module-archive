@@ -2,7 +2,7 @@
 /**
  * trip-album — make a trip of a track an album, or take it from the album again.
  *
- *   trip-album <track> <trip> --new [--name=<name>]
+ *   trip-album <track> <trip> --new [--name=<name>] [--description=<text>] [--access=<who>]
  *   trip-album <track> <trip> --album=<album>
  *   trip-album <track> <trip> --detach
  *
@@ -28,9 +28,9 @@ import { addAlbumDevice } from '@archive/media/album-devices';
 import type { AlbumTrip, TripAlbumAnswer } from '@archive/media/api';
 import { albumTripOf, matchTrip, TRIP_ATTR, tripAlbums, tripNamed, writeAlbumTrip } from '@archive/media/trip-album';
 import { NODE_TYPE_ALBUM } from '@archive/media/types';
-import { ALBUMS_ROOT } from '@archive/paths';
+import { freePathFor } from '@archive/rename';
 
-const USAGE = 'trip-album: usage: trip-album <track> <trip> --new [--name=<name>] | --album=<album> | --detach\n';
+const USAGE = 'trip-album: usage: trip-album <track> <trip> --new [--name=<name>] [--description=<text>] [--access=<who>] | --album=<album> | --detach\n';
 
 const nameOf = async (cmd: Command, path: string): Promise<string | undefined> => {
   const name = (await cmd.sys.vfs.get(cmd.access, path).catch(() => undefined))?.attrs.name;
@@ -44,22 +44,13 @@ const defaultName = async (cmd: Command, trips: TrackTrips, trip: Trip, trackNam
   return place ?? trackName;
 };
 
-/** A path under the albums root no node has yet: `name`, else `name (2)`, `name (3)`, … */
-const freeAlbumPath = async (cmd: Command, name: string): Promise<string> => {
-  const slug = name.replaceAll('/', '-');
-  for (let n = 1;; n++) {
-    const path = `${ALBUMS_ROOT}/${n === 1 ? slug : `${slug} (${n})`}`;
-    if (!(await cmd.sys.vfs.exists(cmd.access, path, { follow: false }))) return path;
-  }
-};
-
 const tripAlbum = async (cmd: Command): CmdReturn => {
   const unknown: string[] = [];
-  const flags = parseArgs(cmd.args, { boolean: ['new', 'detach'], string: ['album', 'name'], unknown: collectUnknownFlags(unknown) });
+  const flags = parseArgs(cmd.args, { boolean: ['new', 'detach'], string: ['album', 'name', 'description', 'access'], unknown: collectUnknownFlags(unknown) });
   if (await reportUnknownFlags(cmd, unknown)) return 1;
   const [target, name] = flags._.map(String);
   const modes = [flags.new, flags.album !== undefined, flags.detach].filter(Boolean).length;
-  if (!target || !name || modes !== 1 || (flags.name !== undefined && !flags.new)) {
+  if (!target || !name || modes !== 1 || ([flags.name, flags.description, flags.access].some((flag) => flag !== undefined) && !flags.new)) {
     await cmd.writeError(USAGE);
     return 1;
   }
@@ -91,11 +82,12 @@ const tripAlbum = async (cmd: Command): CmdReturn => {
         if (held && album !== holder?.path) throw new Error(`${album} holds the trip ${held.day} already (trip-album --detach it first)`);
       } else {
         title = flags.name?.trim() || await defaultName(cmd, trips, trip, track.name);
-        album = await freeAlbumPath(cmd, title);
+        album = await freePathFor(cmd.sys.vfs, cmd.access, 'album', title, 'Album');
       }
       if (holder && holder.path !== album) throw new Error(`trip ${trip.id} is the album ${holder.path} (trip-album --detach it first)`);
       if (flags.new) {
-        const created = await cmd.execute(`album create ${shq(album)} --name ${shq(title)}`);
+        const about = `${flags.description ? ` --description ${shq(flags.description)}` : ''}${flags.access ? ` --access ${shq(flags.access)}` : ''}`;
+        const created = await cmd.execute(`album create ${shq(album)} --name ${shq(title)}${about}`);
         if (created.code !== 0) throw new Error(created.stderr.trim() || `${album}: cannot create it`);
       }
       await writeAlbumTrip(cmd, album, albumTripOf(trackNode.id, timezone, trip, trips.stays));
@@ -122,6 +114,8 @@ tripAlbum.spec = {
   flags: [
     { name: 'new', type: 'bool' as const, description: 'make a new album of the trip' },
     { name: 'name', type: 'string' as const, description: "the new album's name; by default where the trip got farthest, or the track's name" },
+    { name: 'description', type: 'string' as const, description: "the new album's description" },
+    { name: 'access', type: 'string' as const, description: 'who has access to the new album, as in `album create --access`' },
     { name: 'album', type: 'path' as const, description: 'make this album the album of the trip' },
     { name: 'detach', type: 'bool' as const, description: 'take the trip off its album' },
   ],

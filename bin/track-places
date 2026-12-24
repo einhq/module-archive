@@ -17,8 +17,8 @@
  * A lookup that fails leaves its stay unplaced, and the next run asks again; the rest of the run
  * asks nobody, since the services are down or overloaded. One that finds no name marks the stay
  * `unnamed`. `--rename` looks the names of the locations the stays are at up
- * again and takes a new answer, except where a name was changed by hand (`location-update --name`
- * removes `nameSource`).
+ * again and takes a new answer, the location's slug with it (`followName`), except where a name was
+ * changed by hand (`location-update --name` removes `nameSource`).
  *
  * A stay finds its location by a search of the locations' positions around it, and only `--rename`
  * reads the locations the stays are at. A name comes from the services' answers kept in
@@ -40,6 +40,7 @@ import { TRACK_ARG, trackOf } from '@archive/location/track';
 import { readTrackTrips, writeTrackTrips } from '@archive/location/track-trips';
 import { type LocationAttrs, NODE_TYPE_LOCATION } from '@archive/location/types';
 import { slugifyName } from '@archive/people/slug';
+import { followName } from '@archive/rename';
 
 /** A stay this close to a location is at it. Also the radius of a location made for a stay. */
 const SNAP_M = 150;
@@ -106,7 +107,7 @@ const nearest = async (cmd: Command, made: Known[], lat: number, lng: number): P
   return best;
 };
 
-/** `<slug>`, else `<slug>-2`, `<slug>-3`, …: the first free under the locations root and not in `taken`. */
+/** The path of a new location named `name`, `freePathFor` with the paths `taken` by this run also held as not free. */
 const freePath = async (cmd: Command, name: string, taken: Set<string>): Promise<string> => {
   const stem = slugifyName(name) || 'Place';
   for (let n = 1;; n++) {
@@ -203,10 +204,14 @@ const placeStays = async (cmd: Command, target: string, opts: { rename: boolean;
         break;
       }
       if (!place || place.name === location.name) continue;
+      let path = location.path;
       if (!opts.dryRun) {
-        await cmd.sys.vfs.update(cmd.access, location.path, { attrs: { name: place.name, placeKind: place.kind, nameSource: place.source } });
+        const node = await cmd.sys.vfs.get(cmd.access, path);
+        await cmd.sys.vfs.update(cmd.access, path, { attrs: { name: place.name, placeKind: place.kind, nameSource: place.source } });
+        path = await followName(cmd.sys.vfs, cmd.access, path, node, place.name);
+        for (const entry of result.stays) if (entry.location === location.path) entry.location = path;
       }
-      result.renamed.push({ location: location.path, from: location.name, to: place.name });
+      result.renamed.push({ location: path, from: location.name, to: place.name });
     }
     result.requests += renamer.requests;
   }

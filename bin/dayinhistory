@@ -7,7 +7,7 @@
  */
 
 import type { CmdReturn, Command } from '@ein/client';
-import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
+import { collectUnknownFlags, parseArgs, reportUnknownFlags, systemDay } from '@ein/client';
 import { onThisDay } from '@archive/media/on-this-day';
 import type { DayInHistory } from '@archive/media/api';
 
@@ -20,19 +20,13 @@ const count = (raw: string | undefined, fallback: number): number | undefined =>
   return raw.trim() !== '' && Number.isInteger(value) && value >= 0 ? value : undefined;
 };
 
-/** Today on the server's clock, as `MM-DD`. */
-const todayMonthDay = (): string => {
-  const now = new Date();
-  return `${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-};
-
 const dayinhistory = async (cmd: Command): CmdReturn => {
   const unknown: string[] = [];
   const flags = parseArgs(cmd.args, { string: ['years', 'per-year'], unknown: collectUnknownFlags(unknown) });
 
   if (await reportUnknownFlags(cmd, unknown)) return 1;
 
-  const monthDay = (flags._[0] as string | undefined) ?? todayMonthDay();
+  const monthDay = (flags._[0] as string | undefined) ?? systemDay().slice(5);
   // 2000 was a leap year, so 02-29 is a day to ask about and 02-30 is not.
   if (!/^\d{2}-\d{2}$/.test(monthDay) || new Date(`2000-${monthDay}T00:00:00Z`).toISOString().slice(5, 10) !== monthDay) {
     await cmd.writeError(`dayinhistory: expected the day as MM-DD, got '${monthDay}'\n`);

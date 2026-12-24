@@ -107,8 +107,8 @@ Deno.test({
       type Attrs = { cameraPath?: string; cameraManual?: boolean };
       await cmd.shouldSucceed('camera-create --name "Annas phone" --make Exempel --model "Phone 1"');
       await cmd.shouldSucceed('camera-create --name "Bos phone"');
-      const annas = `${CAMERAS_ROOT}/Annas_phone`;
-      const bos = `${CAMERAS_ROOT}/Bos_phone`;
+      const annas = `${CAMERAS_ROOT}/Annas_Phone`;
+      const bos = `${CAMERAS_ROOT}/Bos_Phone`;
       await vfs.update(ADMIN_ACCESS, '/clips/a.mp4/metadata/exif', { attrs: { deviceinfo: { make: 'Exempel', model: 'Phone 1' } } });
       const of = async () => {
         const { cameraPath, cameraManual } = await client.execJson<Attrs>('attrs /clips/a.mp4');

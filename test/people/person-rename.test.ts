@@ -1,7 +1,7 @@
 /** person-rename: a person at another slug, with everything that named the old one. */
 
 import { PEOPLE_ROOT } from '@archive/paths';
-import type { PersonRenameAnswer } from '@archive/people/api';
+import type { RenameAnswer } from '@archive/rename/api';
 import { assertEquals, assertStringIncludes } from '@std/assert';
 import { createTestContext, testCommands } from '@ein/testing';
 
@@ -26,7 +26,7 @@ Deno.test({ name: 'person-rename', sanitizeResources: false, sanitizeOps: false 
     await cmd.shouldSucceed(`ln -s ${at('clara-pole')} /tmp/photo/photographer`);
 
     await t.step('a dry run lists what would change and changes nothing', async () => {
-      const answer = await client.execJson<PersonRenameAnswer>('person-rename --all --dry-run --verbose');
+      const answer = await client.execJson<RenameAnswer>('person-rename --all --dry-run --verbose');
       assertEquals([answer.ok, answer.dryRun, answer.failed], [true, true, []]);
       assertEquals(answer.renamed.map((r) => [r.from, r.to]).sort(), [[at('clara-pole'), at('Clara_Pole')], [at('Åke_Pole'), at('Ake_Pole')]]);
       const clara = answer.renamed.find((r) => r.name === 'Clara Pole')!;
@@ -39,7 +39,7 @@ Deno.test({ name: 'person-rename', sanitizeResources: false, sanitizeOps: false 
     });
 
     await t.step('--all gives everyone a slug in the style, and their links follow', async () => {
-      const answer = await client.execJson<PersonRenameAnswer>('person-rename --all');
+      const answer = await client.execJson<RenameAnswer>('person-rename --all');
       assertEquals([answer.ok, answer.renamed.length], [true, 2]);
       assertEquals(await people(), ['Ake_Pole', 'Ann_Pole', 'Clara_Pole']);
       assertEquals(await softlink('/tmp/photo/people/Clara_Pole'), at('Clara_Pole'));
@@ -51,11 +51,11 @@ Deno.test({ name: 'person-rename', sanitizeResources: false, sanitizeOps: false 
     });
 
     await t.step('a second run finds nobody left', async () => {
-      assertEquals((await client.execJson<PersonRenameAnswer>('person-rename --all')).renamed, []);
+      assertEquals((await client.execJson<RenameAnswer>('person-rename --all')).renamed, []);
     });
 
     await t.step('--slug names the slug, written in the style, and a taken one is refused', async () => {
-      const answer = await client.execJson<PersonRenameAnswer>(`person-rename Ann_Pole --slug 'ann åkesson'`);
+      const answer = await client.execJson<RenameAnswer>(`person-rename Ann_Pole --slug 'ann åkesson'`);
       assertEquals(answer.renamed.map((r) => r.to), [at('Ann_Akesson')]);
       const refused = await client.exec(`person-rename ${at('Ann_Akesson')} --slug Clara_Pole`);
       assertEquals(refused.success, false);

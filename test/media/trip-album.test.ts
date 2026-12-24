@@ -88,6 +88,7 @@ Deno.test({
       await cmd.shouldFailWith('trip-album the-sailboat 2025-07-01 --new', 'no trip');
       await cmd.shouldFailWith('trip-album the-sailboat 2025-06-05', 'usage');
       await cmd.shouldFailWith('trip-album the-sailboat 2025-06-05 --detach --new', 'usage');
+      await cmd.shouldFailWith(`trip-album the-sailboat 2025-06-10 --album='${first}' --access private`, 'usage');
     });
 
     await t.step('--album makes an album that is there the trip, which is no other trip candidate then', async () => {
@@ -135,8 +136,9 @@ Deno.test({
       await cmd.shouldSucceed(`track-append ${CAR} --json '${JSON.stringify([...parked, ...away])}'`);
       const trips = await client.execJson<TrackTrips>('track-trips the-car');
       assertEquals(trips.trips.map((trip) => trip.ongoing), [true]);
-      const { album } = await client.execJson<TripAlbumAnswer>(`trip-album the-car ${trips.trips[0].id} --new --name 'Road trip'`);
-      assertEquals(album, `${ALBUMS_ROOT}/Road trip`);
+      const { album } = await client.execJson<TripAlbumAnswer>(`trip-album the-car ${trips.trips[0].id} --new --name 'Road trip' --access private`);
+      assertEquals(album, `${ALBUMS_ROOT}/Road_Trip`);
+      assertEquals((await client.execJson<{ mode: number }>(`props '${album}'`)).mode & 0o077, 0, "made its creator's alone");
       const before = (await attrs(album)).trip!;
 
       await cmd.shouldSucceed(`track-append ${CAR} --json '${JSON.stringify([fixAt(now - HOUR / 2, 25_000)])}'`);

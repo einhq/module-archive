@@ -150,37 +150,6 @@ export const matchCamera = (
   return null;
 };
 
-/**
- * Characters a `/cameras` path segment must not carry: the separator itself,
- * and everything that would need shell quoting each time the path is
- * interpolated into a command. Spelled out rather than given as a range, so
- * nothing depends on where these sit in the code-point table.
- */
-const UNSAFE_SEGMENT_CHARS = new Set([...'/\\\'"`$*?<>|:;&()[]{}!#%^~,']);
-
-/**
- * Display name → path segment under `/cameras`.
- *
- * The names every camera in an existing archive already has:
- * `Canon EOS 5D Mark III` → `Canon_EOS_5D_Mark_III`. Case is preserved and
- * hyphens survive (`DMC-TZ60`, `PENTAX_K-3_II`), where `slugifyName` would write
- * `Dmc-Tz60`.
- */
-export const slugifyCameraName = (name: string): string => {
-  let out = '';
-  for (const character of name.normalize('NFC')) {
-    if (UNSAFE_SEGMENT_CHARS.has(character)) continue;
-    // Control characters have no business in a node name and no visible
-    // replacement; dropping them is the only sane answer.
-    if (character.codePointAt(0)! < 0x20) continue;
-    out += character;
-  }
-  return out
-    .trim()
-    .replace(/\s+/g, '_')
-    .replace(/^[._]+|[._]+$/g, '');
-};
-
 /** Read one camera's attrs. Throws with the command's own error text. */
 export const readCamera = async (cmd: Command, path: string): Promise<CameraAttrs> => {
   const result = await cmd.execute(`JSON_OUTPUT=1 attrs ${shq(path)}`);

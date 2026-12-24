@@ -1,11 +1,11 @@
-import { useMemo, useState } from 'react';
-import type { AlbumMoveResult } from '@archive/media/api';
+import { useEffect, useState } from 'react';
+import type { AlbumInfoAnswer, AlbumMoveResult } from '@archive/media/api';
 import { SelectionActionButton, TablerIcon } from '@ein/ui/components';
 import { type MediaSelection, usePersistedState } from '@ein/ui/hooks';
 import { baseName, countOf, parentPath, shq } from '@ein/ui/lib';
 import { closeLightboxWithoutReturn, currentMediaItem, execCommand, type MediaItem, mediaRestored, notify } from '@ein/ui/signals';
 import { mediaMoved } from '../signals/album.ts';
-import { parseRecent, withRecent } from '../../staging/lib/destinations.ts';
+import { type AlbumTarget, parseRecent, withRecent } from '../../staging/lib/destinations.ts';
 import { type AlbumChoice, AlbumPickerDialog } from './AlbumPickerDialog.tsx';
 
 /**
@@ -21,7 +21,19 @@ export function MoveToAlbumAction({ selection, items, album }: { selection: Medi
   const [error, setError] = useState<string | null>(null);
   // Shared with the Sort stream's picker: the albums this viewer filed into lately.
   const [recentStored, setRecentStored] = usePersistedState<string>('staging.recent', '[]');
-  const recent = useMemo(() => parseRecent(recentStored).filter((each) => each.path !== album), [recentStored, album]);
+  const [recent, setRecent] = useState<AlbumTarget[]>([]);
+  // Read as the picker opens, so an album that is gone or has another path since is not offered.
+  useEffect(() => {
+    const kept = parseRecent(recentStored).filter((each) => each.path !== album);
+    if (!open || kept.length === 0) return setRecent([]);
+    let cancelled = false;
+    execCommand<AlbumInfoAnswer>(`album info ${kept.map((each) => shq(each.path)).join(' ')}`)
+      .then(({ albums }) => !cancelled && setRecent(albums.map(({ path, title }) => ({ path, title }))))
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, recentStored, album]);
 
   const selected = items.filter((item) => selection.selected.has(item.path));
 
@@ -36,7 +48,7 @@ export function MoveToAlbumAction({ selection, items, album }: { selection: Medi
       );
       setOpen(false);
       selection.clear();
-      setRecentStored(JSON.stringify(withRecent(parseRecent(recentStored), { path, title })));
+      setRecentStored(JSON.stringify(withRecent(parseRecent(recentStored), { path: result.album, title })));
 
       const left = [...result.moved.map((entry) => entry.path), ...result.unlinked.map((entry) => entry.link)];
       const gone = left.flatMap((source) => sources.get(source) ?? []);

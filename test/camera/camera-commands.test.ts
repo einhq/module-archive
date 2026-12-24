@@ -309,7 +309,7 @@ Deno.test({
       };
       await media('/shots/ahead.jpg', exif('2017-07-26T14:00:00'));
       await media('/shots/right.jpg', exif('2017-08-10T10:00:00'));
-      const camera = `${CAMERAS_ROOT}/Olympus_mju_700`;
+      const camera = `${CAMERAS_ROOT}/Olympus_Mju_700`;
       await cmd.shouldSucceed('camera-create --name "Olympus mju 700" --make OLYMPUS --model "mju 700" --timezone Europe/Stockholm');
       assertEquals((await client.execJson<Times>('attrs /shots/ahead.jpg')).takenAt, '2017-07-26T14:00:00+02:00');
 

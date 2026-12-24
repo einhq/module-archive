@@ -34,7 +34,8 @@ import { basename, dirname } from '@std/path';
 import { clipBody, deleteWatch, dropClip, listWatches, putWatch, requestClip, type WatchEvent, watchEvents, type WatchSpec } from '@ems/client';
 import type { CameraAttrs } from '@archive/camera/types';
 import { CLIP_TRIGGERS, type ClipTrigger, DEFAULT_CLIP_DAYS } from '@archive/camera/api';
-import { CAMERAS_ROOT, NODE_TYPE_CAMERA, slugifyCameraName } from '@archive/camera/camera';
+import { CAMERAS_ROOT, NODE_TYPE_CAMERA } from '@archive/camera/camera';
+import { slugifyCameraName } from '@archive/people/slug';
 import { CAMERA_DEVICE_LINK } from '@archive/location/track';
 import { matchFace } from '@archive/media/face-assign';
 
@@ -118,7 +119,7 @@ const cameraNodeOf = async (cmd: Command, device: string): Promise<string> => {
   const linked = await linkedCamera(cmd, device);
   if (linked) return linked;
   const label = (await cmd.sys.vfs.get<DeviceAttrs>(ADMIN_ACCESS, devicePath(device))).attrs.label || device;
-  const path = `${CAMERAS_ROOT}/${slugifyCameraName(label)}`;
+  const path = `${CAMERAS_ROOT}/${slugifyCameraName(label) || slugifyCameraName(device)}`;
   const existing = await cmd.sys.vfs.get(ADMIN_ACCESS, path).catch(() => undefined);
   if (existing && existing.type !== NODE_TYPE_CAMERA) throw new Error(`${path} is a ${existing.type}, not a camera`);
   const steps = [...(existing ? [] : [`camera-create ${shq(path)} --name ${shq(label)}`]), `camera-device ${shq(path)} ${shq(device)}`];

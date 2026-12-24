@@ -16,7 +16,8 @@ import {
 import { albumMembers } from '@archive/media/album-members';
 import { NEXT_LINK_NAME, NON_MEMBER_LINK_NAMES, PREVIOUS_LINK_NAME } from '@archive/media/types';
 import { mediaSpan, SPAN_DAY, SPAN_KEYS } from '@archive/media/album-span';
-import type { AlbumAddResult, AlbumInfo, AlbumInfoAnswer, AlbumListItem, AlbumListResult, AlbumMoveResult } from '@archive/media/api';
+import type { AlbumAddResult, AlbumCreateAnswer, AlbumInfo, AlbumInfoAnswer, AlbumListItem, AlbumListResult, AlbumMoveResult, AlbumSetResult } from '@archive/media/api';
+import { followName, freePathFor, isTaken } from '@archive/rename';
 import type { StagingAlbumRef } from '@archive/staging/api';
 import { leavesStaging } from '@archive/staging';
 import { isStagedPath } from '@archive/staging/paths';
@@ -32,7 +33,7 @@ const NODE_TYPE_DIRECTORY = 'directory';
 const NODE_TYPE_SOFTLINK = 'softlink';
 const COVER_LINK_NAME = 'coverPhoto';
 
-const USAGE = 'Usage: album <create|info|list|set|add|move> <path> [options]';
+const USAGE = 'Usage: album <create|info|list|set|add|move> <path> [options] | album create --name <name> [options]';
 
 /** `album info` takes this many albums at most, read this many at a time. */
 const INFO_MAX_PATHS = 50;
@@ -164,11 +165,36 @@ const createAlbum = async (cmd: Command, path: string, name: string | undefined,
   if (result.code !== 0) throw new Error(result.stderr.trim() || 'failed to apply the default owner');
 };
 
-const albumCreate = async (cmd: Command, path: string, flags: Record<string, unknown>): Promise<number> => {
+/** `album create`: the album at `path`, or without one at the free slug its name gives it in the library. */
+const albumCreate = async (cmd: Command, at: string | undefined, flags: Record<string, unknown>): Promise<number> => {
+  const path = at ?? await freePathFor(cmd.sys.vfs, cmd.access, 'album', flags.name as string, 'Album');
   await createAlbum(cmd, path, flags.name as string | undefined, flags.access as string | undefined, flags.description as string | undefined);
   if (flags.cover) await setCover(cmd, path, resolve(cmd.cwd, flags.cover as string));
-  await cmd.writeLn(`Created album ${path}`);
+  if (cmd.json) await cmd.writeJSON({ path } satisfies AlbumCreateAnswer);
+  else await cmd.writeLn(`Created album ${path}`);
   return 0;
+};
+
+/**
+ * The album at `path` that files go to, and whether it was made for them: with `--create` it is when it
+ * is not there. An album at `path` that is called something else than `--name` only has the slug of
+ * that name, so the new one gets the next free number.
+ */
+const albumFor = async (cmd: Command, path: string, flags: Record<string, unknown>): Promise<{ path: string; created: boolean }> => {
+  const { vfs } = cmd.sys;
+  const name = flags.name as string | undefined;
+  if (!flags.create) {
+    if (name !== undefined || flags.access !== undefined) throw new Error('--name and --access are for --create');
+    return { path, created: false };
+  }
+  let at = path;
+  for (let n = 2; await isTaken(vfs, cmd.access, at); n++) {
+    const there = await vfs.get<{ name?: string }>(cmd.access, at).catch(() => undefined);
+    if (name === undefined || there?.attrs.name?.toLocaleLowerCase() === name.toLocaleLowerCase()) return { path: at, created: false };
+    at = `${path}-${n}`;
+  }
+  await createAlbum(cmd, at, name, flags.access as string | undefined);
+  return { path: at, created: true };
 };
 
 /**
@@ -480,8 +506,11 @@ const albumSet = async (cmd: Command, path: string, key: string, value: string):
 
   // An empty value *clears* the attr rather than storing an empty string.
   const stored = value === '' ? null : value;
+  const node = await cmd.sys.vfs.get(cmd.access, path);
   await cmd.sys.vfs.update(cmd.access, path, { attrs: { [key]: stored } });
-  await cmd.writeLn(`${stored === null ? 'Cleared' : 'Set'} ${key} on ${path}`);
+  const now = key === 'name' ? await followName(cmd.sys.vfs, cmd.access, path, node, stored) : path;
+  if (cmd.json) await cmd.writeJSON({ ok: true, path: now } satisfies AlbumSetResult);
+  else await cmd.writeLn(`${stored === null ? 'Cleared' : 'Set'} ${key} on ${now}`);
   return 0;
 };
 
@@ -490,11 +519,11 @@ const albumSet = async (cmd: Command, path: string, key: string, value: string):
  * `files/`). A file is linked there, except a staged one going to an album outside staging, which
  * is filed there and shared as the album is (`fileStagedMany`, all of them in one go, journaled so
  * `staging undo` puts them back). A file the album already holds or links is left alone. With
- * `create`, an album that is not there is made first (`createAlbum`, titled `name`, with the
- * access `access` asks for). The span is refreshed at once, since a member arriving in `files/` raises no
+ * `create`, an album that is not there is made first (`albumFor`), titled `name`, with the
+ * access `access` asks for. The span is refreshed at once, since a member arriving in `files/` raises no
  * membership fact of its own.
  */
-const albumAdd = async (cmd: Command, path: string, files: string[], flags: Record<string, unknown>): Promise<number> => {
+const albumAdd = async (cmd: Command, wanted: string, files: string[], flags: Record<string, unknown>): Promise<number> => {
   if (files.length === 0) {
     await cmd.writeError('album: add needs at least one file\n');
     return 1;
@@ -502,9 +531,7 @@ const albumAdd = async (cmd: Command, path: string, files: string[], flags: Reco
   const targets = [...new Set(files.map((file) => resolve(cmd.cwd, file)))];
   for (const target of targets) await cmd.sys.vfs.get(cmd.access, target);
 
-  const created = Boolean(flags.create) && !(await cmd.sys.vfs.exists(cmd.access, path));
-  if (!flags.create && (flags.name !== undefined || flags.access !== undefined)) throw new Error('--name and --access are for --create');
-  if (created) await createAlbum(cmd, path, flags.name as string | undefined, flags.access as string | undefined);
+  const { path, created } = await albumFor(cmd, wanted, flags);
 
   const { album, containerPath } = await albumMembers(cmd, path);
   const entries = await cmd.sys.vfs.children(cmd.access, containerPath);
@@ -581,12 +608,12 @@ const albumAbove = async (cmd: Command, path: string, seen: Map<string, string |
  * picture only added to one album is added to this one instead; one whose picture the album
  * already has is removed rather than moved. A file the album links is moved in and that link
  * removed, so it is not shown twice. Every softlink at a moved path is re-pointed, as `mv` does.
- * With `create`, an album that is not there is made first. The spans of this album and of the
+ * With `create`, an album that is not there is made first (`albumFor`). The spans of this album and of the
  * albums the files left are refreshed at once, since a member arriving in or leaving a `files/`
  * raises no membership fact of its own. Staged files are filed with `album add`, which shares them
  * as the album is.
  */
-const albumMove = async (cmd: Command, path: string, files: string[], flags: Record<string, unknown>): Promise<number> => {
+const albumMove = async (cmd: Command, wanted: string, files: string[], flags: Record<string, unknown>): Promise<number> => {
   if (files.length === 0) {
     await cmd.writeError('album: move needs at least one file\n');
     return 1;
@@ -597,9 +624,7 @@ const albumMove = async (cmd: Command, path: string, files: string[], flags: Rec
   const staged = sources.find(isStagedPath);
   if (staged) throw new Error(`${staged} is staged: put it in the album with album add`);
 
-  const created = Boolean(flags.create) && !(await vfs.exists(cmd.access, path));
-  if (!flags.create && (flags.name !== undefined || flags.access !== undefined)) throw new Error('--name and --access are for --create');
-  if (created) await createAlbum(cmd, path, flags.name as string | undefined, flags.access as string | undefined);
+  const { path, created } = await albumFor(cmd, wanted, flags);
 
   const { containerPath } = await albumMembers(cmd, path);
   const entries = await vfs.children(cmd.access, containerPath);
@@ -704,17 +729,18 @@ const album = async (cmd: Command): CmdReturn => {
 
   const [sub, pathArg, key, value] = flags._ as string[];
 
-  if (!sub || !pathArg) {
+  const named = sub === 'create' && Boolean((flags.name as string | undefined)?.trim());
+  if (!sub || (!pathArg && !named)) {
     await cmd.writeError(`${USAGE}\n`);
     return 1;
   }
 
-  const path = resolve(cmd.cwd, pathArg);
+  const path = resolve(cmd.cwd, pathArg ?? '');
 
   try {
     switch (sub) {
       case 'create':
-        return await albumCreate(cmd, path, flags);
+        return await albumCreate(cmd, pathArg ? path : undefined, flags);
       case 'info':
         return await albumInfo(cmd, [path, ...(flags._ as string[]).slice(2).map((each) => resolve(cmd.cwd, each))]);
       case 'list':
@@ -742,7 +768,7 @@ album.spec = {
   description: 'Manage albums (create, info, list, set, add or move files)',
   args: [
     { name: 'subcommand', type: 'string' as const, writes: ['create', 'set', 'add', 'move'], description: 'create | info | list | set | add | move' },
-    { name: 'path', type: 'path' as const, description: 'album path' },
+    { name: 'path', type: 'path' as const, optional: true, description: 'album path; create without one makes it in the library, at the slug of its --name' },
     {
       name: 'files',
       type: 'path' as const,
@@ -758,7 +784,11 @@ album.spec = {
       type: 'string' as const,
       description: `create, add or move --create: who has access to it (${ACCESS_CHOICES.join(', ')}; default: as your new albums are)`,
     },
-    { name: 'create', type: 'bool' as const, description: 'add, move: make the album first when it is not there' },
+    {
+      name: 'create',
+      type: 'bool' as const,
+      description: 'add, move: make the album first when it is not there, or at the next free number when an album of another name than --name is',
+    },
     { name: 'description', type: 'string' as const, description: 'album description (create)' },
     { name: 'cover', type: 'string' as const, description: 'cover media path (create)' },
     { name: 'limit', type: 'string' as const, description: `albums per list page (max ${LIST_MAX_PAGE_SIZE})` },
@@ -767,7 +797,7 @@ album.spec = {
   examples: [
     'album info /archive/albums/Exempelalbum_2019',
     'album info /archive/albums/Exempelalbum_2019 /archive/albums/Sommar_2020',
-    "album create /archive/albums/Nytt_Exempelalbum --name 'Nytt exempelalbum'",
+    "album create --name 'Nytt exempelalbum'",
     'album set /archive/albums/Exempelalbum_2019 spanStart 2019-05-30',
     'album set /archive/albums/Exempelalbum_2019 next /archive/albums/Exempelalbum_2020',
     "album create /archive/albums/Stugan --name 'Stugan' --access private",
@@ -775,7 +805,7 @@ album.spec = {
     'album move /archive/albums/Sommar_2020 /archive/albums/Exempelalbum_2019/IMG_0412.jpg /archive/albums/Exempelalbum_2019/IMG_0413.jpg',
   ],
   returns:
-    "for `info`, each album's list row with its id, cover, neighbours in a series and child count, a suggested album's parts and candidate albums, and the paths that name none (AlbumInfoAnswer); for `list`, the albums under a root, a suggested album's with what staging decides it by and its best match (AlbumListResult); for `add`, the files linked and moved and where each now files, whether it made the album, and the staging journal entries that undo the moves (AlbumAddResult); for `move`, each file moved and where it now is, the links removed, and what was already there or did not move (AlbumMoveResult); for `create` and `set`, nothing.",
+    "for `info`, each album's list row with its id, cover, neighbours in a series and child count, a suggested album's parts and candidate albums, and the paths that name none (AlbumInfoAnswer); for `list`, the albums under a root, a suggested album's with what staging decides it by and its best match (AlbumListResult); for `add`, the files linked and moved and where each now files, whether it made the album, and the staging journal entries that undo the moves (AlbumAddResult); for `move`, each file moved and where it now is, the links removed, and what was already there or did not move (AlbumMoveResult); for `set` of a name or description, where the album is, which is another path when its name changed (AlbumSetResult); for `create`, where it is (AlbumCreateAnswer).",
 };
 
 export default album;

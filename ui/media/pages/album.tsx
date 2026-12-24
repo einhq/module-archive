@@ -42,6 +42,7 @@ import { useAlbumPeople } from '../hooks/useAlbumPeople.ts';
 import { useAlbumRaw } from '../hooks/useAlbumRaw.ts';
 import { useAlbumSeries } from '../hooks/useAlbumSeries.ts';
 import { useFreeEventDate } from '../hooks/useFreeEventDate.ts';
+import { useFollowPath } from '../../hooks/useFollowPath.ts';
 import { AlbumEditModal } from '../components/AlbumEditModal.tsx';
 import { type CSSProperties, useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -54,7 +55,7 @@ import { usePeople } from '../../people/hooks/usePeople.ts';
 import { useLocations } from '../../location/hooks/useLocations.ts';
 import { LOCATIONS_ROOT } from '@archive/paths';
 import type { MediaDetails } from '@archive/media/api';
-import { currentUser, execCommand, isOwnPrivateMedia, makeNotPrivate, mayMakePrivate, type MediaItem, notify, openMakePrivate, sharingChanged } from '@ein/ui/signals';
+import { currentUser, execCommand, type MediaItem, notify, sharingChanged } from '@ein/ui/signals';
 
 /**
  * The per-signal breakdown behind the overall match, in the order it is worth
@@ -144,38 +145,19 @@ export default function AlbumDetailPage() {
   // trash — is for whoever may write it; anyone else gets it to look at.
   const access = useAccessIds();
   const editable = info.ownership !== undefined && canWrite(info.ownership, access);
+  const follow = useFollowPath('album');
   const [editing, setEditing] = useState(false);
 
   // Non-null only for an album the clusterer made, which is what says whether
   // this page shows the grouping's reasoning and whether an upload belongs here.
   const { autoAlbum: suggested, refetch: refetchSuggested } = useAutoAlbum(albumPath);
+  const suggestedLocation = suggested?.locationPath?.split('/').pop();
   // One of the reader's own suggestions is decided in the Sort stream, which opens on it.
   const sortRoute = suggested ? stagingGroupRoute(albumPath, currentUser.value?.username ?? '') : undefined;
 
   const [sort, setSort] = useAlbumSort();
   const [addingEvent, setAddingEvent] = useState(false);
   const [eventReload, setEventReload] = useState(0);
-
-  // An album made private is its owner's alone, and nobody else gets to what it holds.
-  const privateItems = suggested || !editable
-    ? []
-    : isOwnPrivateMedia(info.ownership)
-    ? [{ label: 'Make not private', icon: 'lock-open', onClick: () => void makeNotPrivate([albumPath], { container: true }) }]
-    : mayMakePrivate()
-    ? [{
-      label: 'Make private…',
-      icon: 'lock',
-      onClick: () =>
-        openMakePrivate({
-          paths: [albumPath],
-          container: true,
-          noun: 'this album',
-          onDone: (shown) => {
-            if (!shown) navigate('/albums');
-          },
-        }),
-    }]
-    : [];
 
   const togglePinned = async () => {
     await setAutoAlbumPinned(albumPath, !suggested?.pinned);
@@ -314,15 +296,15 @@ export default function AlbumDetailPage() {
                       </Badge>
                     </Tooltip>
                   )}
-                  {suggested.locationPath && (
+                  {suggestedLocation && (
                     <Badge
                       variant='light'
                       color='teal'
                       leftSection={<TablerIcon name='map-pin' size={12} />}
                       style={{ cursor: 'pointer' }}
-                      onClick={() => navigate(`/locations/${encodeURIComponent(suggested.locationPath!)}`)}
+                      onClick={() => navigate(`/locations/${encodeURIComponent(suggestedLocation)}`)}
                     >
-                      {suggested.locationName}
+                      {nameOf('location', suggestedLocation) ?? suggestedLocation}
                     </Badge>
                   )}
                   {suggested.memberCount !== undefined && <Text size='sm' c='dimmed'>{suggested.memberCount} items</Text>}
@@ -378,7 +360,6 @@ export default function AlbumDetailPage() {
         actions={editable
           ? {
             upload: suggested ? undefined : { path: contentPath, name: info.title, disabled: directoriesLoading, onUploaded: handleUploaded },
-            access: albumPath,
             edit: () => setEditing(true),
             items: [
               { label: 'Add event', icon: 'calendar-event', onClick: () => setAddingEvent(true) },
@@ -386,7 +367,6 @@ export default function AlbumDetailPage() {
               ...(suggested
                 ? [{ label: suggested.pinned ? 'Let the organizer manage album' : 'Keep album as is', icon: suggested.pinned ? 'pinned-off' : 'pin', onClick: togglePinned }]
                 : []),
-              ...privateItems,
               ...showOnItems,
             ],
             nearby: slideshowTarget,
@@ -528,7 +508,8 @@ export default function AlbumDetailPage() {
         description={info.description}
         series={series}
         suggested={Boolean(suggested)}
-        onSaved={() => {
+        onSaved={(path) => {
+          if (path !== albumPath) return follow(path);
           refetchInfo();
           refetchSeries();
           refetchSuggested();

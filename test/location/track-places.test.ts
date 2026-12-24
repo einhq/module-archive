@@ -182,16 +182,19 @@ Deno.test({
 
     await t.step('--rename takes a new name, except one given by hand', async () => {
       await cmd.shouldSucceed(`location-update ${LOCATIONS_ROOT}/Exempelby --name 'Our cove'`);
-      assertEquals((await client.execJson<Record<string, unknown>>(`attrs ${LOCATIONS_ROOT}/Exempelby`)).nameSource, undefined);
+      assertEquals((await client.execJson<Record<string, unknown>>(`attrs ${LOCATIONS_ROOT}/Our_Cove`)).nameSource, undefined);
       harbourAt0 = 'Nyhamnen';
       townAt20 = 'Annanby';
       asked.length = 0;
       const renamed = await places('--rename');
       // Only the harbour's name came from a service and was not changed by hand.
       assertEquals(asked, ['overpass 59.00']);
-      assertEquals(renamed.renamed, [{ location: `${LOCATIONS_ROOT}/Exempelhamnen`, from: 'Exempelhamnen', to: 'Nyhamnen' }]);
+      assertEquals(renamed.renamed, [{ location: `${LOCATIONS_ROOT}/Nyhamnen`, from: 'Exempelhamnen', to: 'Nyhamnen' }]);
       const names = (await list()).stays.map((stay) => stay.name);
       assertEquals(names, ['Nyhamnen', 'The jetty', 'Our cove', 'Nyhamnen', undefined]);
+      // Each location's slug follows its name, and the stays are at it all the same.
+      const locations = (await list()).stays.map((stay) => stay.location);
+      assertEquals(locations, ['Nyhamnen', 'the-jetty', 'Our_Cove', 'Nyhamnen', undefined].map((slug) => slug && `${LOCATIONS_ROOT}/${slug}`));
     });
 
     await t.step('a stay whose location is gone is placed again', async () => {
@@ -202,7 +205,7 @@ Deno.test({
     });
 
     await t.step('a location made for a stay is made again from the kept answers once it is gone', async () => {
-      await cmd.shouldSucceed(`rm -r ${LOCATIONS_ROOT}/Exempelhamnen`);
+      await cmd.shouldSucceed(`rm -r ${LOCATIONS_ROOT}/Nyhamnen`);
       asked.length = 0;
       const placed = await places();
       assertEquals(placed.stays.map((stay) => [stay.stay, stay.outcome, stay.name]), [[0, 'created', 'Nyhamnen'], [3, 'near', 'Nyhamnen']]);

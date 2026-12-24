@@ -9,7 +9,7 @@ import { ALBUMS_ROOT, LOCATIONS_ROOT } from '@archive/paths';
 import { assert, assertEquals } from '@std/assert';
 import { ADMIN_ACCESS, captureTime, createTestContext, testCommands } from '@ein/testing';
 import type { SearchLayoutResponse } from '@ein/api';
-import type { AlbumAddResult, AlbumInfoAnswer, AlbumListResult, AlbumMoveResult } from '@archive/media/api';
+import type { AlbumAddResult, AlbumCreateAnswer, AlbumInfoAnswer, AlbumListResult, AlbumMoveResult } from '@archive/media/api';
 
 const testCtx = createTestContext({ modules: ['archive'] });
 
@@ -362,6 +362,26 @@ Deno.test({
       assertEquals(result.moved, [{ path: '/picks/g.txt', to: `${ALBUMS_ROOT}/fresh/g.txt` }]);
       await cmd.shouldFail(`album move ${ALBUMS_ROOT}/fresh ${ALBUMS_ROOT}/fresh/g.txt /picks/nope.txt`);
       await cmd.shouldFailWith(`album move ${ALBUMS_ROOT}/nowhere /picks/one.txt`, 'album');
+    });
+
+    await t.step('create without a path makes the album where its name says, numbered when another has the slug', async () => {
+      const made = await client.execJson<AlbumCreateAnswer>("album create --name 'Harbour walk'");
+      assertEquals(made.path, `${ALBUMS_ROOT}/Harbour_Walk`);
+      const again = await client.execJson<AlbumCreateAnswer>("album create --name 'Harbour, walk!'");
+      assertEquals(again.path, `${ALBUMS_ROOT}/Harbour_Walk-2`);
+      assertEquals((await client.execJson<AlbumInfoAnswer>(`album info ${again.path}`)).albums[0].title, 'Harbour, walk!');
+      await cmd.shouldFail('album create');
+      await cmd.shouldFail('album info --name x');
+    });
+
+    await t.step('add --create goes into the album of the name, and past one that only shares its slug', async () => {
+      await cmd.shouldSucceed('echo quay > /media-src/quay.txt && echo crane > /media-src/crane.txt');
+      const add = (file: string, name: string) => client.execJson<AlbumAddResult>(`album add ${ALBUMS_ROOT}/Harbour_Walk /media-src/${file} --create --name '${name}'`);
+      const into = await add('quay.txt', 'harbour walk');
+      assertEquals([into.album, into.created ?? false], [`${ALBUMS_ROOT}/Harbour_Walk`, false]);
+      const past = await add('crane.txt', 'Harbour (walk)');
+      assertEquals([past.album, past.created], [`${ALBUMS_ROOT}/Harbour_Walk-3`, true]);
+      assertEquals(past.added.map((entry) => entry.link), [`${ALBUMS_ROOT}/Harbour_Walk-3/crane.txt`]);
     });
 
     await t.step('add and move pick a name free of hidden media the caller does not see', async () => {

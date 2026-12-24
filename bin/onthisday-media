@@ -8,7 +8,7 @@
 
 import type { OnThisDayEntry, Provided } from '@ein/api';
 import type { CmdReturn, Command } from '@ein/client';
-import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
+import { collectUnknownFlags, parseArgs, reportUnknownFlags, systemDay } from '@ein/client';
 import { onThisDay } from '@archive/media/on-this-day';
 
 const DEFAULT_LIMIT = 8;
@@ -30,7 +30,7 @@ const onthisdayMedia = async (cmd: Command): CmdReturn => {
 
   if (await reportUnknownFlags(cmd, unknown)) return 1;
 
-  const monthDay = (flags._[0] as string | undefined) ?? new Date().toISOString().slice(5, 10);
+  const monthDay = (flags._[0] as string | undefined) ?? systemDay().slice(5);
   // 2000 was a leap year, so 02-29 is a day to ask about and 02-30 is not.
   if (!/^\d{2}-\d{2}$/.test(monthDay) || new Date(`2000-${monthDay}T00:00:00Z`).toISOString().slice(5, 10) !== monthDay) {
     await cmd.writeError(`onthisday-media: expected the day as MM-DD, got '${monthDay}'\n`);
@@ -67,7 +67,7 @@ onthisdayMedia.spec = {
   effect: 'read' as const,
   description: 'The years with pictures taken on a day (MM-DD, default today), as onthisday entries (core onthisday gathers them)',
   args: [
-    { name: 'day', type: 'string' as const, description: 'day as MM-DD (default today, UTC)', optional: true },
+    { name: 'day', type: 'string' as const, description: "day as MM-DD (default today in EiN's time zone)", optional: true },
   ],
   flags: [
     { name: 'limit', type: 'string' as const, description: `years returned, newest first, or all of them (default ${DEFAULT_LIMIT})` },

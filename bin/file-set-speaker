@@ -36,8 +36,9 @@ import {
   withoutSpans,
 } from '@archive/media/speakers';
 import { PEOPLE_ROOT } from '@archive/paths';
-import { releasePerson, uniqueSlug } from '@archive/people/person';
+import { releasePerson } from '@archive/people/person';
 import { slugifyName } from '@archive/people/slug';
+import { uniqueSlug } from '@archive/rename';
 import { reportUnwritable } from '@media/writable';
 
 const USAGE = 'file-set-speaker: usage: file-set-speaker <file> <start>-<end>=<s<n>|person|new:<name>|none|auto>...';

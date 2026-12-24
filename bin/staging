@@ -208,7 +208,7 @@ const writeSets = async (cmd: Command, page: DuplicatePage): Promise<void> => {
   if (page.cursor) await cmd.writeLn(`more after --cursor ${page.cursor}`);
 };
 
-const ACCESS_CHOICES = ['private', 'default'] as const;
+const ACCESS_CHOICES = ['private', 'unshared', 'default'] as const;
 const CONFIDENCES: MatchConfidence[] = ['high', 'medium', 'low'];
 
 const staging = async (cmd: Command): CmdReturn => {
@@ -494,7 +494,7 @@ const staging = async (cmd: Command): CmdReturn => {
       const raws = (flags._ as unknown[]).map(String);
       if (raws.length === 0) throw new Error('staging promote needs at least one group, by path or slug');
       const access = flags.access as string | undefined;
-      if (access !== undefined && !(ACCESS_CHOICES as readonly string[]).includes(access)) throw new Error(`--access is ${ACCESS_CHOICES.join(' or ')}`);
+      if (access !== undefined && !(ACCESS_CHOICES as readonly string[]).includes(access)) throw new Error(`--access is one of ${ACCESS_CHOICES.join(', ')}`);
       const result = await promoteGroups(cmd, raws.map((raw) => groupPath(cmd, flags, raw, 'promote')), {
         into: flags.into as string | undefined,
         name: flags.name as string | undefined,
@@ -938,7 +938,11 @@ staging.spec = {
         "promote: the new album's title, its path made from it (default the first group's name); split, regroup --new: the new group's name; merge: the kept group's new name",
     },
     { name: 'into', type: 'path' as const, description: 'promote: file into this library album instead of a new one' },
-    { name: 'access', type: 'string' as const, description: "promote: 'private' makes the new album yours alone; 'default' gives it the access your new albums get" },
+    {
+      name: 'access',
+      type: 'string' as const,
+      description: "promote: 'private' makes the new album yours alone; 'unshared' too, until you share it with access-set; 'default' gives it the access your new albums get",
+    },
     { name: 'except', type: 'path' as const, description: 'promote, discard: leave this member in its group, which is then pinned (repeatable)' },
     {
       name: 'expect',
@@ -1016,13 +1020,13 @@ staging.spec = {
     'staging merge 2019-06-14 2019-06-15',
     'staging delete 2019-07-02',
     "staging rename 2019-06-14 'Lake weekend'",
-    'staging reject 2019-06-14 /archive/albums/summer-2019',
+    'staging reject 2019-06-14 /archive/albums/Summer_2019',
     'staging match 2019-06-14 2019-06-15',
     'staging match --all',
     'staging match --all --stale',
     'staging match --since 2026-10-18T10:00:00Z',
     "staging promote 2019-06-14 --name 'Lake weekend' --expect 0f3a9c2b4d5e6f70",
-    'staging promote 2019-06-16 --into /archive/albums/lake-trip-2019',
+    'staging promote 2019-06-16 --into /archive/albums/Lake_Trip_2019',
     "staging promote 2019-06-20 --name 'Cottage notes' --access private",
     'staging discard 2019-06-21',
     'staging discard /home/anna/staging/files/inbox/upload-2026-10-01/blurry',

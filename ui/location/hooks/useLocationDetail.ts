@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { PositionShape } from '@ein/ui/components';
 import { NodeChildEntry, NodeOwnership, shq } from '@ein/ui/lib';
 import { execCommand } from '@ein/ui/signals';
+import { shapeCommands } from '../lib/shape-commands.ts';
 
 /** A geocoder answer that was not certain enough to apply on its own. */
 export type GeocodeCandidate = {
@@ -171,19 +172,7 @@ export function useLocationDetail(id: string | undefined): UseLocationDetailResu
   const saveShape = useCallback(async (shape: PositionShape) => {
     if (!id) return;
     const path = `${LOCATIONS_ROOT}/${id}`;
-    const shapePath = `${path}/position`;
-
-    if (shape.polygon && shape.polygon.length >= 3) {
-      const ring = shape.polygon.map((p) => ({ lat: p.lat, lng: p.lng }));
-      await execCommand(`position-set ${shq(shapePath)} --polygon ${shq(JSON.stringify(ring))}`);
-    } else if (shape.radius && shape.radius > 0) {
-      await execCommand(`position-set ${shq(shapePath)} --lat=${shape.lat} --lng=${shape.lng} --radius=${Math.round(shape.radius)}`);
-    } else {
-      await execCommand(`position-set ${shq(shapePath)} --lat=${shape.lat} --lng=${shape.lng}`);
-    }
-
-    // The shape is now the answer: provenance and any pending review move with it (`geocode-location --drawn`).
-    await execCommand(`geocode-location ${shq(path)} --drawn`);
+    for (const command of shapeCommands(path, shape)) await execCommand(command);
 
     await fetchLocation();
   }, [id, fetchLocation]);

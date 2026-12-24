@@ -1,0 +1,33 @@
+#!ts
+/**
+ * location-rename — give a location another slug, and move with it everything that refers to it: the photos taken there,
+ * who lived there, the suggested albums. `location-update --name` does it by itself when its name changes.
+ */
+import type { CmdReturn, Command } from '@ein/client';
+import { LOCATIONS_ROOT } from '@archive/paths';
+import { renameCommand } from '@archive/rename/command';
+
+const locationRename = (cmd: Command): CmdReturn => renameCommand(cmd, 'location');
+
+locationRename.spec = {
+  name: 'location-rename',
+  effect: 'write' as const,
+  description: 'Give a location another slug, moving every link to it along (photos, residents, tracks, suggested albums)',
+  args: [
+    { name: 'location...', type: 'path' as const, optional: true, description: `path of a location, or its slug under ${LOCATIONS_ROOT}` },
+  ],
+  flags: [
+    { name: 'slug', type: 'string' as const, description: 'the new slug, written as Capital_Underscore (default: derived from the name it has now)' },
+    { name: 'all', type: 'bool' as const, description: 'every location whose slug is not Capital_Underscore, instead of the locations named' },
+    { name: 'dry-run', dryRun: true, type: 'bool' as const, description: 'report what would change without changing anything' },
+    { name: 'verbose', type: 'bool' as const, description: 'list each link too' },
+  ],
+  examples: [
+    'location-rename /archive/locations/Exempelgatan_1 --slug Mormors_Hus',
+    'location-rename --all --dry-run',
+  ],
+  returns:
+    'RenameAnswer: each location renamed, its old and new path, how many links followed, how many of those took the new slug as their name, and what else kept its path; with --dry-run, what would change.',
+};
+
+export default locationRename;

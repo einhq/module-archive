@@ -1,6 +1,6 @@
 import { Badge } from '@mantine/core';
 import { useInViewport } from '@mantine/hooks';
-import { type AlbumEntry, useAlbumCover } from '@ein/ui/hooks';
+import { type AlbumEntry, useAlbumCover, useNodeNames } from '@ein/ui/hooks';
 import { EntityCard, formatRange, TablerIcon } from '@ein/ui/components';
 import { CardTextParts, plainMarkdown } from '@ein/ui/lib';
 import { isSuggestedAlbum } from '../lib/album-origin.ts';
@@ -49,7 +49,8 @@ export function AlbumCard({ album, href }: AlbumCardProps) {
 
   const suggested = isSuggestedAlbum(album.origin);
   const trip = suggested && album.kind === 'trip';
-  const locationName = album.locationPath?.split('/').pop();
+  const { locationPath } = album;
+  const locationName = useNodeNames(suggested && locationPath ? [locationPath] : []).get(locationPath ?? '');
 
   const hideDates = datesRepeatTitle(album);
 

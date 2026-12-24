@@ -1,0 +1,33 @@
+#!ts
+/**
+ * album-rename — give an album of the library another slug, and move with it everything that refers to it or to a
+ * photo in it. `album set <album> name` does it by itself when its name changes.
+ */
+import type { CmdReturn, Command } from '@ein/client';
+import { ALBUMS_ROOT } from '@archive/paths';
+import { renameCommand } from '@archive/rename/command';
+
+const albumRename = (cmd: Command): CmdReturn => renameCommand(cmd, 'album');
+
+albumRename.spec = {
+  name: 'album-rename',
+  effect: 'write' as const,
+  description: 'Give an album another slug, moving every link to it along (its photos in other places, covers, neighbours in a series)',
+  args: [
+    { name: 'album...', type: 'path' as const, optional: true, description: `path of an album of the library, or its slug under ${ALBUMS_ROOT}` },
+  ],
+  flags: [
+    { name: 'slug', type: 'string' as const, description: 'the new slug, written as Capital_Underscore (default: derived from the name it has now)' },
+    { name: 'all', type: 'bool' as const, description: 'every album whose slug is not Capital_Underscore, instead of the albums named' },
+    { name: 'dry-run', dryRun: true, type: 'bool' as const, description: 'report what would change without changing anything' },
+    { name: 'verbose', type: 'bool' as const, description: 'list each link too' },
+  ],
+  examples: [
+    'album-rename /archive/albums/Sommar_2020 --slug Sommaren_I_Exempelby',
+    'album-rename --all --dry-run',
+  ],
+  returns:
+    'RenameAnswer: each album renamed, its old and new path, how many links followed, how many of those took the new slug as their name, and what else kept its path; with --dry-run, what would change.',
+};
+
+export default albumRename;

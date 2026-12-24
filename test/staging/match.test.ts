@@ -345,7 +345,7 @@ Deno.test({ name: 'staging match and reject', sanitizeResources: false, sanitize
       await anna.execJson<StagingMatchResult>(`staging match ${first} ${second}`);
       assertEquals((await matchesOf(second))!.candidates, []);
       await asAnna.shouldSucceed(`staging promote ${first} --name 'Coast trip'`);
-      const coast = await idOf(`${ALBUMS_ROOT}/Coast trip`);
+      const coast = await idOf(`${ALBUMS_ROOT}/Coast_Trip`);
       assertEquals((await matchesOf(second))!.candidates[0].albumId, coast);
       const row = (await anna.execJson<AlbumListResult>(`album list ${GROUPS}`)).items.find((item) => item.path === second)!;
       assertEquals(row.staging?.top?.album.title, 'Coast trip');
@@ -356,7 +356,7 @@ Deno.test({ name: 'staging match and reject', sanitizeResources: false, sanitize
       const third = await group('2020-07-03', 'Coast · 3 Jul', day3, owner, { kind: 'event' });
       const around = await admin.execJson<StagingMatchResult>("staging match --user anna --since '2020-01-01T00:00:00Z'");
       assert(around.matched >= 2, JSON.stringify(around));
-      assertEquals((await matchesOf(third))!.candidates[0].albumId, await idOf(`${ALBUMS_ROOT}/Coast trip`));
+      assertEquals((await matchesOf(third))!.candidates[0].albumId, await idOf(`${ALBUMS_ROOT}/Coast_Trip`));
       await admin.execJson<StagingMatchResult>('staging match --user anna --stale');
       assertEquals((await admin.execJson<StagingMatchResult>('staging match --user anna --stale')).matched, 0);
       // Matches another model made are due again.

@@ -1,11 +1,15 @@
 import { Alert, Button, CloseButton, Group, Loader, Stack, Text, TextInput, UnstyledButton } from '@mantine/core';
 import { useEffect, useState } from 'react';
 import { ALBUMS_ROOT } from '@archive/paths';
+import { slugifyName } from '@archive/people/slug';
 import { CoverAvatar, Dialog, DialogActions, TablerIcon } from '@ein/ui/components';
 import { useAccessIds, useEntityComplete } from '@ein/ui/hooks';
 import { canWrite } from '@ein/ui/lib';
 
-/** The album picked: one that is there, or a new one to make under `title` at `path`. */
+/**
+ * The album picked: one that is there, or a new one to make under `title`. `album add --create` makes
+ * it at `path`, or at the next free number where another album has the slug.
+ */
 export type AlbumChoice = { path: string; title: string; create: boolean };
 
 type Props = {
@@ -115,7 +119,7 @@ export function AlbumPickerDialog({ opened, title, subtitle, icon = 'library-plu
           <Button
             leftSection={<TablerIcon name='plus' size={16} />}
             loading={busy}
-            onClick={() => onPick({ path: `${ALBUMS_ROOT}/${words.replaceAll('/', '-')}`, title: words, create: true })}
+            onClick={() => onPick({ path: `${ALBUMS_ROOT}/${slugifyName(words) || 'Album'}`, title: words, create: true })}
             style={{ minWidth: 0 }}
           >
             <Text span inherit truncate>New album “{words}”</Text>

@@ -42,6 +42,7 @@ const trainCmd = async (cmd: Command, labels: string[], prompts: Map<string, str
   const results: LabelTrainResult[] = [];
   let failed = 0;
   for (const label of labels) {
+    if (cmd.interrupted) return 130;
     try {
       if (ifStale) {
         const kept = await readLabelModel(cmd, label);
@@ -56,6 +57,7 @@ const trainCmd = async (cmd: Command, labels: string[], prompts: Map<string, str
       results.push(result);
       if (!cmd.json) await cmd.writeLn('reason' in outcome ? `${label}: nothing to learn from (${outcome.reason})` : describe(outcome.summary));
     } catch (error) {
+      if (cmd.interrupted) return 130;
       failed++;
       await cmd.writeError(`label-model: ${label}: ${error instanceof Error ? error.message : String(error)}\n`);
     }

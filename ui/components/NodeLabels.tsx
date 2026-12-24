@@ -3,7 +3,7 @@ import { signal } from '@preact/signals-react';
 import { useSignals } from '@preact/signals-react/runtime';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useLabels } from '@ein/ui/hooks';
+import type { LabelEntry } from '@ein/api';
 import { paramsFromFilters, shq } from '@ein/ui/lib';
 import { execCommand } from '@ein/ui/signals';
 
@@ -113,11 +113,18 @@ export function useLabelsDraft(path: string, opened: boolean): LabelsDraft {
   return { value, changed: added.length > 0 || removed.length > 0, onChange, save };
 }
 
+/** The labels of something that is not made yet, as `LabelsField` edits them. */
+export function useNewLabels(): Pick<LabelsDraft, 'value' | 'onChange'> {
+  const [value, setValue] = useState<string[]>([]);
+  return { value, onChange: useCallback((next: string[]) => setValue([...new Set(next.flatMap(labelWords))]), []) };
+}
+
 /** A dialog's box for labels: those in use, `known`, are offered as completions, and a new word is a new label. */
-export function LabelsInput({ known, value, onChange, autoFocus }: {
+export function LabelsInput({ known, value, onChange, onFocus, autoFocus }: {
   known: string[];
   value: string[];
   onChange: (labels: string[]) => void;
+  onFocus?: () => void;
   /** Whether the box has the keyboard as its dialog opens. */
   autoFocus?: boolean;
 }) {
@@ -141,6 +148,7 @@ export function LabelsInput({ known, value, onChange, autoFocus }: {
       dropdownOpened={listWanted && offered.length > 0}
       onDropdownOpen={() => setListWanted(true)}
       onDropdownClose={() => setListWanted(false)}
+      onFocus={onFocus}
       // A box that never showed its list is not told to close it.
       onBlur={() => setListWanted(false)}
       searchValue={typed}
@@ -153,9 +161,27 @@ export function LabelsInput({ known, value, onChange, autoFocus }: {
   );
 }
 
-/** An edit dialog's labels field, with the labels already in use offered as completions. */
-export function LabelsField({ draft }: { draft: LabelsDraft }) {
-  const { labels } = useLabels();
-  const known = useMemo(() => labels.map((entry) => entry.label), [labels]);
-  return <LabelsInput known={known} value={draft.value} onChange={draft.onChange} />;
+export type LabelsFieldProps = { draft: Pick<LabelsDraft, 'value' | 'onChange'> };
+
+/**
+ * A dialog's labels field, with the labels already in use offered as completions. They are read once
+ * the field is used: counting them goes over everything in EiN, which most dialogs need not wait for.
+ */
+export function LabelsField({ draft }: LabelsFieldProps) {
+  const [used, setUsed] = useState(false);
+  const [known, setKnown] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (!used) return;
+    let cancelled = false;
+    execCommand<LabelEntry[]>('label list')
+      .then((labels) => !cancelled && setKnown((labels ?? []).map((entry) => entry.label).toSorted((a, b) => a.localeCompare(b))))
+      // Without them a label is typed, not picked.
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [used]);
+
+  return <LabelsInput known={known} value={draft.value} onChange={draft.onChange} onFocus={() => setUsed(true)} />;
 }

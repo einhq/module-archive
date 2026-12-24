@@ -27,7 +27,7 @@ import { NODE_TYPE_ALBUM } from '@archive/media/types';
 import { AUTO_ORIGIN } from '@archive/staging/auto-album';
 
 /** The track's child holding its trips. A dotfile, so nothing indexes it. */
-const TRIPS_FILE = '.trips';
+export const TRIPS_FILE = '.trips';
 /** The track attr holding the edits made by hand. */
 export const TRIP_EDITS_ATTR = 'tripEdits';
 

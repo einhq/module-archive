@@ -17,7 +17,7 @@ Deno.test({
   const cmd = testCommands(client);
   const files = '/home/admin/staging/files/inbox';
   const suggested = '/home/admin/staging/albums/inbox';
-  const album = `${ALBUMS_ROOT}/trip`;
+  const album = `${ALBUMS_ROOT}/Trip`;
   try {
     // The users group, which a booted system has and this context does not, as the default group.
     await cmd.shouldSucceed('group-exists users || group-create users --gid 1002');
@@ -46,8 +46,8 @@ Deno.test({
     await cmd.shouldSucceed(`mknode -t file ${suggested}/trip/files/photo.jpg`);
 
     await t.step('moves nodes, preserves descendants, repairs links and opens access', async () => {
-      const result = await client.execJson<StagingPromoteResult>('staging promote trip --name trip');
-      assertEquals(result.album, { path: album, title: 'trip', created: true });
+      const result = await client.execJson<StagingPromoteResult>('staging promote trip --name Trip');
+      assertEquals(result.album, { path: album, title: 'Trip', created: true });
       assertEquals(result.moved, 2);
       // A name taken in files/ gives way to the first free one, extension kept.
       const photo = `${album}/files/photo (2).jpg`;

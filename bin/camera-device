@@ -68,7 +68,7 @@ cameraDevice.spec = {
   ],
   examples: [
     'camera-device anna-phone anna-phone',
-    'camera-device /archive/cameras/anna-phone /dev/anna-phone',
+    'camera-device /archive/cameras/Annas_Phone /dev/anna-phone',
     'camera-device anna-phone --off',
   ],
 };

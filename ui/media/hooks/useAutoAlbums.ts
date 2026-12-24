@@ -39,7 +39,6 @@ type AutoAlbumEntry = {
   timeStart?: string;
   timeEnd?: string;
   locationPath?: string;
-  locationName?: string;
   memberCount?: number;
   /** Full per-signal breakdown, so the detail header can explain the grouping. */
   scores?: AlbumScores;
@@ -65,7 +64,6 @@ const toEntry = (name: string, path: string, attrs: AutoAlbumAttrs, modtime?: nu
     timeStart: meta.timeStart,
     timeEnd: meta.timeEnd,
     locationPath: meta.locationPath,
-    locationName: meta.locationPath?.split('/').pop(),
     memberCount: meta.memberCount,
     scores: meta.scores,
     overall: meta.scores?.overall,

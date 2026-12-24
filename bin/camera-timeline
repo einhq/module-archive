@@ -85,7 +85,7 @@ cameraTimeline.spec = {
     { name: 'no-albums', type: 'bool' as const, description: 'skip the albums, which are most of the cost' },
   ],
   examples: [
-    'camera-timeline /archive/cameras/canon-eos',
+    'camera-timeline /archive/cameras/Canon_EOS',
   ],
   returns: "the camera's history in order: owners getting and giving it up, its events and the albums with photos it took.",
 };

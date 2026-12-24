@@ -7,7 +7,7 @@
 import type { StagingAlbumRef, StagingCategoryStatus, StagingFileCounts, StagingStatus, StagingWaiting } from '@archive/staging/api';
 import { GEDCOM_MIMETYPE } from '@archive/people/gedcom-import';
 import type { Command } from '@ein/client';
-import { nodeOwnership, SYSTEM_TIME_ZONE, verifyAccess } from '@ein/client';
+import { nodeOwnership, systemDay, verifyAccess } from '@ein/client';
 import { CATEGORY_ATTR, type CategoryEntry, readCategories } from '@archive/staging/category';
 import { journalTotals } from '@archive/staging/journal';
 import { readOrganizerSummary } from '@archive/staging/organizer';
@@ -19,9 +19,6 @@ type Access = Command['access'];
 
 /** The mimetype prefixes (six characters, as the aggregate groups them) of what counts as media. */
 const MEDIA_PREFIXES = new Set(['image/', 'video/', 'audio/']);
-
-/** `at`'s calendar day in the archive's time zone, `YYYY-MM-DD`. */
-const archiveDay = (at: Date): string => new Intl.DateTimeFormat('en-CA', { timeZone: SYSTEM_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(at);
 
 /**
  * The staged originals within `path` counted by kind, in one aggregate, with `user`'s exact copies
@@ -133,7 +130,7 @@ export const categoryStatuses = async (
   categories: CategoryEntry[],
   at = new Date(),
 ): Promise<StagingCategoryStatus[]> => {
-  const day = archiveDay(at);
+  const day = systemDay(at.getTime());
   const decided = await journalTotals(vfs, access, user);
   const statuses: StagingCategoryStatus[] = [];
   for (const category of categories) {

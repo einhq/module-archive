@@ -13,10 +13,12 @@
 
 import { ALBUMS_ROOT } from '@archive/paths';
 import { TAGS_ROOT } from '@ein/paths';
-import { assert, assertEquals } from '@std/assert';
+import { assert, assertEquals, assertRejects } from '@std/assert';
 import { ADMIN_ACCESS, createTestContext, testCommands } from '@ein/testing';
 import type { LabelModelSummary, LabelTrainResult } from '@archive/labels/api';
 import { seededRandom, unit } from '@archive/labels/classifier';
+import { trainLabel } from '@archive/labels/label-model';
+import type { Command } from '@ein/client';
 import { startStubEms } from '@ems/testing';
 
 const testCtx = createTestContext({ boot: true, modules: ['archive'] });
@@ -144,6 +146,58 @@ Deno.test({
     await t.step('list reports every kept model', async () => {
       const list = await client.execJson<LabelModelSummary[]>('label-model list');
       assertEquals(list.map((entry) => entry.label), ['segla']);
+    });
+
+    await t.step('training samples a few cursors at a time, and stops when it is interrupted', async () => {
+      let asked = 0;
+      let inFlight = 0;
+      let most = 0;
+      let interrupted = false;
+      let stopSampling = false;
+      const counted = new Proxy(vfs, {
+        get: (target, key) => {
+          const member = Reflect.get(target, key);
+          if (typeof member !== 'function') return member;
+          if (key !== 'query') return member.bind(target);
+          return async (...args: Parameters<typeof vfs.query>) => {
+            asked++;
+            if (stopSampling) interrupted = true;
+            most = Math.max(most, ++inFlight);
+            try {
+              return await vfs.query(...args);
+            } finally {
+              inFlight--;
+            }
+          };
+        },
+      });
+      const command = {
+        sys: { vfs: counted },
+        access: ADMIN_ACCESS,
+        get interrupted() {
+          return interrupted;
+        },
+      } as unknown as Command;
+
+      assert('model' in await trainLabel(command, 'segla'));
+      assert(most > 0 && most <= 4, `${most} cursors read at once`);
+
+      const trained = (await vfs.get(ADMIN_ACCESS, `${TAGS_ROOT}/segla`)).attrs.model;
+      asked = 0;
+      stopSampling = true;
+      await assertRejects(() => trainLabel(command, 'segla'), Error, 'interrupted');
+      // The cursors being read when it was interrupted, and no more.
+      assert(asked > 0 && asked <= 4, `${asked} cursors read`);
+      // Between two steps too: the first one is told of once the label's carriers are read.
+      interrupted = false;
+      asked = 0;
+      const stopAtOnce = () => {
+        interrupted = true;
+        return Promise.resolve();
+      };
+      await assertRejects(() => trainLabel(command, 'segla', undefined, stopAtOnce), Error, 'interrupted');
+      assertEquals(asked, 0);
+      assertEquals((await vfs.get(ADMIN_ACCESS, `${TAGS_ROOT}/segla`)).attrs.model, trained);
     });
 
     await t.step('a vocabulary word is asked by its prompt before anything carries it', async () => {

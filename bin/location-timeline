@@ -97,7 +97,7 @@ locationTimeline.spec = {
     { name: 'no-albums', type: 'bool' as const, description: 'skip the albums, which are most of the cost' },
   ],
   examples: [
-    'location-timeline /archive/locations/ekbacksvagen',
+    'location-timeline /archive/locations/Ekbacksvagen',
   ],
   returns: "the location's history in order: moves in and out, its events and the albums with photos taken there.",
 };

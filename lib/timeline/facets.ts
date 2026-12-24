@@ -13,7 +13,7 @@
  * the feed under it is being paged.
  */
 
-import { parseArgs } from '@ein/client';
+import { parseArgs, systemDay } from '@ein/client';
 import { shq, unlistedRoots } from '@ein/client';
 import type { AttrCondition, AttrRef, NodeType } from '@ein/client';
 import type { Command } from '@ein/client';
@@ -241,7 +241,7 @@ export const timelineFacets = async (cmd: Command): CmdReturn => {
 
   // The synthesized kinds have no rows to aggregate, so they are counted by
   // being walked — the same sources the feed itself merges, drained.
-  const today = flags.today ?? new Date().toISOString().slice(0, 10);
+  const today = flags.today ?? systemDay();
   const drain = async (kind: TimelineKind, mode: RecurrenceMode, sourceOf: () => Promise<TimelineSource>) => {
     if (!kinds.has(kind) || mode === 'none') return;
     const source = await sourceOf();

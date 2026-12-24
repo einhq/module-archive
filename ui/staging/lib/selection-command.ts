@@ -127,13 +127,17 @@ export function fileChunks(parts: SelectionParts, album: string): Chunk[] {
  * Make the selection one new album titled `title`: the first call makes it, from the first groups
  * (or the first group but for some of its pictures), and `rest` files what is left into the album
  * that call made. None when the selection holds no group, whole or in part: pictures alone are
- * filed into an album that is there.
+ * filed into an album that is there. `access` is as `promoteNew` takes it.
  */
-export function newAlbumChunks<G extends GroupRef>(parts: SelectionParts<G>, title: string): { first: Chunk; rest: SelectionParts<G> } | null {
+export function newAlbumChunks<G extends GroupRef>(
+  parts: SelectionParts<G>,
+  title: string,
+  access?: 'private' | 'unshared',
+): { first: Chunk; rest: SelectionParts<G> } | null {
   if (parts.groups.length > 0) {
     const groups = parts.groups.slice(0, GROUPS_PER_COMMAND);
     return {
-      first: { command: commands.promoteNew(groups, title), groups, touched: [], decides: groups.length, files: members(groups) },
+      first: { command: commands.promoteNew(groups, title, undefined, access), groups, touched: [], decides: groups.length, files: members(groups) },
       rest: { ...parts, groups: parts.groups.slice(GROUPS_PER_COMMAND) },
     };
   }
@@ -141,7 +145,7 @@ export function newAlbumChunks<G extends GroupRef>(parts: SelectionParts<G>, tit
   if (!first) return null;
   return {
     first: {
-      command: commands.promoteNew(first.group, title, first.except),
+      command: commands.promoteNew(first.group, title, first.except, access),
       groups: [],
       touched: [first.group],
       decides: 1,

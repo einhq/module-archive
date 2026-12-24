@@ -36,15 +36,15 @@ Deno.test({ name: 'staging decisions', sanitizeResources: false, sanitizeOps: fa
       const groupId = (await vfs.get(ADMIN_ACCESS, `${GROUPS}/2019-06-14`)).id;
       const key = (await metaOf('2019-06-14')).memberKey;
       const result = await client.execJson<StagingPromoteResult>(`staging promote 2019-06-14 --name 'Lake weekend' --expect ${key}`);
-      assertEquals(result.album, { path: `${ALBUMS_ROOT}/Lake weekend`, title: 'Lake weekend', created: true });
+      assertEquals(result.album, { path: `${ALBUMS_ROOT}/Lake_Weekend`, title: 'Lake weekend', created: true });
       assertEquals([result.moved, result.changed, result.failed], [3, [], []]);
-      const album = await vfs.get<{ name?: string; origin?: string }>(ADMIN_ACCESS, `${ALBUMS_ROOT}/Lake weekend`);
+      const album = await vfs.get<{ name?: string; origin?: string }>(ADMIN_ACCESS, `${ALBUMS_ROOT}/Lake_Weekend`);
       assertEquals([album.id, album.attrs.name, album.attrs.origin], [groupId, 'Lake weekend', undefined]);
-      assertEquals((await listing(vfs, `${ALBUMS_ROOT}/Lake weekend/files`)).map((entry) => entry.name), ['lake-0.jpg', 'lake-1.jpg', 'lake-2.jpg']);
+      assertEquals((await listing(vfs, `${ALBUMS_ROOT}/Lake_Weekend/files`)).map((entry) => entry.name), ['lake-0.jpg', 'lake-1.jpg', 'lake-2.jpg']);
       assertEquals(await vfs.exists(ADMIN_ACCESS, `${GROUPS}/2019-06-14`), false);
       const [entry] = (await journal()).entries;
       assertEquals([entry.id, entry.action, entry.files, entry.state, entry.summary], [result.journal, 'promote', 3, 'done', '3 files → Lake weekend']);
-      assertEquals(entry.destination, { path: `${ALBUMS_ROOT}/Lake weekend`, title: 'Lake weekend' });
+      assertEquals(entry.destination, { path: `${ALBUMS_ROOT}/Lake_Weekend`, title: 'Lake weekend' });
     });
 
     await t.step('a title taken in the library is numbered, and a private album is its owner alone', async () => {
@@ -55,8 +55,8 @@ Deno.test({ name: 'staging decisions', sanitizeResources: false, sanitizeOps: fa
       await makeGroup(vfs, `${GROUPS}/2019-06-15`, 'Lake weekend', photos, owner);
       const result = await client.execJson<StagingPromoteResult>('staging promote 2019-06-15 --access private');
       await cmd.shouldSucceed('config unset CFG_DEFAULT_ACCESS_OWNER');
-      assertEquals(result.album?.path, `${ALBUMS_ROOT}/Lake weekend (2)`);
-      const album = await vfs.get(ADMIN_ACCESS, `${ALBUMS_ROOT}/Lake weekend (2)`);
+      assertEquals(result.album?.path, `${ALBUMS_ROOT}/Lake_Weekend-2`);
+      const album = await vfs.get(ADMIN_ACCESS, `${ALBUMS_ROOT}/Lake_Weekend-2`);
       assertEquals([album.props.mode & 0o777, album.props.uid], [0o700, owner.uid]);
       assertEquals((await journal()).entries[0].share, 'private');
     });

@@ -90,7 +90,9 @@ import { DiscardGroupDialog } from './DiscardGroupDialog.tsx';
 import { GroupPickerDialog } from './GroupPickerDialog.tsx';
 import type { GroupActions, GroupDrop, GroupFailure, GroupSelected } from './GroupHeader.tsx';
 import { closedSectionEstimate, closedSectionHeight, gridEstimate, GroupSection, type PartMatch, SECTION_INSET, SECTION_METRICS } from './GroupSection.tsx';
-import { NameDialog } from './NameDialog.tsx';
+import { type AlbumSetup, type AlbumStart, finishAlbum } from '../../media/hooks/useAlbumDraft.ts';
+import { daysOf } from '../../media/lib/album-details.ts';
+import { CreateAlbumDialog } from './CreateAlbumDialog.tsx';
 import { AddToExistingDialog } from './AddToExistingDialog.tsx';
 import './sort-panes.css';
 
@@ -136,6 +138,11 @@ type Decision<T> = {
   journal: (answer: T) => string[];
   /** Refuse an answer that says the group changed under the reader, rather than file it. */
   check?: (answer: T) => void;
+  /**
+   * What is left to do once the command is through, in its turn of the queue: the rest of an album
+   * just made. Answers whether the decision can still be undone. Never throws.
+   */
+  after?: (answer: T) => Promise<boolean>;
   /** Where the cursor goes; by default the next group still to decide. */
   cursorTo?: string | null;
   /** An edit of the groups: those it made or changed are read again, and those it removed leave. */
@@ -169,6 +176,9 @@ const PART_MARGIN = 8;
 
 /** The name a new album of the group is offered, or made under unasked: the proposed one, else the group's, without the dates it ends with. */
 const suggestedTitle = (row: GroupRow, proposal: Proposal): string => cardTitle(proposal.action === 'new' ? proposal.title : row.title);
+
+/** Set the rest of the album a decision made at `path`; answers whether that leaves the decision to undo, which finds no pictures hidden from the reader. */
+const finishMade = async (setup: AlbumSetup, path: string | undefined): Promise<boolean> => path === undefined || !(await finishAlbum(setup, path)).gone;
 
 /** Two groups merge only when neither is a lane's. */
 const mergeable = (a: GroupRow, b: GroupRow): boolean => !isLaneGroup(a) && !isLaneGroup(b);
@@ -529,11 +539,13 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
     } else setAnnounce(`${decision.label}.`);
     setFailures((previous) => withoutKey(previous, row.name));
     const entry: Taken = { id: ++takenIds.current, label: decision.label, row, queued: 0, journal: null };
+    let undoAllowed = true;
     entry.queued = queue.enqueue({
       label: decision.label,
       run: async () => {
         const answer = await execCommand<T>(decision.command);
         decision.check?.(answer);
+        if (decision.after) undoAllowed = await decision.after(answer);
         return answer;
       },
       onDone: (answer) => {
@@ -552,7 +564,7 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
           for (const path of touched) forgetMediaSet(path);
           if (touched.length > 0) index.reread(touched);
         }
-        entry.journal = decision.journal(answer);
+        entry.journal = undoAllowed ? decision.journal(answer) : [];
         const undoable = entry.journal.length > 0;
         if (!undoable) taken.current = taken.current.filter((each) => each.id !== entry.id);
         say(decision.done(answer), undoable ? () => undoTaken(entry) : undefined, 'green');
@@ -782,8 +794,9 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
     setFiled((value) => value + (row.memberCount ?? 0));
   }, [decide, leaveInside]);
 
-  /** Make the group, or the pictures selected in it, a new album titled `title`. */
-  const fileNew = useCallback(async (row: GroupRow, title: string, files: readonly string[] = []) => {
+  /** Make the group, or the pictures selected in it, a new album as `setup` says. */
+  const fileNew = useCallback(async (row: GroupRow, setup: AlbumSetup, files: readonly string[] = []) => {
+    const { title } = setup;
     let except: string[] = [];
     if (files.length > 0) {
       const taken = new Set(files);
@@ -799,10 +812,11 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
     decide<StagingPromoteResult>({
       row,
       whole: files.length === 0,
-      command: commands.promoteNew(row, title, except),
+      command: commands.promoteNew(row, title, except, setup.access),
       label: `Filing ${photos(files.length || (row.memberCount ?? 0))} in a new album “${title}”`,
       failed: `Couldn't make “${title}”`,
       check: unchanged,
+      after: (answer) => finishMade(setup, answer.album?.path),
       done: (answer) => `${photos(answer.moved)} filed in “${answer.album?.title ?? title}”`,
       journal: (answer) => answer.journal ? [answer.journal] : [],
     });
@@ -864,9 +878,10 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
     });
   }, [startRun]);
 
-  /** Make the selection one new album: the first call makes it, the rest file into it. */
-  const newAlbumParts = useCallback((what: SelectionParts<GroupRow>, title: string) => {
-    const start = newAlbumChunks(what, title);
+  /** Make the selection one new album: the first call makes it, the rest file into it, and what else `setup` says is set last. */
+  const newAlbumParts = useCallback((what: SelectionParts<GroupRow>, setup: AlbumSetup) => {
+    const { title } = setup;
+    const start = newAlbumChunks(what, title, setup.access);
     if (!start) {
       say('A new album starts from a group: select one whole, or add these pictures to an album.');
       return;
@@ -883,6 +898,7 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
         made = { path: album.path, title: album.title };
         return fileChunks(start.rest, album.path);
       },
+      ...(setup.finish ? { last: () => finishMade(setup, made?.path) } : {}),
       total: count,
       done: (tally) => `${photos(tally.files)} filed in “${made?.title ?? title}”`,
     });
@@ -911,10 +927,10 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
     });
   }, [startRun]);
 
-  /** Create album: of which group, which of its pictures (none: all of it), and the name it starts from. */
-  const [naming, setNaming] = useState<{ row: GroupRow; files: string[]; title: string } | null>(null);
-  /** The decisions over many groups that ask first: their name, their album, the discard, the plan of their proposals. */
-  const [bulkNaming, setBulkNaming] = useState<SelectionParts<GroupRow> | null>(null);
+  /** Create album: of which group, which of its pictures (none: all of it), and what the album starts from. */
+  const [creating, setCreating] = useState<{ row: GroupRow; files: string[]; start: AlbumStart & { count?: number } } | null>(null);
+  /** The decisions over many groups that ask first: their new album, the album they go in, the discard, the plan of their proposals. */
+  const [bulkCreating, setBulkCreating] = useState<{ what: SelectionParts<GroupRow>; start: AlbumStart & { count?: number } } | null>(null);
   const [bulkPicking, setBulkPicking] = useState<SelectionParts<GroupRow> | null>(null);
   const [bulkDiscarding, setBulkDiscarding] = useState<SelectionParts<GroupRow> | null>(null);
   const [accepting, setAccepting] = useState<GroupRow[] | null>(null);
@@ -948,8 +964,9 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
   }, [duplicateOf, duplicateSetOf]);
 
   const modalOpen = useRef<boolean>(false);
-  modalOpen.current = naming !== null || suggestingRow !== null || discarding !== null || deleting !== null || moving !== null || dating !== null || choosingCamera !== null ||
-    bulkNaming !== null || bulkPicking !== null || bulkDiscarding !== null || accepting !== null || comparing !== null;
+  modalOpen.current = creating !== null || suggestingRow !== null || discarding !== null || deleting !== null || moving !== null || dating !== null ||
+    choosingCamera !== null ||
+    bulkCreating !== null || bulkPicking !== null || bulkDiscarding !== null || accepting !== null || comparing !== null;
 
   /**
    * T: set the time of `files` of the group, or of every picture in it, those folded under a stack's
@@ -1037,6 +1054,32 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
   }, [decide]);
 
   /**
+   * Create album: a new album of `files` of `row` (none: all of it), in a dialog that starts from its
+   * suggested name and the pictures' days. A whole group becomes the album, so its description and
+   * labels are the album's already.
+   */
+  const createAlbum = useCallback((row: GroupRow, files: string[]) => {
+    const name = suggestedTitle(row, proposalFor(row));
+    const chosen = new Set(files);
+    const start = files.length > 0
+      ? { name, count: files.length, media: daysOf(openItems.filter((item) => chosen.has(item.path)).map((item) => item.takenAt)) }
+      : { name, count: row.memberCount, description: row.description, labels: row.labels, media: daysOf([row.timeStart, row.timeEnd]) };
+    setCreating({ row, files, start });
+  }, [proposalFor, openItems]);
+
+  /** Create album of a selection across groups, starting from the first group's name and the days of them all. */
+  const createOfParts = useCallback((what: SelectionParts<GroupRow>) => {
+    const groups = [...what.groups, ...what.partial.map(({ group }) => group)];
+    const start = {
+      name: groups[0] ? cardTitle(groups[0].title) : '',
+      count: partsCount(what).files,
+      // Pictures taken out of a group, or picked one by one, are not known by their days here.
+      ...(what.partial.length === 0 && what.files.length === 0 ? { media: daysOf(groups.flatMap((row) => [row.timeStart, row.timeEnd])) } : {}),
+    };
+    setBulkCreating({ what, start });
+  }, []);
+
+  /**
    * What Enter does with `files` of `row` (none: the whole group), in the words of its button;
    * undefined when nothing is proposed. On a part of a lane whose day matches an album, that album;
    * otherwise the group's proposal, where a new album asks for its name first. Filing the matched
@@ -1053,7 +1096,7 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
     const label = proposalLabel(proposal);
     if (label === undefined) return undefined;
     if (proposal.action === 'existing') return { label, run: () => fileInto(row, { path: proposal.album.path, title: proposal.album.title }, files) };
-    if (proposal.action === 'new') return { label, run: () => setNaming({ row, files, title: suggestedTitle(row, proposal) }) };
+    if (proposal.action === 'new') return { label, run: () => createAlbum(row, files) };
     if (proposal.action === 'discard') return { label, run: () => askDiscard(row, files) };
     if (files.length > 0) return undefined;
     if (proposal.action === 'parts') return { label, run: () => acceptParts(row, proposal) };
@@ -1061,7 +1104,7 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
       return { label, run: () => resolveSets(row, duplicatesView.library.keys, `Keeping the library copies of ${photos(proposal.files)} in “${row.title}”`) };
     }
     return undefined;
-  }, [proposalFor, fileInto, askDiscard, acceptParts, resolveSets, duplicatesView, details, part, selected.length]);
+  }, [proposalFor, createAlbum, fileInto, askDiscard, acceptParts, resolveSets, duplicatesView, details, part, selected.length]);
 
   /** Enter: what `enterFor` proposes, or saying that nothing is. */
   const apply = useCallback((row: GroupRow, files: string[]) => {
@@ -1069,12 +1112,6 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
     if (enter) enter.run();
     else say('Nothing is proposed for it: create an album, add it to one, or discard it.');
   }, [enterFor, say]);
-
-  /** Create new: a new album of `files` of `row` (none: all of it), named in a dialog that starts from its suggested name. */
-  const createAlbum = useCallback((row: GroupRow, files: string[]) => {
-    const proposal = proposalFor(row);
-    setNaming({ row, files, title: suggestedTitle(row, proposal) });
-  }, [proposalFor]);
 
   /** The album each day of `row` is matched to, and filing the day there. */
   const partMatchOf = useCallback((row: GroupRow): PartMatch => (key: string) => {
@@ -1171,7 +1208,7 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
         else setAccepting(chosen.groups);
         return true;
       case 'new':
-        void onChosen(setBulkNaming);
+        void onChosen(createOfParts);
         return true;
       case 'add-to':
         void onChosen(setBulkPicking);
@@ -1182,7 +1219,7 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
       default:
         return false;
     }
-  }, [chosen, onChosen, say]);
+  }, [chosen, onChosen, createOfParts, say]);
   const act = useCallback((action: TriageAction) => {
     const items = tiles.current.items;
     const onRegrouping = (run: (files: string[]) => void) => filing.length > 0 ? onFiling(run) : run(regrouping);
@@ -1706,13 +1743,13 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
         }}
       />
 
-      <NameDialog
-        group={naming && { title: naming.title, count: naming.files.length || naming.row.memberCount }}
-        onClose={() => setNaming(null)}
-        onConfirm={(title) => {
-          const asked = naming;
-          setNaming(null);
-          if (asked) void fileNew(asked.row, title, asked.files);
+      <CreateAlbumDialog
+        group={creating && creating.start}
+        onClose={() => setCreating(null)}
+        onConfirm={(setup) => {
+          const asked = creating;
+          setCreating(null);
+          if (asked) void fileNew(asked.row, setup, asked.files);
         }}
       />
       <AddToExistingDialog
@@ -1774,13 +1811,13 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
           }}
         />
       )}
-      <NameDialog
-        group={bulkNaming && { title: selectedGroups[0] ? cardTitle(selectedGroups[0].title) : '', count: partsCount(bulkNaming).files }}
-        onClose={() => setBulkNaming(null)}
-        onConfirm={(title) => {
-          const asked = bulkNaming;
-          setBulkNaming(null);
-          if (asked) newAlbumParts(asked, title);
+      <CreateAlbumDialog
+        group={bulkCreating && bulkCreating.start}
+        onClose={() => setBulkCreating(null)}
+        onConfirm={(setup) => {
+          const asked = bulkCreating;
+          setBulkCreating(null);
+          if (asked) newAlbumParts(asked.what, setup);
         }}
       />
       <AlbumPickerDialog
@@ -1793,7 +1830,7 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
           const asked = bulkPicking;
           setBulkPicking(null);
           if (!asked) return;
-          if (choice.create) newAlbumParts(asked, choice.title);
+          if (choice.create) newAlbumParts(asked, { title: choice.title });
           else fileParts(asked, { path: choice.path, title: choice.title });
         }}
       />

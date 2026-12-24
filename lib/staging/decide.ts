@@ -10,6 +10,7 @@
  * nothing is written for it.
  */
 import { ALBUMS_ROOT } from '@archive/paths';
+import { freePathFor } from '@archive/rename';
 import type { MatchConfidence, StagingAcceptResult, StagingDiscardResult, StagingMoveResult, StagingPromoteResult, StagingUndoPlan } from '@archive/staging/api';
 import type { Command } from '@ein/client';
 import { applyAccessPreference, readSettings, resolveDefaultOwnership, shq, verifyAccess } from '@ein/client';
@@ -96,25 +97,6 @@ const readGroups = async (cmd: Command, paths: string[], expect?: string[]): Pro
 };
 
 /**
- * The path segment a library album gets from its title: the title with a slash (which would make
- * it two segments) written as a dash and its spaces evened out; a title of dots alone, or of
- * nothing, gives `album`.
- */
-const albumSegment = (title: string): string => {
-  const segment = title.replace(/\//g, '-').replace(/\s+/g, ' ').trim();
-  return /^\.*$/.test(segment) ? 'album' : segment;
-};
-
-/** `root/<segment>` for `title`, numbered `(2)`, `(3)`, … past a name taken there. */
-const freeAlbumPath = async (vfs: Vfs, access: Access, root: string, title: string): Promise<string> => {
-  const segment = albumSegment(title);
-  for (let n = 1;; n++) {
-    const path = `${root}/${n === 1 ? segment : `${segment} (${n})`}`;
-    if (!(await vfs.exists(access, path, { follow: false }))) return path;
-  }
-};
-
-/**
  * Where an album keeps the members filed into it: in its `files/` when it has one and holds no
  * media or member links of its own, as an imported album and one made here do; in itself otherwise.
  */
@@ -139,8 +121,11 @@ type PromoteOptions = {
   name?: string;
   /** The directory the new album is made in. */
   to?: string;
-  /** `private`: the new album is its owner's alone; `default`, or none: shared as the owner's new albums are. */
-  access?: 'private' | 'default';
+  /**
+   * `private`: the new album is its owner's alone; `unshared`: so too, until `access-set` shares it,
+   * which the journal does not call private; `default`, or none: shared as the owner's new albums are.
+   */
+  access?: 'private' | 'unshared' | 'default';
   except?: string[];
   expect?: string[];
   dryRun?: boolean;
@@ -148,8 +133,8 @@ type PromoteOptions = {
 
 /**
  * Promote suggested groups `paths`, all of one category, into one library album: the one named by
- * `into`, or a new one titled `name` (the first group's name by default) in `to`, its path made
- * from the title and numbered on a clash. Every member but those of `except` is filed
+ * `into`, or a new one titled `name` (the first group's name by default) in `to`, its slug made
+ * of the title and numbered on a clash. Every member but those of `except` is filed
  * (`planFiling`, `applyFiling`); a group whose members all go is deleted, and one that keeps some
  * is pinned. A new album whose first group goes whole is that group's node, so it keeps its id;
  * otherwise a new node. What a person chose about the groups' stacks comes along into the album. A
@@ -202,7 +187,7 @@ export const promoteGroups = async (cmd: Command, paths: string[], options: Prom
     if (parseStagedPath(root) !== undefined) throw new Error(`${root} is in staging, not in the library`);
     const rootNode = await vfs.get(cmd.access, root);
     if (!verifyAccess(cmd.access, rootNode.props, 'w') || !verifyAccess(cmd.access, rootNode.props, 'x')) throw new Error(`cannot make an album in ${root}`);
-    albumPath = await freeAlbumPath(vfs, cmd.access, root, title);
+    albumPath = await freePathFor(vfs, cmd.access, 'album', title, 'Album', root);
     albumDir = `${albumPath}/${FILES_DIR}`;
     if (asGroup) albumId = first.node.id;
   }
@@ -282,7 +267,7 @@ export const promoteGroups = async (cmd: Command, paths: string[], options: Prom
     if (options.into === undefined) {
       const ownership = await resolveDefaultOwnership(cmd, cmd.access);
       const settings = await readSettings(cmd, cmd.access);
-      const preference = options.access === 'private' ? 'private' : settings.CFG_USER_DEFAULT_ACCESS;
+      const preference = options.access === 'private' || options.access === 'unshared' ? 'private' : settings.CFG_USER_DEFAULT_ACCESS;
       const mode = applyAccessPreference(ownership.mode, preference);
       // A private album stays its creator's: the default owner would take it from them.
       const owner = preference === 'private' ? '' : ' --default-owner';

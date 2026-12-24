@@ -5,12 +5,13 @@
  * is undone by giving the groups it changed their members, names and pins back.
  *
  * Paths in a plan are history: each file is found again by its node id, and only one still where
- * the decision put it moves back; one moved since stays where it is and is reported. Undo never
+ * the decision put it moves back, in an album that may have another slug since; one moved since
+ * stays where it is and is reported. Undo never
  * pins a group a decision changed: each group's member key is put right for the members it gets
  * back, so the next organizer run treats it as its own.
  */
 import type { GroupSnapshot, StagingUndoPlan } from '@archive/staging/api';
-import type { TrashRestoreResult } from '@ein/api';
+import type { ShareLink, TrashRestoreResult } from '@ein/api';
 import { recordPaths } from '@archive/staging/duplicates';
 import type { Command } from '@ein/client';
 import { isAdmin, resolveDefaultOwnership, shq, verifyAccess } from '@ein/client';
@@ -20,6 +21,7 @@ import { withAlbumLock } from '@archive/media/album-lock';
 import { carryMediaStacks, MEDIA_STACKS_ATTR, mediaStackSource, parseAlbumMediaStacks } from '@archive/media/media-stacks';
 import { withCategoryLock } from '@archive/staging/lock';
 import { idsAt } from '@archive/staging/nodes-at';
+import { NEXT_LINK_NAME, NON_MEMBER_LINK_NAMES, PREVIOUS_LINK_NAME } from '@archive/media/types';
 import { PROFILE_NAME } from '@archive/media/album-profile';
 import { leaveGroups } from '@archive/staging/membership';
 
@@ -34,6 +36,11 @@ const whereNow = async (vfs: Vfs, access: Access, ids: string[]): Promise<Map<st
   const paths = ids.length > 0 ? await vfs.resolveIdPaths(access, [...new Set(ids)]) : new Map<string, string[]>();
   return new Map([...paths].flatMap(([id, at]) => at[0] ? [[id, at[0]] as [string, string]] : []));
 };
+
+const FILES_DIR = 'files';
+
+/** Where a file filed to `to` is while it stays there, its album being at `album` now: in its `files/`, or in the album itself. */
+const filedAt = (to: string, album: string): string => `${album}${basename(dirname(to)) === FILES_DIR ? `/${FILES_DIR}` : ''}/${basename(to)}`;
 
 /** A snapshot's attrs with its member key put right for `ids`, the members it now has: never a key that would pin it. */
 const attrsFor = (attrs: Record<string, unknown>, ids: string[]): Record<string, unknown> => {
@@ -125,14 +132,27 @@ const restoreGroups = async (vfs: Vfs, access: Access, snapshots: GroupSnapshot[
   return restored;
 };
 
-/** Whether the album at `path` holds nothing but an empty `files/` and its cover link. */
+/** Whether the album at `path` holds nothing but an empty `files/`, its cover and its series links. */
 const emptyAlbum = async (vfs: Vfs, access: Access, path: string): Promise<boolean> => {
   for (const child of await vfs.children(access, path)) {
-    if (child.name === COVER_LINK_NAME || child.name === PROFILE_NAME) continue;
+    if (NON_MEMBER_LINK_NAMES.includes(child.name) || child.name === PROFILE_NAME) continue;
     if (child.name === 'files' && child.node.type === 'directory' && (await vfs.childCount(access, `${path}/files`, { all: true })) === 0) continue;
     return false;
   }
   return true;
+};
+
+/**
+ * Take off the album at `path` what only a library album has, before it stops being one: its place
+ * in a series, on its neighbours too, and its share links. What the caller may not change stays.
+ */
+const leaveLibrary = async (cmd: Command, path: string): Promise<void> => {
+  for (const [key, name] of [['previous', PREVIOUS_LINK_NAME], ['next', NEXT_LINK_NAME]]) {
+    if (await cmd.sys.vfs.exists(cmd.access, `${path}/${name}`, { follow: false })) await cmd.execute(`album set ${shq(path)} ${key} ''`);
+  }
+  const listed = await cmd.execute(`JSON_OUTPUT=1 share-link list ${shq(path)}`);
+  if (listed.code !== 0) return;
+  for (const link of JSON.parse(listed.stdout) as ShareLink[]) await cmd.execute(`share-link remove ${shq(link.id)}`);
 };
 
 /** Delete the album at `path`: its cover link as a link, its profile, its empty `files/`, then itself. */
@@ -146,16 +166,21 @@ const deleteEmptyAlbum = async (vfs: Vfs, access: Access, path: string): Promise
 /**
  * Undo a filing: each file still where it was filed moves back to its staged path, with the links
  * to it following, and gets its own sharing back. A group that became the album (`plan.group`)
- * moves back to where it was, as it was: its attrs and props, and its member links to the files
- * that came back. The other groups get their members back (`restoreGroups`). An album the decision
+ * leaves the library (`leaveLibrary`) and moves back to where it was, as it was: its attrs and
+ * props, shared with nobody, and its member links to the files that came back. The other groups get their members back (`restoreGroups`). An album the decision
  * made (`created`) is deleted once nothing is left in it; the albums filed into have their spans
  * refreshed.
  */
 export const undoFiled = async (cmd: Command, plan: Extract<StagingUndoPlan, { kind: 'filed' }>, created: string[], albums: string[]): Promise<UndoOutcome> => {
   const { vfs } = cmd.sys;
   const now = await whereNow(vfs, cmd.access, plan.moves.map((move) => move.id));
-  const back = plan.moves.filter((move) => now.get(move.id) === move.to);
-  const stayed = plan.moves.filter((move) => now.has(move.id) && now.get(move.id) !== move.to && now.get(move.id) !== move.from).map((move) => now.get(move.id)!);
+  const filedInto = [...(await whereNow(vfs, cmd.access, albums)).values()];
+  const back = plan.moves.flatMap((move) => {
+    const at = now.get(move.id);
+    return at !== undefined && (at === move.to || filedInto.some((album) => at === filedAt(move.to, album))) ? [{ ...move, to: at }] : [];
+  });
+  const returning = new Set(back.map((move) => move.id));
+  const stayed = plan.moves.filter((move) => now.has(move.id) && !returning.has(move.id) && now.get(move.id) !== move.from).map((move) => now.get(move.id)!);
 
   const settled = await vfs.renameMany(cmd.access, back.map((move) => ({ from: move.to, to: move.from })), { failIfExists: true });
   const moved = back.filter((_, i) => settled[i].status === 'fulfilled');
@@ -180,6 +205,7 @@ export const undoFiled = async (cmd: Command, plan: Extract<StagingUndoPlan, { k
       if (reclaim && album.props.uid !== (await resolveDefaultOwnership(cmd, cmd.access)).uid) {
         throw new Error(`${at} is not the library's default owner's, to take back`);
       }
+      await leaveLibrary(cmd, at);
       if (await vfs.exists(cmd.access, `${at}/files`) && (await vfs.childCount(cmd.access, `${at}/files`, { all: true })) === 0) {
         await vfs.unlink(cmd.access, `${at}/files`, at);
       }
@@ -190,7 +216,7 @@ export const undoFiled = async (cmd: Command, plan: Extract<StagingUndoPlan, { k
       const cleared = Object.fromEntries(Object.keys(album.attrs).filter((key) => !(key in group.attrs)).map((key) => [key, null]));
       if (reclaim) await vfs.update({ ...cmd.access, admin: true }, group.from, { props: { uid: cmd.access.uid } });
       await vfs.update(cmd.access, group.from, {
-        props: group.props,
+        props: { ...group.props, acl: [] },
         attrs: { ...cleared, ...attrsFor(group.attrs, links.map((link) => link.id)) },
       });
       const names = new Set((await vfs.children(cmd.access, group.from)).map((child) => child.name));
@@ -209,6 +235,7 @@ export const undoFiled = async (cmd: Command, plan: Extract<StagingUndoPlan, { k
   for (const id of created) {
     const path = albumPaths.get(id);
     if (path && id !== plan.group?.id && await emptyAlbum(vfs, cmd.access, path)) {
+      await leaveLibrary(cmd, path);
       await deleteEmptyAlbum(vfs, cmd.access, path);
       albumPaths.delete(id);
     }

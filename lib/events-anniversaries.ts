@@ -8,7 +8,7 @@
 
 import type { EventEntry, Provided } from '@ein/api';
 import { PEOPLE_ROOT } from '@archive/paths';
-import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
+import { collectUnknownFlags, parseArgs, reportUnknownFlags, systemDay } from '@ein/client';
 import type { CmdReturn, Command } from '@ein/client';
 import { type Anniversary, upcomingAnniversaries } from './timeline/anniversaries.ts';
 
@@ -60,7 +60,7 @@ export const eventsAnniversaries = async (cmd: Command): CmdReturn => {
     numbers[name] = value;
   }
 
-  const today = flags.today ?? new Date().toISOString().slice(0, 10);
+  const today = flags.today ?? systemDay();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(today) || Number.isNaN(Date.parse(`${today}T00:00:00Z`))) {
     await cmd.writeError(`events-anniversaries: --today must be YYYY-MM-DD, got '${today}'\n`);
     return 1;
@@ -95,7 +95,7 @@ eventsAnniversaries.spec = {
     { name: 'days-ahead', type: 'number' as const, description: `how far forward to look (default ${DEFAULT_DAYS_AHEAD})` },
     { name: 'days-past', type: 'number' as const, description: `how far back to look (default ${DEFAULT_DAYS_PAST})` },
     { name: 'limit', type: 'number' as const, description: `anniversaries returned; milestones survive the cut (default ${DEFAULT_LIMIT})` },
-    { name: 'today', type: 'string' as const, description: 'the date to look around, YYYY-MM-DD (default today, UTC)' },
+    { name: 'today', type: 'string' as const, description: "the date to look around, YYYY-MM-DD (default today in EiN's time zone)" },
     { name: 'people', type: 'path' as const, description: `people root to read (default ${PEOPLE_ROOT})` },
   ],
   examples: [

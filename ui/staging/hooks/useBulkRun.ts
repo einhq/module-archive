@@ -14,6 +14,11 @@ export type BulkSpec = {
   chunks: Chunk[];
   /** The calls that follow from the first one's answer (the album a new-album run made), counted in `total` already. */
   then?: (answer: unknown) => Chunk[];
+  /**
+   * Done once every other call is over, the run stopped or not, unless it was undone: what is left
+   * to set on the album it made. Answers whether the run can still be undone. Never throws.
+   */
+  last?: () => Promise<boolean>;
   /** What the run decides in all, for the progress line. */
   total: { groups: number; files: number };
   /** What it says once done, from how many groups and pictures it decided. */
@@ -69,6 +74,7 @@ export function useBulkRun(host: BulkHost): (spec: BulkSpec) => BulkHandle {
     let open = 0;
     let stopping = false;
     let undone = false;
+    let concluded = false;
 
     const toast: ProgressToast = notifyProgress({
       message: progressLine(spec.verb, tally, spec.total),
@@ -93,7 +99,26 @@ export function useBulkRun(host: BulkHost): (spec: BulkSpec) => BulkHandle {
       open--;
       const share = spec.total.groups > 0 ? tally.groups / spec.total.groups : spec.total.files > 0 ? tally.files / spec.total.files : 1;
       toast.update({ message: progressLine(spec.verb, tally, spec.total), progress: Math.min(1, share) });
-      if (open === 0) finish();
+      if (open === 0) conclude();
+    };
+
+    const conclude = () => {
+      if (!spec.last || concluded || undone) {
+        finish();
+        return;
+      }
+      concluded = true;
+      open++;
+      queue.enqueue<boolean>({
+        label: spec.label,
+        run: spec.last,
+        onDone: (undoable) => {
+          if (!undoable) journal.length = 0;
+          settle();
+        },
+        onFail: settle,
+        onCancel: settle,
+      });
     };
 
     const names = (chunk: Chunk) => [...chunk.groups, ...chunk.touched].map((group) => group.name);
