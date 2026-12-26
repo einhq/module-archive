@@ -17,7 +17,7 @@
  * album about 0.7 likely (copies of all of a group's photos) and 0.25 likely (a folder label the
  * album's title matches exactly).
  */
-import type { MatchConfidence, MatchEvidence } from '@archive/staging/api';
+import type { MatchConfidence, MatchEvidence, StagingMatchCandidate } from '@archive/staging/api';
 
 /** The name of these constants, stored with every match so a refit can tell its own from older ones. */
 export const MATCH_MODEL = 'choice-fitted-1';
@@ -83,6 +83,24 @@ export const choiceOf = (logits: readonly number[]): { p: number[]; none: number
   return { p: terms.map((term) => term / total), none: Math.exp(-top) / total };
 };
 
+/**
+ * How likely an album is on its own beside a choice it takes nothing from: its logit against that
+ * choice's new album (`none`) and all its albums, e^z / (e^z + 1 + Σ e^zⱼ).
+ */
+export const besideOf = (logit: number, none: number): number => 1 / (1 + Math.exp(-logit) / none);
+
+/** Three decimals, as probabilities and margins are stored. */
+export const round3 = (value: number): number => Math.round(value * 1000) / 1000;
+
+/** Six decimals, as an album beside a choice is stored: its odds tell near-certain ones apart. */
+export const round6 = (value: number): number => Math.round(value * 1e6) / 1e6;
+
+/** The odds of an album beside a choice, against that choice: what its probability grows by when it joins it. */
+export const oddsOf = (p: number): number => p / Math.max(5e-7, 1 - p);
+
+/** The probability odds stand for. */
+export const chanceOf = (odds: number): number => odds / (1 + odds);
+
 /** How broad an album is from the days its photos span: 0 for one day, 1 for ten years or more. */
 export const breadthOf = (spanDays: number): number => Math.min(1, Math.max(0, spanDays - 1) / BROAD_DAYS);
 
@@ -95,6 +113,13 @@ export const supportedBy = (evidence: MatchEvidence): boolean =>
   (evidence.time ?? 0) >= TIME_SUPPORT || (evidence.place ?? 0) > 0 || (evidence.people ?? 0) > 0 || (evidence.duplicate ?? 0) > 0;
 
 /**
+ * Each candidate's margin over the next, in their order: what it is ahead by, never below 0, and 0
+ * for one with no evidence of time, place, people or copies, which is never sure of anything.
+ */
+export const withMargins = <T extends { score: number; evidence: MatchEvidence }>(ordered: T[]): (T & { margin: number })[] =>
+  ordered.map((each, i) => ({ ...each, margin: supportedBy(each.evidence) ? round3(Math.max(0, each.score - (ordered[i + 1]?.score ?? 0))) : 0 }));
+
+/**
  * What the best candidate's probability `p` and its margin over the next say: whether an existing
  * album is proposed, and how sure that is. Sure only when enabled; likely for a proposed album;
  * unsure otherwise, which is also how sure a new album is when two albums are nearly tied.
@@ -102,4 +127,10 @@ export const supportedBy = (evidence: MatchEvidence): boolean =>
 export const verdictOf = (p: number, margin: number): { proposal: 'existing' | 'new'; confidence: MatchConfidence } => {
   if (p < PROPOSE_P || margin < PROPOSE_MARGIN) return { proposal: 'new', confidence: 'low' };
   return { proposal: 'existing', confidence: HIGH_ENABLED && p >= HIGH_P && margin >= HIGH_MARGIN ? 'high' : 'medium' };
+};
+
+/** What a group's candidates say together: the verdict of the best album its owner may file into; a new album, unsure, when there is none. */
+export const verdictAmong = (candidates: readonly StagingMatchCandidate[]): ReturnType<typeof verdictOf> => {
+  const best = candidates[0];
+  return best?.writable ? verdictOf(best.score, best.margin) : { proposal: 'new', confidence: 'low' };
 };

@@ -10,7 +10,7 @@ import type { StagingEditResult, StagingMatches } from '@archive/staging/api';
 import type { Command } from '@ein/client';
 import { basename } from '@std/path';
 import { AUTO_ORIGIN, type AutoAlbumMeta, COVER_LINK_NAME } from '@archive/staging/auto-album';
-import { createJournalEntry, finishJournalEntry } from '@archive/staging/journal';
+import { createJournalEntry, finishJournalEntry, journalTitle } from '@archive/staging/journal';
 import { MATCHES_ATTR, withoutAlbum } from '@archive/staging/match';
 import { idsAt } from '@archive/staging/nodes-at';
 import { isStagingGroup, parseStagedPath } from '@archive/staging/paths';
@@ -40,7 +40,7 @@ export const rejectAlbum = async (cmd: Command, groupPath: string, albumPath: st
       category: parsed.category,
       action: 'reject',
       files: 0,
-      summary: `“${name}” is not for ${title}`,
+      summary: `“${name}” is not for ${await journalTitle(vfs, cmd.access, albumPath, title)}`,
       albums: [album.id],
       groups: [{ slug: basename(groupPath), name }],
     },

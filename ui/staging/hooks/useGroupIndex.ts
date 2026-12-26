@@ -38,7 +38,8 @@ const isGroup = (item: AlbumListItem): item is GroupRow => item.staging !== unde
  * kept current by one non-recursive subscription on the directory: an album created or changed is
  * read again with `album info`, a burst of them in one call, and one deleted leaves. An album whose
  * members changed has its pictures forgotten (`forgetMediaSet`), so a section showing it asks
- * again. Events for the names `ignore` holds — a decision on them is being carried out — are let
+ * again. A page of the list never brings back what one of these said of an album since the list was
+ * asked for. Events for the names `ignore` holds — a decision on them is being carried out — are let
  * pass, so what the page has done to them stands until the command says otherwise.
  */
 export function useGroupIndex(albumsPath: string, ignore: (name: string) => boolean): GroupIndex {
@@ -48,7 +49,11 @@ export function useGroupIndex(albumsPath: string, ignore: (name: string) => bool
   const ignoreRef = useRef(ignore);
   ignoreRef.current = ignore;
 
+  /** The albums removed or read again since the list was asked for, which its pages may still have as they were. */
+  const newer = useRef(new Set<string>());
+
   const merge = useCallback((items: AlbumListItem[], gone: string[] = []) => {
+    for (const name of [...gone, ...items.map((item) => item.name)]) newer.current.add(name);
     setRows((previous) => {
       const next = new Map(previous);
       for (const name of gone) next.delete(name);
@@ -67,6 +72,7 @@ export function useGroupIndex(albumsPath: string, ignore: (name: string) => bool
 
   useEffect(() => {
     const controller = new AbortController();
+    newer.current.clear();
     setRows(new Map());
     setComplete(false);
     setError(null);
@@ -77,7 +83,8 @@ export function useGroupIndex(albumsPath: string, ignore: (name: string) => bool
           `album list ${shq(albumsPath)} --limit ${PAGE}${cursor === null ? '' : ` --cursor=${shq(cursor)}`}`,
           { signal: controller.signal },
         );
-        merge(page.items);
+        if (controller.signal.aborted) return;
+        merge(page.items.filter((item) => !newer.current.has(item.name)));
         cursor = page.nextCursor;
       } while (cursor !== null && !controller.signal.aborted);
       if (!controller.signal.aborted) setComplete(true);

@@ -1,6 +1,7 @@
 /**
  * What may be done to the file the lightbox shows: edit it, share it, put it in an album, say which camera took
- * it, draw its faces, write its text or subtitles, restore it, remove a blemish, turn or mirror it. The floating
+ * it, draw its faces, write its text or subtitles, restore it, remove a blemish, turn or mirror it, move it to
+ * the trash. The floating
  * toolbar shows them as icons over the picture and holds the dialogs they open. A restored copy
  * shown beside the picture (`useRestoredCompare`) is also the details panel's, from its versions.
  */
@@ -38,6 +39,8 @@ export type FileActionsOptions = {
   onEditText?: () => void;
   /** Open the subtitle editor: given for a video or a recording the reader may change. */
   onEditSubtitles?: () => void;
+  /** Move the file to the trash, or take one an album only links out of it (`removeShown`). */
+  onRemove: () => Promise<void>;
 };
 
 type FileActions = {
@@ -119,12 +122,14 @@ export function useRestoredCompare({ media, result, canEdit }: { media: MediaIte
 }
 
 export function useFileActions(options: FileActionsOptions): FileActions {
-  const { media, result, mobile = false, canEdit, addToAlbumPath, canOrient, orienting, onTurn, addingFace = false, onAddFace, onEditText, onEditSubtitles } = options;
+  const { media, result, mobile = false, canEdit, addToAlbumPath, canOrient, orienting, onTurn, addingFace = false, onAddFace, onEditText, onEditSubtitles, onRemove } =
+    options;
   const { details, setDescription } = result;
   const [editing, setEditing] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [blemishing, setBlemishing] = useState(false);
   const [choosingCamera, setChoosingCamera] = useState(false);
+  const [removing, setRemoving] = useState(false);
   const { restored, dialog: compareDialog, open: comparing } = useRestoredCompare({ media, result, canEdit });
   const album = useAddToAlbum(addToAlbumPath ? [addToAlbumPath] : [], reportError);
   const [shownPath, setShownPath] = useState(media.path);
@@ -179,6 +184,18 @@ export function useFileActions(options: FileActionsOptions): FileActions {
       checked: details?.mirror ?? false,
       disabled: orienting,
       onClick: () => void onTurn({ mirror: 'toggle' }),
+    });
+  }
+  if (canEdit) {
+    actions.push({
+      key: 'remove',
+      icon: media.memberPath ? 'link-off' : 'trash',
+      label: media.memberPath ? 'Take out of this album' : 'Move to trash',
+      disabled: removing,
+      onClick: () => {
+        setRemoving(true);
+        void onRemove().finally(() => setRemoving(false));
+      },
     });
   }
 

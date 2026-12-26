@@ -7,7 +7,7 @@
  * they were made with, run inside the EMS container; the numbers below are the ones it bakes in.
  */
 
-import type { Command } from '@ein/client';
+import { type Command, NodeNotFoundError } from '@ein/client';
 import { serveEmsFiles } from '@ems/testing';
 import { dirname, fromFileUrl, join } from '@std/path';
 
@@ -160,7 +160,7 @@ export const emsCommand = async (): Promise<{ cmd: Command; stop: () => Promise<
   const port = Number(Deno.env.get('CFG_EMS_FILES_PORT') || address.slice(address.lastIndexOf(':') + 1) || 2224);
   const files = address ? await serveEmsFiles(url, address, port) : { stop: () => Promise.resolve() };
   const environment = new TextEncoder().encode(`export CFG_EMS_URL='${url}'\n`);
-  const noNode = () => Promise.reject(new Error('not a node'));
+  const noNode = () => Promise.reject(new NodeNotFoundError('stub'));
   const cmd = ({
     access: {},
     env: { CFG_EMS_URL: url, CFG_EMS_CONNECT_RETRY: '0' },

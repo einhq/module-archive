@@ -48,6 +48,12 @@ export const FACE_MODEL = 'retinaface-r34+transface';
  */
 export const FACE_EMBEDDING_TYPE = 'face_transface';
 
+/** File attr of a video: the EMS release that answered when its faces were detected (`apiAtLeast` in `@ems/client`). */
+export const FACES_EMS_ATTR = 'facesEms';
+
+/** The first EMS release sure to read an interlaced video whole; one before it may have seen a single picture throughout. */
+export const EMS_READS_INTERLACED = '0.6.12';
+
 /** `detectedBy` on a box somebody drew in the lightbox. */
 export const LIGHTBOX_MANUAL_DETECTOR = 'manual';
 

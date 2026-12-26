@@ -11,6 +11,9 @@ trigger:
   on: media.duplicates.stale
   wants: archive
 
+announces:
+  - media.file.discovered
+
 steps:
   record:
     command: duplicates --record $NODE_PATH

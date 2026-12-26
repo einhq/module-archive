@@ -10,6 +10,14 @@ trigger:
   on: media.metadata.extracted
   wants: archive
 
+announces:
+  - media.metadata.interpreted
+  - media.position.available
+  - location.point.changed
+  - media.duplicates.stale
+  - media.album.members-changed
+  - staging.category.changed
+
 steps:
   exif-interpret:
     command: exif-interpret $NODE_PATH

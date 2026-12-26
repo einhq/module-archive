@@ -114,9 +114,10 @@ moves staged entries to another category, out of their old category's groups fir
 A group named with its member key (`--expect`) is decided only while the key is the same.
 The module's `/staging` route opens a category's page on Files, its folders and files, beside
 Sort, the stream of its groups with its destination column (the group's candidate albums and the
-highlighted one's compare strip from `album info`), Duplicates, Done and Info tabs
-over this command surface — each decision one command through the page's serial queue
-(the kit's `useCommandQueue`), the Done tab `staging journal <category>`;
+highlighted one's compare strip from `album info`), Duplicates (exact copies), Look-alikes, Done and Info tabs
+over this command surface — the decisions of Sort, and those of Duplicates and Look-alikes, each
+through a serial queue of the category's that no component holds (the kit's
+`createGuardedCommandQueue`), the Done tab `staging journal <category>`;
 its Upload, and the Media page's, go to today's upload folder of the default
 category: when files are dropped, `staging init --layout-only`, `staging status`'s
 `uploadPath` (the archive's day) and `mkdir -p` make it, then the queue sends them.

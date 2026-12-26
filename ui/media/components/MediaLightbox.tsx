@@ -116,6 +116,7 @@ import { VideoPlayer } from './VideoPlayer.tsx';
 import { formatTakenParts, type TakenParts, timeSourceLabel, viewerLocalTime } from '../lib/capture-time.ts';
 import { qualifiedDate } from '@archive/people/date-qualifier';
 import { requestAlbumMediaRefresh } from '../signals/album.ts';
+import { removeShown } from '../signals/remove-shown.ts';
 import { FACE_CROP_NAME } from '../../people/lib/face-crop.ts';
 import { aheadImage } from '../lib/ahead-image.ts';
 import type { TranscriptEdit } from '../lib/line-speakers.ts';
@@ -861,6 +862,18 @@ export function MediaLightbox() {
     endLightbox(true);
     surface.close();
   }, [surface]);
+
+  // A stack's other version, shown in place of its front, goes alone: the front is shown again.
+  const removeMedia = useCallback(async () => {
+    if (!media) return;
+    await removeShown(media, () => {
+      endLightbox(false);
+      surface.close();
+    });
+    if (media !== stackPreview) return;
+    setStackPreview((shown) => shown === media ? null : shown);
+    void refetch();
+  }, [media, stackPreview, refetch, surface]);
 
   const clearSlideshowPhotoTransition = useCallback(() => {
     if (slideshowFadeFrameRef.current !== undefined) {
@@ -3302,6 +3315,7 @@ export function MediaLightbox() {
                 onAddFace={addFace}
                 onEditText={mayWriteText ? () => setEditingText(true) : undefined}
                 onEditSubtitles={mayWriteSubtitles ? () => setEditingSubtitles(true) : undefined}
+                onRemove={removeMedia}
                 onLayer={setToolbarLayer}
                 onHide={toggleToolbarVisible}
                 // Below the phone's date and menu button at the top, between the desktop's close and chat buttons.

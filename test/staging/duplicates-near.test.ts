@@ -15,6 +15,7 @@
 import { ALBUMS_ROOT } from '@archive/paths';
 import { CHROMAPRINT_MIMETYPE, encodeChromaprint } from '@media/chromaprint';
 import type { DuplicateCounts, DuplicateFinding, DuplicatePage, DuplicateResolveResult, DuplicateSeparateResult } from '@archive/media/api';
+import type { StagingJournalPage } from '@archive/staging/api';
 import { assert, assertEquals } from '@std/assert';
 import { MODE_HIDDEN } from '@ein/client';
 import { ADMIN_ACCESS, createTestContext, testCommands } from '@ein/testing';
@@ -288,6 +289,8 @@ Deno.test({ name: 'staged near findings', sanitizeResources: false, sanitizeOps:
       assertEquals(page.sets.map((set) => set.key).sort(), [`near:${await idOf(a)}`, `near:${await idOf(smaller)}`].sort());
       const resolved = await client.execJson<DuplicateResolveResult>(`staging dedupe ${group} near:${await idOf(a)} --keep ${await idOf(b)}`);
       assertEquals([resolved.resolved, resolved.discarded], [1, 1]);
+      const { entries } = await client.execJson<StagingJournalPage>('staging journal inbox --action dedupe');
+      assertEquals(entries[0].summary, '1 look-alike of 1 photo removed', 'a look-alike is not called a copy');
       assert(!(await vfs.exists(ADMIN_ACCESS, a)), 'the file not kept went to the trash');
       assertEquals(await peersOf(b), [], 'its look-alike in the trash is no longer named');
       assertEquals((await client.execJson<DuplicatePage>(`staging duplicates ${group}`)).sets.map((set) => set.key), [`near:${await idOf(smaller)}`]);

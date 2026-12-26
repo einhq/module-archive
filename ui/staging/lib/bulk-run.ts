@@ -1,10 +1,8 @@
-import type { CommandQueueHandle } from '@ein/ui/hooks';
-import { execCommand, notifyProgress, type ProgressToast } from '@ein/ui/signals';
-import { useCallback, useRef } from 'react';
-import { journalOf, leftOf, progressLine } from '../lib/bulk.ts';
-import { type Chunk, type GroupRef, undoCommands } from '../lib/selection-command.ts';
+import { journalOf, leftOf, progressLine } from './bulk.ts';
+import type { DecisionTask } from './duplicate-decisions.ts';
+import { type Chunk, type GroupRef, undoCommands } from './selection-command.ts';
 
-/** A decision over many groups, as a run of calls through the page's queue. */
+/** A decision over many groups, as a run of calls through its category's queue. */
 export type BulkSpec = {
   /** What the progress line calls the work: "Filing", "Discarding". */
   verb: string;
@@ -32,11 +30,31 @@ export type BulkHandle = {
   cancel: () => boolean;
   /** Undo what it did: cancel what has not run, then undo every journal entry it made, newest first. */
   undoAll: () => void;
+  /** The journal entries `ids` were undone elsewhere, so Undo all is not for them. */
+  undone: (ids: readonly string[]) => void;
+  /** It is over with nothing left to undo. */
+  spent: () => boolean;
 };
 
-/** What the run asks of the page around it. */
-type BulkHost = {
-  queue: CommandQueueHandle;
+type Action = { label: string; onClick: () => void };
+
+/** The message that follows a run: changed as it goes, and at its end what it did. */
+export type RunMessage = {
+  update: (change: { message?: string; progress?: number; action?: Action | null }) => void;
+  finish: (last: { message: string; color?: 'red' | 'green' | 'yellow'; action?: Action }) => void;
+};
+
+/** What the runs ask of what holds them. */
+export type BulkHost = {
+  /** The serial queue: `enqueue` answers the task's id, `cancel` whether the task had yet to start, `dismiss` forgets a failed one. */
+  queue: {
+    enqueue: <T>(task: Pick<DecisionTask<T>, 'label' | 'run'> & Partial<DecisionTask<T>>) => number;
+    cancel: (id: number) => boolean;
+    dismiss: (id: number) => void;
+  };
+  exec: <T>(command: string) => Promise<T>;
+  /** Raise the message of a run. */
+  progress: (first: { message: string; progress: number; action?: Action }) => RunMessage;
   /** Take groups out of the stream while their call waits, or bring them back. */
   hide: (names: string[]) => void;
   show: (names: string[]) => void;
@@ -50,19 +68,17 @@ type BulkHost = {
 
 /**
  * Decisions over many groups at once (`lib/selection-command.ts`): each call of a run waits its
- * turn in the page's serial queue, the groups it decides leave the view as soon as the run starts
+ * turn in the category's serial queue, the groups it decides leave the view as soon as the run starts
  * and come back if their call fails or is cancelled, or if its answer leaves them as they were
  * (they changed meanwhile, or `staging accept` skipped them). A progress toast follows it ("Filing
  * 1,840 of 9,830 photos · 37 of 214 groups") with Cancel, which stops it after the call in flight;
  * once over it says what it did, with Undo all, which undoes every journal entry the run made,
- * newest first, at most 20 a call.
+ * newest first, at most 20 a call. Pure: what holds them (`group-decisions.ts`) gives the queue.
  */
-export function useBulkRun(host: BulkHost): (spec: BulkSpec) => BulkHandle {
-  const hostRef = useRef(host);
-  hostRef.current = host;
+export function createBulkRuns(host: BulkHost): (spec: BulkSpec) => BulkHandle {
+  const { queue } = host;
 
-  return useCallback((spec: BulkSpec): BulkHandle => {
-    const { queue } = hostRef.current;
+  return (spec) => {
     const journal: string[] = [];
     /** Groups the run decided whole, in the order their calls answered. */
     const decided: GroupRef[] = [];
@@ -76,7 +92,7 @@ export function useBulkRun(host: BulkHost): (spec: BulkSpec) => BulkHandle {
     let undone = false;
     let concluded = false;
 
-    const toast: ProgressToast = notifyProgress({
+    const toast = host.progress({
       message: progressLine(spec.verb, tally, spec.total),
       progress: 0,
       action: { label: 'Cancel', onClick: () => cancel() },
@@ -92,7 +108,7 @@ export function useBulkRun(host: BulkHost): (spec: BulkSpec) => BulkHandle {
         // A run of one decision is undone as one decision is.
         ...(undoable ? { action: { label: journal.length > 1 || decided.length > 1 ? 'Undo all' : 'Undo', onClick: () => undoAll() } } : {}),
       });
-      hostRef.current.changed();
+      host.changed();
     };
 
     const settle = () => {
@@ -121,14 +137,14 @@ export function useBulkRun(host: BulkHost): (spec: BulkSpec) => BulkHandle {
       });
     };
 
-    const names = (chunk: Chunk) => [...chunk.groups, ...chunk.touched].map((group) => group.name);
+    const names = (chunk: Chunk) => chunk.groups.map((group) => group.name);
 
     const enqueue = (chunk: Chunk) => {
       open++;
-      hostRef.current.hide(chunk.groups.map((group) => group.name));
+      host.hide(names(chunk));
       const id: number = queue.enqueue<unknown>({
         label: `${spec.verb} ${chunk.decides > 0 ? `${chunk.decides} ${chunk.decides === 1 ? 'group' : 'groups'}` : `${chunk.files} photos`}`,
-        run: () => execCommand<unknown>(chunk.command),
+        run: () => host.exec<unknown>(chunk.command),
         onDone: (answer) => {
           queued.delete(id);
           journal.push(...journalOf(answer));
@@ -136,7 +152,6 @@ export function useBulkRun(host: BulkHost): (spec: BulkSpec) => BulkHandle {
           const whole = chunk.groups.filter((group) => !left.has(group.path));
           decided.push(...whole);
           for (const group of chunk.touched) touched.set(group.name, group);
-          const host = hostRef.current;
           host.remove(whole.map((group) => group.name));
           host.show(names(chunk));
           host.reread([...chunk.groups.filter((group) => left.has(group.path)), ...chunk.touched].map((group) => group.path));
@@ -151,13 +166,13 @@ export function useBulkRun(host: BulkHost): (spec: BulkSpec) => BulkHandle {
           queue.dismiss(id);
           failures++;
           firstError ||= error.message;
-          hostRef.current.show(names(chunk));
-          hostRef.current.reread([...chunk.groups, ...chunk.touched].map((group) => group.path));
+          host.show(names(chunk));
+          host.reread([...chunk.groups, ...chunk.touched].map((group) => group.path));
           settle();
         },
         onCancel: () => {
           queued.delete(id);
-          hostRef.current.show(names(chunk));
+          host.show(names(chunk));
           settle();
         },
       });
@@ -174,8 +189,10 @@ export function useBulkRun(host: BulkHost): (spec: BulkSpec) => BulkHandle {
       return any;
     };
 
+    const spent = () => undone || (open === 0 && journal.length === 0);
+
     const undoAll = () => {
-      if (undone) return;
+      if (spent()) return;
       undone = true;
       cancel();
       // Behind whatever the run still has in flight, so what it answers is known by then.
@@ -184,19 +201,19 @@ export function useBulkRun(host: BulkHost): (spec: BulkSpec) => BulkHandle {
         run: async () => {
           const groups = [...decided, ...touched.values()];
           const commands = undoCommands(journal);
-          const progress = notifyProgress({ message: `Undoing: ${spec.label}`, progress: 0 });
+          const progress = host.progress({ message: `Undoing: ${spec.label}`, progress: 0 });
           const failed: string[] = [];
           for (const [at, command] of commands.entries()) {
             try {
-              const answer = await execCommand<{ failed?: { reason: string }[] }>(command);
+              const answer = await host.exec<{ failed?: { reason: string }[] }>(command);
               for (const failure of answer.failed ?? []) failed.push(failure.reason);
             } catch (error) {
               failed.push(error instanceof Error ? error.message : String(error));
             }
             progress.update({ progress: (at + 1) / commands.length });
           }
-          hostRef.current.reread(groups.map((group) => group.path));
-          hostRef.current.changed();
+          host.reread(groups.map((group) => group.path));
+          host.changed();
           progress.finish(
             failed.length > 0
               ? { message: `Undone in part: ${failed[0]}${failed.length > 1 ? ` (and ${failed.length - 1} more)` : ''}`, color: 'yellow' }
@@ -208,6 +225,15 @@ export function useBulkRun(host: BulkHost): (spec: BulkSpec) => BulkHandle {
 
     for (const chunk of spec.chunks) enqueue(chunk);
     if (spec.chunks.length === 0) finish();
-    return { label: spec.label, cancel, undoAll };
-  }, []);
+    return {
+      label: spec.label,
+      cancel,
+      undoAll,
+      undone: (ids) => {
+        const left = journal.filter((id) => !ids.includes(id));
+        journal.splice(0, journal.length, ...left);
+      },
+      spent,
+    };
+  };
 }

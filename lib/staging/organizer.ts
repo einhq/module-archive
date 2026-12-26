@@ -21,8 +21,8 @@
  * 5. **Checkpoint** `albums/<category>/.organizer`, a db-tier JSON file of the home's owner, 0600:
  *    its attrs hold the summary `staging status` shows; its body what the next run starts from (the
  *    timeline's segments and each day's shots, the seeds, the pinned groups' members, the lanes split
- *    into months, which stay split, the edits planned with, each year's home, and where the audit
- *    trail was read to).
+ *    into months, which stay split, the edits planned with and when the photos they name were
+ *    taken, each year's home, and where the audit trail was read to).
  *
  * An **incremental run** plans again only what changed, and gives the groups a full build would:
  *
@@ -30,7 +30,8 @@
  *    files, folders, positions, faces and tags), the writes others made to its groups since the
  *    organizer's own last write (a pin, a hand-made link, a verb), and the edits made or undone.
  * 2. **What that touches**, grown until it is closed: the timeline's segments around every instant
- *    a changed file was or is at (whole segments, since no rule looks across a pause of more than
+ *    a changed file was or is at, and around every cut and join made, undone or placed anew (whole
+ *    segments, since no rule looks across a pause of more than
  *    two days, nor across a year's usual day, which is kept per day), the seed folders and lanes
  *    the changed files were or are in with the members those keep, and every file an edit puts
  *    with one of them.
@@ -171,6 +172,11 @@ type Checkpoint = {
   homes: Record<string, AutoAlbumHome>;
   /** The live edits planned with, by their journal entries' ids. */
   edits: string[];
+  /**
+   * The capture instant (ms) of each file the live cuts and joins name, by id, as it last was in the
+   * category (`editTimesOf`). Archive 0.22.19 and older wrote none.
+   */
+  editTimes?: Record<string, number>;
   /** Every record of the category's trail up to this id is applied; so are `recent`, after it. */
   watermark: string;
   recent: string[];
@@ -700,13 +706,20 @@ const namer = (media: ScopeMedia, owner: OwnerContext, homes: Map<string, AutoAl
 /** Whether someone is a guest: outside the household, and in at most a small share of the library's faces. */
 const guestOf = (library: LibraryInputs) => (id: string): boolean => !library.household.has(id) && (library.faceShare.get(id) ?? 0) <= GUEST_FACE_SHARE;
 
+/**
+ * Whether `location` is the residence `home` came from: at its path or, for one renamed since the
+ * checkpoint that keeps the home was written, at its very point.
+ */
+const isHome = (home: AutoAlbumHome | undefined, location: LocationPoint | { path: string }): boolean =>
+  home?.location !== undefined && (home.location === location.path || ('lat' in location && location.lat === home.lat && location.lng === home.lng));
+
 /** The name the organizer gives a planned group, and the location it names it after. */
 const nameOf = (group: PlannedGroup, owner: OwnerContext, library: LibraryInputs, names: Namer): { name: string; location?: string } => {
   if (group.lane) return { name: laneName(group.lane) };
   const when = formatDates(group.items.flatMap((item) => item.takenAt ?? []));
   const found = names.locationFor(group.items);
   // Home is where most days happen: naming it says nothing a date does not.
-  const located = found && names.home(dayOf(group.items[0]))?.location === found.path ? undefined : found;
+  const located = found && isHome(names.home(dayOf(group.items[0])), found) ? undefined : found;
   const away = group.cluster?.away === true;
   const code = names.geocodeFor(group.items);
   const where = located?.name ?? code.poi ?? (away ? code.city ?? code.country : names.areaFor(group.items));
@@ -955,6 +968,8 @@ const pointsByYearOf = (items: PlanItem[]): { years: string[]; points: Map<strin
 /** The planning context of a scope, beside what a plan of part of a category is told (`seedFolders`, `dayShots`, `lanes`). */
 type ScopeOptions = Pick<PlanContext, 'seedFolders' | 'dayShots' | 'lanes'> & {
   edits: StagingEdit[];
+  times?: ReadonlyMap<string, number>;
+  made?: ReadonlyMap<StagingEdit, string>;
   items?: PlanItem[];
   granularity?: Record<string, 'year' | 'month'>;
   homes: Map<string, AutoAlbumHome>;
@@ -971,6 +986,8 @@ const planWith = async (vfs: Vfs, media: ScopeMedia, owner: OwnerContext, option
   const names = namer(media, owner, options.homes, await readLinkedLocations(vfs, media, owner));
   const ctx: PlanContext = {
     edits: options.edits,
+    ...(options.times ? { times: options.times } : {}),
+    ...(options.made ? { made: options.made } : {}),
     folders: media.folders,
     home: (day) => names.home(day),
     isGuest: guestOf(options.library),
@@ -992,7 +1009,14 @@ export const planScope = async (
   vfs: Vfs,
   media: ScopeMedia,
   owner: OwnerContext,
-  options: { edits: StagingEdit[]; items?: PlanItem[]; granularity?: Record<string, 'year' | 'month'>; flagHome?: Geo },
+  options: {
+    edits: StagingEdit[];
+    times?: ReadonlyMap<string, number>;
+    made?: ReadonlyMap<StagingEdit, string>;
+    items?: PlanItem[];
+    granularity?: Record<string, 'year' | 'month'>;
+    flagHome?: Geo;
+  },
 ): Promise<{ plan: Plan; homes: Map<string, AutoAlbumHome>; names: Namer; library: LibraryInputs }> => {
   const items = options.items ?? media.items;
   const { years, points } = pointsByYearOf(items);
@@ -1337,8 +1361,12 @@ const fullBuild = async (run: Run, checkpoint: Checkpoint | undefined, why: Orga
   const held = new Set<string>();
   for (const group of existing) if (group.pinned) { for (const id of group.memberIds) if (id) held.add(id); }
   const free = media.items.filter((item) => !held.has(item.id));
+  const edits = entries.map((entry) => entry.edit);
+  const times = await editTimesOf(run, edits, checkpoint?.editTimes);
   const { plan, homes, names, library } = await planScope(vfs, media, owner, {
-    edits: entries.map((entry) => entry.edit),
+    edits,
+    times,
+    made: new Map(entries.map((entry) => [entry.edit, entry.id])),
     items: free,
     granularity: checkpoint?.granularity ?? {},
   });
@@ -1385,6 +1413,7 @@ const fullBuild = async (run: Run, checkpoint: Checkpoint | undefined, why: Orga
       pinned,
       homes: Object.fromEntries(homes),
       edits: entries.map((entry) => entry.id),
+      editTimes: Object.fromEntries(times),
       watermark,
       recent,
       groupsMark: idFloor(Date.now() + 1),
@@ -1396,6 +1425,72 @@ const fullBuild = async (run: Run, checkpoint: Checkpoint | undefined, why: Orga
   }
   result.durationMs = Date.now() - run.started;
   return result;
+};
+
+/** The files a cut or a join names, by id: those it is placed by, and the ends of the pieces it says it cut. */
+const placedBy = (edit: Extract<StagingEdit, { op: 'cut' | 'join' }>): string[] => [
+  ...(edit.op === 'cut' ? [edit.after] : [edit.first, edit.last]),
+  ...edit.sides?.before ?? [],
+  ...edit.sides?.after ?? [],
+];
+
+const isBoundary = (edit: StagingEdit): edit is Extract<StagingEdit, { op: 'cut' | 'join' }> => edit.op === 'cut' || edit.op === 'join';
+
+/**
+ * The capture instant (ms) of each file the cuts and joins of `edits` name, by id. A file in the
+ * category is read. One that left is where the edit recorded it, moved as the files recorded with it
+ * that are still staged have moved since (`shiftOf`), as when a camera's clock is put right;
+ * when they do not tell, it is where the last run had it (`known`), else where the edit
+ * recorded it, else where the file says it was taken now. A file gone for good that none of these
+ * knows has none.
+ *
+ * Files are read as the category's owner, whose checkpoint keeps the times.
+ */
+const editTimesOf = async (run: Run, edits: StagingEdit[], known: Record<string, number> = {}): Promise<Map<string, number>> => {
+  const { vfs, category } = run;
+  const access = run.owner.access;
+  const boundaries = edits.filter(isBoundary);
+  const ids = new Set(boundaries.flatMap((edit) => [...placedBy(edit), ...Object.keys(edit.times ?? {})]));
+  const nodes = await batched([...ids], (page) => vfs.getNodesByIds<FileAttrs>(access, page));
+  const paths = await batched([...nodes.keys()], (page) => vfs.resolveIdPaths(access, page));
+  const now = new Map<string, number>();
+  const staged = new Set<string>();
+  for (const [id, node] of nodes) {
+    if (precisionOf(node.attrs) !== 'instant') continue;
+    now.set(id, Date.parse(node.attrs.takenAtUtc!));
+    if (paths.get(id)?.some((path) => within(path, category.path))) staged.add(id);
+  }
+  const times = new Map<string, number>();
+  const told = new Set<string>();
+  // The newest edit that can tell where a file was is the one that counts.
+  for (const edit of boundaries.toReversed()) {
+    const shift = shiftOf(edit, now, staged);
+    for (const id of placedBy(edit)) {
+      if (told.has(id)) continue;
+      const recorded = Date.parse(edit.times?.[id] ?? '');
+      const moved = shift !== undefined && Number.isFinite(recorded) ? recorded + shift : undefined;
+      if (staged.has(id) || moved !== undefined) told.add(id);
+      else if (times.has(id)) continue;
+      const time = staged.has(id) ? now.get(id) : moved ?? known[id] ?? (Number.isFinite(recorded) ? recorded : now.get(id));
+      if (time !== undefined) times.set(id, time);
+    }
+  }
+  return times;
+};
+
+/**
+ * How far (ms) the files `edit` recorded that are still `staged` have moved, from when it was made to
+ * `now`: at least two of them alike, and all but one at most. Undefined when they do not agree, as
+ * when one of two cameras had its clock put right.
+ */
+const shiftOf = (edit: Extract<StagingEdit, { op: 'cut' | 'join' }>, now: ReadonlyMap<string, number>, staged: ReadonlySet<string>): number | undefined => {
+  const here = Object.entries(edit.times ?? {}).filter(([id]) => staged.has(id));
+  const counts = new Map<number, number>();
+  for (const [id, at] of here) {
+    const by = now.get(id)! - Date.parse(at);
+    counts.set(by, (counts.get(by) ?? 0) + 1);
+  }
+  return [...counts].find(([, count]) => count >= Math.max(2, here.length - 1))?.[0];
 };
 
 // ── the incremental run ─────────────────────────────────────────────────────
@@ -1588,10 +1683,13 @@ const incremental = async (run: Run, checkpoint: Checkpoint, requested: boolean)
   const before = new Set(checkpoint.edits);
   const live = new Set(entries.map((entry) => entry.id));
   for (const entry of entries) if (!before.has(entry.id)) { for (const id of editIds(entry.edit)) touch(id); }
+  const undone: StagingEdit[] = [];
   for (const id of checkpoint.edits) {
     if (live.has(id)) continue;
     const node = await vfs.get<{ stagingEdit?: StagingEdit }>(access, `${stagingRoots(owner.user).journalPath}/${id}`).catch(() => undefined);
-    if (node?.attrs.stagingEdit) { for (const file of editIds(node.attrs.stagingEdit)) touch(file); }
+    if (!node?.attrs.stagingEdit) continue;
+    undone.push(node.attrs.stagingEdit);
+    for (const file of editIds(node.attrs.stagingEdit)) touch(file);
   }
 
   // ── the groups, and those others wrote to ──
@@ -1663,7 +1761,8 @@ const incremental = async (run: Run, checkpoint: Checkpoint, requested: boolean)
   const assigns = edits.filter((edit): edit is Extract<StagingEdit, { op: 'assign' }> => edit.op === 'assign');
   const closed = new Set<number>();
   const joins = edits.filter((edit): edit is Extract<StagingEdit, { op: 'join' }> => edit.op === 'join');
-  const timeOf = new Map<string, number>();
+  const wasAt = checkpoint.editTimes ?? {};
+  const times = await editTimesOf(run, edits, wasAt);
   const familyGroups = new Map<string, GroupEntry[]>();
   for (const group of listing) {
     const key = group.attrs.autoAlbum?.key;
@@ -1687,7 +1786,6 @@ const incremental = async (run: Run, checkpoint: Checkpoint, requested: boolean)
     mergeMedia(media, read);
     for (const item of read.items) {
       items.set(item.id, item);
-      if (item.precision === 'instant') timeOf.set(item.id, item.timeMs);
     }
   };
 
@@ -1732,7 +1830,7 @@ const incremental = async (run: Run, checkpoint: Checkpoint, requested: boolean)
       if (inside) here.set(id, inside);
       else gone.add(id);
     }
-    const nodes = await batched([...here.keys()], (page) => vfs.getNodesByIds<FileAttrs>(access, page));
+    const nodes = await batched(ids, (page) => vfs.getNodesByIds<FileAttrs>(access, page));
     const parents = await batched([...new Set([...here.values()].map((entry) => entry.parentId))], (page) => vfs.getNodesByIds(access, page));
     const rows: FileRow[] = [];
     for (const [id, entry] of here) {
@@ -1745,6 +1843,9 @@ const incremental = async (run: Run, checkpoint: Checkpoint, requested: boolean)
       const item = items.get(id);
       if (!item) gone.add(id);
       for (const time of dirty.get(id)!.times) spans.add(time);
+      // One filed or discarded left the days it was taken on, which are counted again without it.
+      const left = item ? undefined : instantOf(nodes.get(id)?.attrs.takenAtUtc);
+      if (left !== undefined) spans.add(left);
       if (item?.precision === 'instant') spans.add(item.timeMs);
       // Its folder may be a seed or stop being one, held now or not: a seed counts the files no person keeps.
       if (item) folders.add(item.folderId);
@@ -1834,12 +1935,12 @@ const incremental = async (run: Run, checkpoint: Checkpoint, requested: boolean)
       }
       await holdersOf(fresh);
     }
-    // A run a person joined is planned whole, in one span: both ends, with whatever lies between.
+    // A run a person joined is planned whole, in one span: both ends, there or not, with whatever lies between.
     for (const join of joins) {
-      const [first, last] = [timeOf.get(join.first), timeOf.get(join.last)];
+      const [first, last] = [times.get(join.first), times.get(join.last)];
       if (first === undefined || last === undefined) continue;
       const [lo, hi] = [Math.min(first, last), Math.max(first, last)];
-      if (spans.holds(lo) || spans.holds(hi)) spans.addRange(lo, hi);
+      if (spans.spans.some((span) => span.lo <= hi && lo <= span.hi)) spans.addRange(lo, hi);
     }
   };
 
@@ -1869,7 +1970,7 @@ const incremental = async (run: Run, checkpoint: Checkpoint, requested: boolean)
   const closeAssigns = (): void => {
     assigns.forEach((assign, i) => {
       if (closed.has(i)) return;
-      const ids = [...assign.items, assign.with];
+      const ids = [...assign.items, assign.with, ...assign.others ?? []];
       if (!ids.some((id) => planned.has(id) || fixed.has(id) || dirty.has(id))) return;
       closed.add(i);
       for (const id of ids) touch(id);
@@ -1897,11 +1998,17 @@ const incremental = async (run: Run, checkpoint: Checkpoint, requested: boolean)
     return grown;
   };
 
-  // Join ends' instants, for the spans to hold a joined run whole.
-  const joinEnds = [...new Set(joins.flatMap((join) => [join.first, join.last]))];
-  for (const [id, node] of await batched(joinEnds, (page) => vfs.getNodesByIds<FileAttrs>(access, page))) {
-    const time = instantOf(node.attrs.takenAtUtc);
-    if (time !== undefined) timeOf.set(id, time);
+  // Where a cut or a join is made, undone, or about a file that changed, left or came back, as it was and as it is.
+  const addEdit = (edit: Extract<StagingEdit, { op: 'cut' | 'join' }>, at: (id: string) => number | undefined): void => {
+    const [first, last] = edit.op === 'cut' ? [at(edit.after), at(edit.after)] : [at(edit.first), at(edit.last)];
+    if (first !== undefined && last !== undefined) spans.addRange(Math.min(first, last), Math.max(first, last));
+  };
+  for (const edit of undone.filter(isBoundary)) addEdit(edit, (id) => wasAt[id]);
+  for (const { id, edit } of entries) {
+    if (!isBoundary(edit)) continue;
+    if (before.has(id) && !placedBy(edit).some((file) => dirty.has(file) || wasAt[file] !== times.get(file))) continue;
+    addEdit(edit, (file) => times.get(file));
+    if (before.has(id)) addEdit(edit, (file) => wasAt[file]);
   }
 
   await takeGroups();
@@ -1960,6 +2067,8 @@ const incremental = async (run: Run, checkpoint: Checkpoint, requested: boolean)
   const library = await libraryOf(vfs, access, owner, planItems);
   const { plan, names } = await planWith(vfs, media, owner, {
     edits,
+    times,
+    made: new Map(entries.map((entry) => [entry.edit, entry.id])),
     items: planItems,
     granularity,
     homes,
@@ -2024,6 +2133,7 @@ const incremental = async (run: Run, checkpoint: Checkpoint, requested: boolean)
       pinned: Object.fromEntries([...pinned].map(([id, members]) => [id, [...members]])),
       homes: Object.fromEntries(homes),
       edits: entries.map((entry) => entry.id),
+      editTimes: Object.fromEntries(times),
       watermark,
       recent,
       groupsMark: idFloor(Date.now() + 1),
@@ -2040,7 +2150,7 @@ const incremental = async (run: Run, checkpoint: Checkpoint, requested: boolean)
 
 /** Why a run of the category with `checkpoint` plans it whole before reading what changed, if it does. */
 const fullReason = (run: Run, checkpoint: Checkpoint | undefined): OrganizeFullReason | undefined => {
-  if (!checkpoint) return 'first';
+  if (!checkpoint?.editTimes) return 'first';
   if (run.options.full) return 'asked';
   if (!isAdmin(run.access)) return 'trail';
   if (run.started - Date.parse(checkpoint.lastFullAt) > FULL_EVERY_MS) return 'week';
@@ -2110,7 +2220,7 @@ const waiting = async (vfs: Vfs, access: Access, user: string, category: Categor
   const albumsPath = categoryAlbumsPath(user, category.name);
   if (!(await holdsAnything(vfs, access, category, albumsPath))) return undefined;
   const checkpoint = await readCheckpoint(vfs, access, albumsPath);
-  if (!checkpoint) return 'first';
+  if (!checkpoint?.editTimes) return 'first';
   if (Date.now() - Date.parse(checkpoint.lastFullAt) > FULL_EVERY_MS) return 'week';
   const entries = await liveEditEntries(vfs, access, user, category.name);
   const live = entries.map((entry) => entry.id);
@@ -2153,6 +2263,23 @@ export const recordFailure = async (cmd: Command, owner: OwnerContext, category:
     lastRunAt: now,
     error,
   });
+};
+
+/**
+ * Whether the organizer plans every one of the staged media `files` of `category` on the timeline,
+ * where a cut or a join can hold them, and goes on doing so: none falls to a lane (a screenshot, a
+ * saved image, a photo without a day), is hidden, or is not indexed yet, and none lies in a folder
+ * whose name may make it a seed. Whether that one is a seed now is not asked: it becomes one when
+ * more photos arrive in it, or a pinned group lets go of those it holds.
+ */
+export const allOnTimeline = async (vfs: Vfs, access: Access, category: CategoryEntry, files: { id: string; path: string }[]): Promise<boolean> => {
+  const nodes = await batched(files.map((file) => file.id), (page) => vfs.getNodesByIds<FileAttrs>(access, page));
+  const rows = files.flatMap((file): FileRow[] => {
+    const node = nodes.get(file.id);
+    return node ? [{ id: file.id, path: file.path, mode: node.props.mode, attrs: node.attrs }] : [];
+  });
+  const { items, folders } = await readMedia(vfs, access, rows, category.path);
+  return items.length === files.length && items.every((item) => !isNameable(folders.get(item.folderId)!) && classOf(item, { folders }) === 'timeline');
 };
 
 /**

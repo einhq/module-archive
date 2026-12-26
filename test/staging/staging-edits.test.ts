@@ -4,7 +4,8 @@
  * private. A split and a dismissal last through two organizer runs; undoing the split gives the
  * group back, and the next run does not split it again. A lane is not split, merged or deleted; a
  * group that changed since it was read is refused; an edit made while the organizer runs waits
- * for it; two halves merged back side by side stay one without a pin. An administrator names her
+ * for it; two halves merged back side by side stay one without a pin; a new group or a merge with
+ * photos of a named folder, or a screenshot, is pinned and stays. An administrator names her
  * groups by slug with --user. The photos are invented.
  */
 import type { StagingEditResult, StagingJournalPage, StagingOrganizeReport, StagingUndoResult } from '@archive/staging/api';
@@ -350,6 +351,180 @@ Deno.test({ name: 'the grouping verbs, as the inbox owner', sanitizeResources: f
         assertEquals([whole.members.length, whole.meta.pinned], [12, undefined]);
       }
       await assertPartition(vfs, files);
+    });
+
+    await t.step('a split, and a new group, made inside the merged group last through two runs, and go with undo', async () => {
+      const sizesAfterTwoRuns = async (): Promise<number[][]> => {
+        const seen: number[][] = [];
+        for (let run = 0; run < 2; run++) {
+          await organize();
+          await assertPartition(vfs, files);
+          const holders = await Promise.all(party.map((file) => holderOf(vfs, file)));
+          seen.push([...new Map(holders.map((group) => [group.path, group.members.length])).values()]);
+        }
+        return seen;
+      };
+      const whole = await holderOf(vfs, party[0]);
+      const split = await edit(`split ${whole.slug} --at ${party[10]}`);
+      assertEquals(await sizesAfterTwoRuns(), [[10, 2], [10, 2]]);
+      const lifted = await edit(`regroup --new ${party.slice(2, 5).join(' ')}`);
+      assertEquals(lifted.groupsCreated.length, 1);
+      assertEquals(await sizesAfterTwoRuns(), [[2, 3, 5, 2], [2, 3, 5, 2]]);
+      assertEquals((await holderOf(vfs, party[2])).members, party.slice(2, 5));
+      await asAnna.shouldSucceed(`staging undo ${lifted.journal}`);
+      assertEquals(await sizesAfterTwoRuns(), [[10, 2], [10, 2]]);
+      await asAnna.shouldSucceed(`staging undo ${split.journal}`);
+      assertEquals(await sizesAfterTwoRuns(), [[12], [12]]);
+
+      // A split just after a photo moved in from the merged group cuts nothing there.
+      const group = await edit(`regroup --new ${market.join(' ')}`);
+      await edit(`pin ${group.groupsCreated[0].split('/').pop()}`);
+      const moved = await edit(`regroup ${group.groupsCreated[0].split('/').pop()} ${party[5]}`);
+      const halves = await edit(`split ${group.groupsCreated[0].split('/').pop()} --at ${market[0]}`);
+      assertEquals(await sizesAfterTwoRuns(), [[11, 1], [11, 1]]);
+      assertEquals((await holderOf(vfs, market[0])).members, market);
+      for (const result of [halves, moved]) await asAnna.shouldSucceed(`staging undo ${result.journal}`);
+      assertEquals(await sizesAfterTwoRuns(), [[12], [12]]);
+    });
+
+    await t.step('a new group of photos she once called not a group, or moved, lasts through two runs, and goes with undo', async () => {
+      const lasts = async (members: string[]) => {
+        for (let run = 0; run < 2; run++) {
+          await organize();
+          const group = await holderOf(vfs, members[0]);
+          assertEquals([group.members, group.meta.pinned], [members, undefined]);
+          await assertPartition(vfs, files);
+        }
+      };
+      await edit(`delete ${(await holderOf(vfs, party[0])).slug}`);
+      await organize();
+      const everyday = await holderOf(vfs, party[0]);
+      assertEquals(everyday.meta.kind, 'loose');
+      const again = await edit(`regroup --new ${party.join(' ')}`);
+      await lasts(party);
+      await asAnna.shouldSucceed(`staging undo ${again.journal}`);
+      await organize();
+      assertEquals((await holderOf(vfs, party[0])).slug, everyday.slug);
+
+      await edit(`regroup --new ${party.join(' ')}`);
+      const other = await edit(`regroup --new ${quiet[0]}`);
+      await lasts([quiet[0]]);
+      const into = other.groupsCreated[0].split('/').pop();
+      await edit(`regroup ${into} ${party.slice(0, 3).join(' ')}`);
+      await lasts([...party.slice(0, 3), quiet[0]]);
+      await edit(`regroup --new ${party.slice(0, 3).join(' ')}`);
+      await lasts(party.slice(0, 3));
+      await lasts([quiet[0]]);
+      await lasts(party.slice(3));
+
+      // A photo moved in and split off again: the group next to it in time, dismissed, stays so.
+      await edit(`delete ${(await holderOf(vfs, party[3])).slug}`);
+      await organize();
+      await edit(`regroup ${(await holderOf(vfs, party[0])).slug} ${party[8]}`);
+      await organize();
+      await edit(`split ${(await holderOf(vfs, party[0])).slug} --at ${party[8]}`);
+      for (let run = 0; run < 2; run++) {
+        await organize();
+        assertEquals((await holderOf(vfs, party[0])).members, party.slice(0, 3));
+        assertEquals((await holderOf(vfs, party[8])).members, [party[8]]);
+        assertEquals((await holderOf(vfs, party[3])).meta.kind, 'loose');
+        await assertPartition(vfs, files);
+      }
+    });
+
+    await t.step('a new group, or a merge, with photos of a named folder or a screenshot is pinned, and lasts through two runs', async () => {
+      const add = async (dir: string, names: string[], day: string, hour: number): Promise<string[]> => {
+        await asAnna.shouldSucceed(`mkdir -p '${dir}'`);
+        await vfs.createTree(
+          ADMIN_ACCESS,
+          dir,
+          names.map((name, i) => ({
+            type: 'file',
+            name,
+            props: { uid: owner.uid, gid: owner.gid, mode: 0o640 },
+            attrs: {
+              mimetype: name.endsWith('.png') ? 'image/png' : 'image/jpeg',
+              size: 1000,
+              takenAt: at(day, hour, i * 5).replace('Z', ''),
+              takenAtUtc: at(day, hour, i * 5),
+              indexedAt: '2026-10-18T00:00:00Z',
+              facesAt: '2026-10-18T00:00:00Z',
+            },
+          })),
+        );
+        return names.map((name) => `${dir}/${name}`);
+      };
+      const numbered = (stem: string, count: number) => Array.from({ length: count }, (_, i) => `${stem}-${i}.jpg`);
+      const sail = await add(`${BATCH}/Sailing with Anna`, numbered('sail', 6), '07-06', 10);
+      const picnic = await add(BATCH, ['Screenshot_1.png', ...numbered('picnic', 8)], '08-10', 12);
+      const fair = await add(BATCH, numbered('fair', 8), '08-24', 12);
+      const all = [...files, ...sail, ...picnic, ...fair];
+      const lasts = async (...expected: string[][]) => {
+        for (let run = 0; run < 2; run++) {
+          await organize();
+          for (const members of expected) assertEquals((await holderOf(vfs, members[0])).members, members.toSorted());
+          await assertPartition(vfs, all);
+        }
+      };
+      const pinnedOf = async (file: string) => (await holderOf(vfs, file)).meta.pinned;
+      await organize();
+      assertEquals([(await holderOf(vfs, sail[0])).meta.kind, (await holderOf(vfs, picnic[0])).meta.kind], ['seed', 'clutter']);
+
+      // Three of the folder's six; then both halves of them, as a split leaves them.
+      const three = await edit(`regroup --new ${sail.slice(0, 3).map((file) => `'${file}'`).join(' ')}`);
+      assertEquals(await pinnedOf(sail[0]), true);
+      await lasts(sail.slice(0, 3), sail.slice(3));
+      const halves = await edit(`split ${three.groupsCreated[0].split('/').pop()} --at '${sail[1]}'`);
+      await lasts([sail[0]], sail.slice(1, 3), sail.slice(3));
+      await asAnna.shouldSucceed(`staging undo ${halves.journal}`);
+      await asAnna.shouldSucceed(`staging undo ${three.journal}`);
+      await lasts(sail);
+
+      // Most of the folder: the rest are too few for a named folder's group, and what leaves the new group would make it one again.
+      await edit(`regroup --new ${sail.slice(0, 4).map((file) => `'${file}'`).join(' ')}`);
+      await lasts(sail.slice(0, 4));
+      const four = await holderOf(vfs, sail[0]);
+      const two = await edit(`regroup --new ${sail.slice(4).map((file) => `'${file}'`).join(' ')}`);
+      await lasts(sail.slice(0, 4), sail.slice(4));
+      await edit(`pin ${four.slug} --off`);
+      await lasts(sail.slice(4), sail.slice(0, 4));
+      await asAnna.shouldSucceed(`staging undo ${two.journal}`);
+      await lasts(sail);
+      await edit(`regroup --new ${sail.slice(0, 4).map((file) => `'${file}'`).join(' ')}`);
+      await lasts(sail.slice(0, 4));
+      await edit(`regroup --new ${sail.slice(0, 2).map((file) => `'${file}'`).join(' ')}`);
+      await lasts(sail.slice(0, 2), sail.slice(2, 4));
+
+      // A screenshot and the photos after it.
+      await edit(`regroup --new ${picnic.slice(0, 4).join(' ')}`);
+      assertEquals(await pinnedOf(picnic[0]), true);
+      await lasts(picnic.slice(0, 4));
+
+      // A group she added a photo to by hand, split before the organizer saw it.
+      const byHand = await holderOf(vfs, fair[0]);
+      await asAnna.shouldSucceed(`ln -s ${quiet[5]} ${byHand.path}/by-hand.jpg`);
+      const parted = await edit(`split ${byHand.slug} --at ${fair[4]}`);
+      assertEquals([await pinnedOf(fair[0]), await pinnedOf(fair[4])], [true, true]);
+      await asAnna.shouldSucceed(`staging undo ${parted.journal}`);
+      await asAnna.shouldSucceed(`rm ${byHand.path}/by-hand.jpg`);
+      await organize();
+
+      // Photos of a named folder moved into a group, then made a group of their own.
+      const swim = await add(`${BATCH}/Swimming school`, numbered('swim', 6), '09-07', 10);
+      all.push(...swim);
+      await organize();
+      await edit(`regroup ${(await holderOf(vfs, fair[0])).slug} ${swim.slice(0, 2).map((file) => `'${file}'`).join(' ')}`);
+      await lasts([...fair, ...swim.slice(0, 2)], swim.slice(2));
+      await edit(`regroup --new ${swim.slice(0, 2).map((file) => `'${file}'`).join(' ')}`);
+      await lasts(swim.slice(0, 2), fair, swim.slice(2));
+
+      // A folder's group merged with the one beside it in time.
+      const race = await add(BATCH, numbered('race', 8), '09-21', 10);
+      all.push(...race);
+      await organize();
+      await edit(`merge ${(await holderOf(vfs, race[0])).slug} ${(await holderOf(vfs, swim[2])).slug}`);
+      assertEquals(await pinnedOf(race[0]), true);
+      await lasts([...race, ...swim.slice(2)]);
     });
   } finally {
     for (const client of clients) client.close();

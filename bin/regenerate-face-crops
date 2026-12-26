@@ -9,14 +9,15 @@
  *
  * `--missing --file` is the face pipelines' `face-crops` step after `detect-faces`: the crops
  * detection could not cut are cut there, and while EMS cannot cut them the step waits for it
- * (`STEP_EXIT_TEMPORARY`) rather than leave them empty.
+ * (`STEP_EXIT_TEMPORARY`) rather than leave them empty. `media-face-crops` runs it on a file whose
+ * crops were lost, which `face-crops-scan` announces.
  */
-import type { CmdReturn, Command } from '@ein/client';
+import type { CmdReturn, Command, Node } from '@ein/client';
 import { collectUnknownFlags, parseArgs, reportUnknownFlags, shq, STEP_EXIT_INPUT, STEP_EXIT_TEMPORARY, verifyAccess } from '@ein/client';
 import { FACE_CROP_NAME, faceCropRect, MAX_CROP_DIMENSION } from '@archive/media/face-crop';
 import { rebuildFaceCrops, writeFaceCrop } from '@archive/media/face-crop-rebuild';
 import { displayDims, type FracBox } from '@media/orientation';
-import { imageOfRegion, REGION_TYPE } from '@archive/media/regions';
+import { imageOfRegion, REGION_TYPE, regionsPathOf } from '@archive/media/regions';
 
 const DEFAULT_LIMIT = 100;
 
@@ -43,6 +44,23 @@ const isBox = (value: unknown): value is FracBox => {
   return ['x', 'y', 'width', 'height'].every((key) => typeof box[key] === 'number' && Number.isFinite(box[key]));
 };
 
+/** Remove the crop of the region at `regionPath` when its bytes were lost (`volatile-check`). */
+const removeLostCrop = async (cmd: Command, regionPath: string): Promise<void> => {
+  const crop = await cmd.sys.vfs.get(cmd.access, `${regionPath}/${FACE_CROP_NAME}`).catch(() => undefined);
+  if (crop?.attrs.lostAt && !(Number(crop.attrs.size ?? 0) > 0)) await cmd.sys.vfs.unlink(cmd.access, `${regionPath}/${FACE_CROP_NAME}`, regionPath);
+};
+
+/** The regions of the file at `path`, in the order of their ids, from the one after `after` on. */
+const regionsUnder = async (cmd: Command, path: string, after: string | undefined, limit: number) => {
+  const folder = regionsPathOf(path);
+  const children = await cmd.sys.vfs.children(cmd.access, folder).catch(() => []);
+  return children
+    .filter(({ node }) => node.type === REGION_TYPE && (!after || node.id > after))
+    .sort((a, b) => a.node.id < b.node.id ? -1 : 1)
+    .slice(0, limit)
+    .map(({ name, node }) => ({ id: node.id, absPath: `${folder}/${name}`, node }));
+};
+
 const regenerateFaceCrops = async (cmd: Command): CmdReturn => {
   const unknown: string[] = [];
   const flags = parseArgs(cmd.args, {
@@ -66,19 +84,19 @@ const regenerateFaceCrops = async (cmd: Command): CmdReturn => {
   const verbose = Boolean(flags.verbose);
   const missing = Boolean(flags.missing);
 
-  let onlyFileId: string | undefined;
+  let only: Node<FileAttrs> | undefined;
   if (flags.file) {
     try {
-      onlyFileId = (await vfs.get(access, flags.file)).id;
+      only = await vfs.get<FileAttrs>(access, flags.file);
     } catch (error) {
       await cmd.writeError(`regenerate-face-crops: ${flags.file}: ${error instanceof Error ? error.message : String(error)}\n`);
       return 1;
     }
   }
 
-  const faces = await vfs.query(access, {
+  // A file's own are those under it: the regions of a copy name the file they were copied from.
+  const faces = only ? await regionsUnder(cmd, flags.file!, flags.after, limit) : await vfs.query(access, {
     types: [REGION_TYPE],
-    where: onlyFileId ? [{ ref: 'fileId', op: 'eq' as const, value: onlyFileId }] : [],
     after: flags.after ? { value: null, id: flags.after } : undefined,
     limit,
   });
@@ -111,12 +129,14 @@ const regenerateFaceCrops = async (cmd: Command): CmdReturn => {
 
   for (const face of faces) {
     const attrs = face.node.attrs as FaceAttrs;
-    const fileId = attrs.fileId;
-    const file = fileId ? files.get(fileId) : undefined;
+    const fileId = only?.id ?? attrs.fileId;
+    const file = only ?? (fileId ? files.get(fileId) : undefined);
     const sourcePath = imageOfRegion(face.absPath);
 
     if (!file || !sourcePath || !isBox(attrs.faceBox) || !Number.isFinite(file.attrs.width) || !Number.isFinite(file.attrs.height)) {
       stats.skippedInvalid++;
+      // A lost crop nothing can cut again goes, so `face-crops-scan` does not find it for ever.
+      if (missing && !dryRun) await removeLostCrop(cmd, face.absPath);
       if (verbose) await cmd.writeLn(`skip invalid face geometry ${face.absPath}`);
       continue;
     }
@@ -224,7 +244,7 @@ regenerateFaceCrops.spec = {
     { name: 'limit', type: 'string' as const, description: `maximum face nodes to scan (default ${DEFAULT_LIMIT}, every face of --file)` },
     { name: 'after', type: 'string' as const, description: 'resume after the node id returned as nextAfter' },
     { name: 'file', type: 'path' as const, description: 'restrict the batch to one source image' },
-    { name: 'missing', type: 'bool' as const, description: 'cut the crops an interrupted write left without bytes, or never created, instead' },
+    { name: 'missing', type: 'bool' as const, description: 'cut the crops that were lost, that an interrupted write left without bytes, or that were never created, instead' },
     { name: 'dry-run', dryRun: true, type: 'bool' as const, description: 'report the crops without writing them' },
     { name: 'verbose', type: 'bool' as const, description: 'print each crop considered' },
   ],

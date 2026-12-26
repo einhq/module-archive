@@ -11,14 +11,19 @@
  * the shots of the category's usual day that year, days joined at home, a named place, a holiday
  * or a birthday, guests, or a person's edit. Everything else goes to its year's Everyday lane,
  * which splits into months, once and for good, above 400 items. A person's edits (`StagingEdit`) are
- * applied on every plan: cuts and joins as boundaries, dismissals as demotions, and assignments
- * last of all.
+ * applied on every plan: cuts and joins as boundaries, dismissals as demotions, and assignments last
+ * of all. Where two are about the same items, the later made holds: of cuts and joins, the last
+ * about a boundary; a dismissal says nothing of what a later join covers or a later cut parted; and
+ * an assignment lets go of the items a later join covers or a later dismissal names, and stays with
+ * the group it was made about when some of its photos leave (`applyAssigns`). Cuts and joins are
+ * placed by when the photos they name were taken, so that they last when those have left
+ * (`boundariesOf`).
  *
  * The timeline falls into segments: runs of items no pause of more than two days breaks, joined
  * where they share a local day or a person joined across one. No rule looks across a segment's
  * edge, so a segment is planned the same alone as with the rest of the category, given each year's
  * usual day. That is what lets the organizer plan part of a category (`PlanContext.seedFolders`,
- * `dayShots`, `loose`) and get the groups a plan of the whole would give.
+ * `dayShots`, `lanes`) and get the groups a plan of the whole would give.
  */
 import type { GroupKind, SignificanceReason, StagingEdit } from '@archive/staging/api';
 import { baselineOf, type Cluster, type ClusterItem, clusterMedia, compareItems, dayOf, mergeHomeDays, rollupClusters, shotsOf } from '@archive/staging/cluster';
@@ -77,6 +82,16 @@ export type PlannedGroup = {
 export type PlanContext = {
   /** The live edits of the category, oldest first. */
   edits: StagingEdit[];
+  /**
+   * The capture instant (ms) of the files cuts and joins name, by id, for those not among the
+   * items; absent, the one the edit was made with counts.
+   */
+  times?: ReadonlyMap<string, number>;
+  /**
+   * When each edit was made, as the id of its journal entry, which sorts with node ids by time: a cut
+   * or a join makes nothing a group that holds only photos newer than it. One not here counts for all.
+   */
+  made?: ReadonlyMap<StagingEdit, string>;
   folders: ReadonlyMap<string, PlanFolder>;
   /** Home on a local day; none means nothing that day is away. */
   home?: (day: string) => Geo | undefined;
@@ -297,28 +312,236 @@ const laneGroup = (kind: GroupKind, key: string, items: PlanItem[], lane: LaneLa
 
 // ── edits ───────────────────────────────────────────────────────────────────
 
-/** The live edits taken apart by what they do. */
+/** The live edits taken apart by what they do, each with its place in the order they were made (`at`). */
 type EditSets = {
-  cutAfter: Set<string>;
-  joins: { first: string; last: string; bounded: boolean }[];
-  dismissals: Set<string>[];
-  assigns: { items: string[]; with: string }[];
+  boundaries: { at: number; edit: Extract<StagingEdit, { op: 'cut' | 'join' }> }[];
+  dismissals: Dismissal[];
+  assigns: Assign[];
 };
 
+/** An assignment: its items, and the photos whose group they go to (`groupOfAnchors`). */
+type Assign = { at: number; items: string[]; anchors: string[] };
+
+type Dismissal = { at: number; members: Set<string> };
+
 const editSets = (edits: StagingEdit[]): EditSets => {
-  const sets: EditSets = { cutAfter: new Set(), joins: [], dismissals: [], assigns: [] };
-  for (const edit of edits) {
-    if (edit.op === 'cut') sets.cutAfter.add(edit.after);
-    else if (edit.op === 'join') sets.joins.push({ first: edit.first, last: edit.last, bounded: edit.bounded === true });
-    else if (edit.op === 'dismiss') sets.dismissals.push(new Set(edit.members));
-    else sets.assigns.push({ items: edit.items, with: edit.with });
-  }
+  const sets: EditSets = { boundaries: [], dismissals: [], assigns: [] };
+  edits.forEach((edit, at) => {
+    if (edit.op === 'cut' || edit.op === 'join') sets.boundaries.push({ at, edit });
+    else if (edit.op === 'dismiss') sets.dismissals.push({ at, members: new Set(edit.members) });
+    else sets.assigns.push({ at, items: edit.items, anchors: [edit.with, ...edit.others ?? []] });
+  });
   return sets;
 };
 
-/** Whether a person said `members` are not a group: at least 80% of them in one dismissal. */
-const dismissed = (members: PlanItem[], dismissals: Set<string>[]): boolean =>
-  dismissals.some((set) => members.filter((item) => set.has(item.id)).length >= DISMISS_SHARE * members.length);
+/** Whether the edit at `at` was made before the one `latest` keeps for `key`, if it keeps one. */
+const overruled = <K>(at: number, latest: ReadonlyMap<K, number>, key: K): boolean => (latest.get(key) ?? -1) > at;
+
+/** Those of `ids` that the last of `assigns` about them put with photos mostly not among `ids`. */
+const takenOut = (ids: ReadonlySet<string>, assigns: Assign[]): Set<string> => {
+  const out = new Set<string>();
+  for (const { items, anchors } of assigns) {
+    const own = items.filter((id) => ids.has(id));
+    if (own.length === 0) continue;
+    const elsewhere = anchors.filter((id) => ids.has(id)).length * 2 <= anchors.length;
+    for (const id of own) {
+      if (elsewhere) out.add(id);
+      else out.delete(id);
+    }
+  }
+  return out;
+};
+
+/**
+ * Whether a person said `members` are not a group: at least 80% of them in one dismissal, where one
+ * a join made after it covers (`joinedAt`, the last join over each item) is not in it. Photos the
+ * dismissal does not name because an assignment had taken them elsewhere, or has since, are not
+ * counted, whatever became of the assignment later: what was left was the group it was about. That
+ * takes photos it names that were there, not ones it names as part of the group they were moved into.
+ */
+const dismissed = (members: PlanItem[], dismissals: Dismissal[], assigns: Assign[], joinedAt: ReadonlyMap<string, number> = new Map()): boolean => {
+  const ids = new Set(members.map((item) => item.id));
+  let now: Set<string> | undefined;
+  return dismissals.some(({ at, members: named }) => {
+    const covered = members.filter((item) => named.has(item.id) && !overruled(at, joinedAt, item.id)).length;
+    if (covered === 0) return false;
+    if (covered >= DISMISS_SHARE * members.length) return true;
+    const then = takenOut(ids, assigns.filter((assign) => assign.at < at));
+    const there = members.filter(({ id }) => named.has(id) && !then.has(id) && !overruled(at, joinedAt, id)).length;
+    if (there === 0) return false;
+    const since = now ??= takenOut(ids, assigns);
+    const away = members.filter(({ id }) => !named.has(id) && !overruled(at, joinedAt, id) && (since.has(id) || then.has(id))).length;
+    return there >= DISMISS_SHARE * (members.length - away);
+  });
+};
+
+/** When an edit was made that does not say: after every item. */
+const ALWAYS = '\uffff';
+
+/** A place on the timeline, in `compareItems` order: an instant, and the id of the file that was or is there. */
+type Mark = { path: string; id: string; timeMs: number };
+
+/** What lies on one side of a cut: its first and last file. */
+type Side = { first: Mark; last: Mark };
+
+/** A cut by a person, just before or just after `at`; `before` and `after` are the sides recorded with it. */
+type Cut = { made: string; order: number; at: Mark; side: 'before' | 'after'; recorded: boolean; before?: Side; after?: Side; run?: 'before' | 'after' };
+
+/** When a piece was last cut (`made`), and the place among the edits of the last cut that made it; -1 for a bounded join, whose outside is what the person left behind. */
+type Piece = { made: string; parted: number };
+
+/** What a person's cuts and joins say of the boundaries of a timeline, each boundary by the index of the item after it. */
+type Boundaries = {
+  /** Always cut, within a segment. */
+  cut: Set<number>;
+  /** Never cut. */
+  keep: Set<number>;
+  /** Every boundary a join covers, cut again since or not. */
+  joined: Set<number>;
+  /** `cut` (across a pause that ends a segment too) and `keep` by the id of the item before the boundary. */
+  cutAfter: Set<string>;
+  keepAfter: Set<string>;
+  /**
+   * The items a piece a person cut begins with, and those one ends with, each with when it was last
+   * cut (`PlanContext.made`): a group that does, and holds an older item, is the person's.
+   */
+  opens: Map<string, Piece>;
+  closes: Map<string, Piece>;
+  /** The last join over each item one covers, by its place among the edits. */
+  joinedAt: Map<string, number>;
+  /** The last join over each item one lifted out of its group (`bounded`). */
+  liftedAt: Map<string, number>;
+  /** Those joined that are older than their join: what a person joined. */
+  ownJoined: Set<string>;
+};
+
+/**
+ * The boundaries of `sorted` under the cuts and joins `edits`, oldest first. An edit is placed by
+ * when its files were taken, so it holds with any of them gone: a file among the items is where it
+ * is, another where `times` or the edit has it, and an edit that names one known to neither says
+ * nothing.
+ *
+ * What an edit says of an item depends only on the items no more than `SEGMENT_GAP_MS` or a join
+ * away, so a plan of whole segments and whole joins finds what a plan of the category would.
+ */
+const boundariesOf = (sorted: PlanItem[], edits: EditSets['boundaries'], ctx: Pick<PlanContext, 'times' | 'made'>): Boundaries => {
+  const position = new Map(sorted.map((item, i) => [item.id, i]));
+  // Every run joined, by which what a cut reaches is told whatever part is planned; and those that still hold.
+  const joins: Side[] = [];
+  const live: Side[] = [];
+  const [joinedAt, liftedAt, ownJoined] = [new Map<string, number>(), new Map<string, number>(), new Set<string>()];
+  let cuts: Cut[] = [];
+  const madeOf = (edit: StagingEdit): string => ctx.made?.get(edit) ?? ALWAYS;
+  /** The number of items before `mark`, or up to and with it. */
+  const indexOf = (mark: Mark, withIt: boolean): number => {
+    let [lo, hi] = [0, sorted.length];
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      const order = compareItems(sorted[mid], mark);
+      if (order < 0 || (withIt && order === 0)) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  const covers = (join: Side, mark: Mark): boolean => compareItems(join.first, mark) <= 0 && compareItems(mark, join.last) <= 0;
+  for (const { at: order, edit } of edits) {
+    const markOf = (id: string): Mark | undefined => {
+      const at = position.get(id);
+      const timeMs = at !== undefined ? sorted[at].timeMs : ctx.times?.get(id) ?? Date.parse(edit.times?.[id] ?? '');
+      return Number.isFinite(timeMs) ? { path: '', id, timeMs } : undefined;
+    };
+    const sideOf = (ids: [string, string] | undefined): Side | undefined => {
+      const [first, last] = [ids && markOf(ids[0]), ids && markOf(ids[1])];
+      return first && last && { first, last };
+    };
+    const [before, after] = [sideOf(edit.sides?.before), sideOf(edit.sides?.after)];
+    const recorded = edit.sides !== undefined;
+    if (edit.op === 'cut') {
+      const at = markOf(edit.after);
+      if (at) cuts.push({ made: madeOf(edit), order, at, side: 'after', recorded, before, after });
+      continue;
+    }
+    const ends = [markOf(edit.first), markOf(edit.last)];
+    if (!ends[0] || !ends[1]) continue;
+    const [first, last] = (ends as Mark[]).sort(compareItems);
+    const run = { first, last };
+    // The latest edit about a boundary holds: a cut this run covers is over.
+    cuts = cuts.filter((cut) => !covers(run, cut.at) || compareItems(cut.at, cut.side === 'after' ? last : first) === 0);
+    const made = madeOf(edit);
+    joins.push(run);
+    // With none of the photos it was made about left, it says nothing of those that came since.
+    const inRun = sorted.slice(indexOf(first, false), indexOf(last, true));
+    const own = inRun.filter((item) => item.id < made);
+    if (own.length > 0) {
+      live.push(run);
+      for (const item of inRun) joinedAt.set(item.id, order);
+      if (edit.bounded) { for (const item of inRun) liftedAt.set(item.id, order); }
+      for (const item of own) ownJoined.add(item.id);
+    }
+    if (edit.bounded) {
+      cuts.push({ made, order: -1, at: first, side: 'before', recorded, before, after: run, run: 'after' }, {
+        made,
+        order: -1,
+        at: last,
+        side: 'after',
+        recorded,
+        before: run,
+        after,
+        run: 'before',
+      });
+    }
+  }
+
+  const near = (a: Mark | PlanItem, b: Mark): boolean => Math.abs(a.timeMs - b.timeMs) <= SEGMENT_GAP_MS || joins.some((join) => covers(join, a as Mark) && covers(join, b));
+
+  const mark = (marks: Map<string, Piece>, item: PlanItem, made: string, parted: number): void => {
+    const was = marks.get(item.id);
+    marks.set(item.id, { made: was && was.made > made ? was.made : made, parted: Math.max(was?.parted ?? -1, parted) });
+  };
+
+  const out: Boundaries = {
+    cut: new Set(),
+    keep: new Set(),
+    joined: new Set(),
+    cutAfter: new Set(),
+    keepAfter: new Set(),
+    opens: new Map(),
+    closes: new Map(),
+    joinedAt,
+    liftedAt,
+    ownJoined,
+  };
+  for (const join of live) for (let i = indexOf(join.first, false) + 1; i < indexOf(join.last, true); i++) out.joined.add(i);
+  for (const i of out.joined) out.keep.add(i);
+  for (const { made, order, at, side, recorded, before, after, run } of cuts) {
+    const i = indexOf(at, side === 'after');
+    const [left, right] = [sorted.at(i - 1), sorted.at(i)];
+    const inside = i > 0 && i < sorted.length;
+    // Across a pause that ends a segment there is a boundary already.
+    const within = inside && (out.joined.has(i) || right!.timeMs - left!.timeMs <= SEGMENT_GAP_MS);
+    if (within) out.cut.add(i);
+    if (inside) {
+      out.cutAfter.add(left!.id);
+      out.keep.delete(i);
+    }
+    // The pieces either side are the person's, as long as the cut was not at such a pause, and what
+    // it did not cut (`before`, `after`) is not. An edit that does not say what it cut counts for
+    // the items next to it.
+    if (recorded) {
+      const between = before !== undefined && after !== undefined && near(before.last, after.first);
+      if (i > 0 && before && (between || run === 'before') && compareItems(left!, before.first) >= 0 && near(left!, at)) mark(out.closes, left!, made, order);
+      if (i < sorted.length && after && (between || run === 'after') && compareItems(right!, after.last) <= 0 && near(right!, at)) mark(out.opens, right!, made, order);
+    } else if (position.has(at.id)) {
+      if (within) mark(out.closes, left!, made, order);
+      if (within) mark(out.opens, right!, made, order);
+    } else {
+      if (i > 0 && near(left!, at)) mark(out.closes, left!, made, order);
+      if (i < sorted.length && near(right!, at)) mark(out.opens, right!, made, order);
+    }
+  }
+  for (const i of out.keep) out.keepAfter.add(sorted[i - 1].id);
+  return out;
+};
 
 // ── the timeline ────────────────────────────────────────────────────────────
 
@@ -337,8 +560,8 @@ const placeOf = (cluster: Cluster): Geo | undefined => cluster.centroid && (clus
 
 /**
  * The segments of the timeline items `sorted` (in `compareItems` order): runs no pause over
- * `SEGMENT_GAP_MS` breaks, and none inside a run a person joined (`joined`, by index), each joined
- * with every segment between it and another sharing a local day.
+ * `SEGMENT_GAP_MS` breaks, and none inside a run a person joined (`joined`, by index), cut again
+ * since or not, each joined with every segment between it and another sharing a local day.
  */
 const segmentsOf = (sorted: PlanItem[], joined: ReadonlySet<number>): Segment[] => {
   const merged: { from: number; to: number; days: Set<string> }[] = [];
@@ -368,44 +591,24 @@ const segmentsOf = (sorted: PlanItem[], joined: ReadonlySet<number>): Segment[] 
  * Plan the timeline: parts, rolled up into events and trips, days at home joined where they share
  * something; each kept when significant against its year's usual day (counted over these items'
  * days and the others `ctx.dayShots` gives), else its items left for the Everyday lanes. Also
- * answers each year's usual day, and the shots of these items' days and their segments.
+ * answers each year's usual day, the shots of these items' days, their segments, and the last join
+ * over each item a join covers, and over each one lifted out of its group.
  */
 const planTimeline = (
   items: PlanItem[],
   ctx: PlanContext,
   edits: EditSets,
-): { kept: PlannedGroup[]; loose: PlanItem[]; baselines: Record<string, number>; dayShots: Map<string, number>; segments: Segment[] } => {
+): {
+  kept: PlannedGroup[];
+  loose: PlanItem[];
+  baselines: Record<string, number>;
+  dayShots: Map<string, number>;
+  segments: Segment[];
+  joinedAt: Map<string, number>;
+  liftedAt: Map<string, number>;
+} => {
   const sorted = items.toSorted(compareItems);
-  const position = new Map(sorted.map((item, i) => [item.id, i]));
-  // A person's cut is a boundary within a segment: across a pause that ends one there is a boundary
-  // already, and what lies beyond it is no part of the group either side.
-  const within = (i: number): boolean => i > 0 && i < sorted.length && sorted[i].timeMs - sorted[i - 1].timeMs <= SEGMENT_GAP_MS;
-  const cut = new Set<number>();
-  for (const id of edits.cutAfter) {
-    const at = position.get(id);
-    if (at !== undefined && within(at + 1)) cut.add(at + 1);
-  }
-  const keep = new Set<number>();
-  const keepAfter = new Set<string>();
-  for (const join of edits.joins) {
-    const [first, last] = [position.get(join.first), position.get(join.last)];
-    if (first === undefined || last === undefined) continue;
-    const [from, to] = [Math.min(first, last), Math.max(first, last)];
-    for (let i = from + 1; i <= to; i++) {
-      keep.add(i);
-      keepAfter.add(sorted[i - 1].id);
-    }
-    if (join.bounded) {
-      if (within(from)) {
-        cut.add(from);
-        edits.cutAfter.add(sorted[from - 1].id);
-      }
-      if (within(to + 1)) {
-        cut.add(to + 1);
-        edits.cutAfter.add(sorted[to].id);
-      }
-    }
-  }
+  const { cut, cutAfter, keep, keepAfter, joined, opens, closes, joinedAt, liftedAt, ownJoined } = boundariesOf(sorted, edits.boundaries, ctx);
 
   const dayShots = dayShotsOf(sorted);
   const byYear = new Map<string, number[]>();
@@ -435,7 +638,7 @@ const planTimeline = (
 
   const home = ctx.home ?? (() => undefined);
   const parts = clusterMedia(sorted, { gapMs: GAP_MS, splitMeters: SPLIT_METERS, adaptive: true, cut, keep });
-  const rolled = rollupClusters(parts, { home, splitMeters: SPLIT_METERS, cutAfter: edits.cutAfter, keepAfter });
+  const rolled = rollupClusters(parts, { home, splitMeters: SPLIT_METERS, cutAfter, keepAfter });
   const evidence = (a: Cluster, b: Cluster): boolean => {
     const ga = guestsIn(a);
     if ([...guestsIn(b)].some((p) => ga.has(p))) return true;
@@ -448,17 +651,17 @@ const planTimeline = (
     const apart = pa && pb ? haversineMeters(pa.lat, pa.lng, pb.lat, pb.lng) > SAME_PLACE_METERS : false;
     return !apart && ownReason(a) !== undefined && ownReason(b) !== undefined;
   };
-  const clusters = mergeHomeDays(rolled, { evidence, cutAfter: edits.cutAfter });
+  const clusters = mergeHomeDays(rolled, { evidence, cutAfter });
 
   const kept: PlannedGroup[] = [];
   const loose: PlanItem[] = [];
   for (const cluster of clusters) {
     const members = cluster.items as PlanItem[];
-    const first = position.get(members[0].id)!;
-    const last = position.get(members[members.length - 1].id)!;
-    const edited = cut.has(first) || cut.has(last + 1) || [...keep].some((i) => i > first && i <= last);
+    const marks = [opens.get(members[0].id), closes.get(members[members.length - 1].id)].flatMap((mark) => mark ?? []);
+    const edited = marks.some(({ made }) => members.some((item) => item.id < made)) || members.some((item) => ownJoined.has(item.id));
     const reason = ownReason(cluster) ?? (edited ? 'edited' : undefined);
-    if (!reason || dismissed(members, edits.dismissals)) {
+    const parted = Math.max(-1, ...marks.map((mark) => mark.parted));
+    if (!reason || dismissed(members, edits.dismissals.filter(({ at }) => at > parted), edits.assigns, joinedAt)) {
       loose.push(...members);
       continue;
     }
@@ -470,7 +673,7 @@ const planTimeline = (
       significance: { reason, baseline: baselines[dayOf(members[0]).slice(0, 4)] ?? 1 },
     });
   }
-  return { kept, loose, baselines, dayShots, segments: segmentsOf(sorted, keep) };
+  return { kept, loose, baselines, dayShots, segments: segmentsOf(sorted, joined), joinedAt, liftedAt };
 };
 
 // ── the plan ────────────────────────────────────────────────────────────────
@@ -486,14 +689,14 @@ const folderNamesOf = (item: PlanItem, folders: ReadonlyMap<string, PlanFolder>)
 /**
  * The seeds of `items`: each folder below a batch (two or more levels under the category), or
  * titled by an import, holding at least three items, whose name a person gave it. A seed a person
- * dismissed is none.
+ * dismissed is none, whatever was made of its items since: those are groups of the timeline.
  */
-const findSeeds = (items: PlanItem[], ctx: PlanContext, dismissals: Set<string>[]): Map<string, PlanItem[]> => {
+const findSeeds = (items: PlanItem[], ctx: PlanContext, edits: EditSets): Map<string, PlanItem[]> => {
   const byFolder = new Map<string, PlanItem[]>();
   for (const item of items) pushTo(byFolder, item.folderId, item);
   const seeds = new Map<string, PlanItem[]>();
   for (const [folderId, inFolder] of byFolder) {
-    const seed = ctx.seedFolders ? ctx.seedFolders.has(folderId) : isSeed(ctx.folders.get(folderId), inFolder, dismissals);
+    const seed = ctx.seedFolders ? ctx.seedFolders.has(folderId) : isSeed(ctx.folders.get(folderId), inFolder, edits);
     if (seed) seeds.set(folderId, inFolder);
   }
   return seeds;
@@ -503,11 +706,11 @@ const findSeeds = (items: PlanItem[], ctx: PlanContext, dismissals: Set<string>[
 export const isNameable = (folder: PlanFolder): boolean => folder.title !== undefined || (folder.depth >= 2 && !isMachineName(folder.name));
 
 /** Whether `folder`, holding the items `inFolder` (all of them a plan has), is a seed (`findSeeds`). */
-const isSeed = (folder: PlanFolder | undefined, inFolder: PlanItem[], dismissals: Set<string>[]): boolean =>
-  folder !== undefined && inFolder.length >= SEED_MIN && isNameable(folder) && !dismissed(inFolder, dismissals);
+const isSeed = (folder: PlanFolder | undefined, inFolder: PlanItem[], { dismissals, assigns }: EditSets): boolean =>
+  folder !== undefined && inFolder.length >= SEED_MIN && isNameable(folder) && !dismissed(inFolder, dismissals, assigns);
 
 /** Whether `folder`, holding the items `inFolder` (all of them a plan has), is a seed under the live edits `edits`. */
-export const isSeedFolder = (folder: PlanFolder, inFolder: PlanItem[], edits: StagingEdit[]): boolean => isSeed(folder, inFolder, editSets(edits).dismissals);
+export const isSeedFolder = (folder: PlanFolder, inFolder: PlanItem[], edits: StagingEdit[]): boolean => isSeed(folder, inFolder, editSets(edits));
 
 /**
  * Which part of a plan an item (not in a seed) falls to: a clutter lane, the timeline, a period
@@ -533,7 +736,7 @@ export const planCategory = (items: PlanItem[], ctx: PlanContext): Plan => {
   const edits = editSets(ctx.edits);
   const groups: PlannedGroup[] = [];
 
-  const seeds = findSeeds(items, ctx, edits.dismissals);
+  const seeds = findSeeds(items, ctx, edits);
   for (const [folderId, members] of seeds) {
     const folder = ctx.folders.get(folderId)!;
     // Those with an instant in time order, then the others by name: an order whatever the items came in.
@@ -572,7 +775,7 @@ export const planCategory = (items: PlanItem[], ctx: PlanContext): Plan => {
   }
   groups.push(...folderLanes('period', period, ctx.folders), ...folderLanes('undated', undated, ctx.folders));
 
-  applyAssigns(groups, edits.assigns);
+  applyAssigns(groups, edits, planned);
   return {
     groups: groups.filter((group) => group.items.length > 0),
     granularity,
@@ -584,18 +787,41 @@ export const planCategory = (items: PlanItem[], ctx: PlanContext): Plan => {
 };
 
 /**
- * Move the items each assignment names into the group holding its `with`, oldest assignment first:
- * an item a person put with another stays with it. An assignment whose `with` is in no group does
- * nothing.
+ * Which group photos put with `anchors` go to, `groupOf` telling the one each is in: that of the
+ * first whose group holds more than a third of those in any, so that a group split stays with its
+ * first part and one photo gone to another day or folder is not followed; else the one with most.
  */
-const applyAssigns = (groups: PlannedGroup[], assigns: { items: string[]; with: string }[]): void => {
+export const groupOfAnchors = <G>(anchors: string[], groupOf: (id: string) => G | undefined): G | undefined => {
+  const counts = new Map<G, number>();
+  let total = 0;
+  for (const id of anchors) {
+    const group = groupOf(id);
+    if (group === undefined) continue;
+    counts.set(group, (counts.get(group) ?? 0) + 1);
+    total++;
+  }
+  const found = [...counts];
+  return (found.find(([, count]) => count * 3 > total) ?? found.sort(([, a], [, b]) => b - a)[0])?.[0];
+};
+
+/**
+ * Move the items each assignment names into the group they were put in, oldest assignment first:
+ * the one its anchors are in (`groupOfAnchors`). An anchor does not count when it is filed or
+ * discarded, or held by a group a person pinned, or when a later new group (`liftedAt`) or
+ * dismissal took it; with none left the assignment does nothing. It lets go of an item that a join
+ * (`joinedAt`) or a dismissal made after it is about.
+ */
+const applyAssigns = (groups: PlannedGroup[], { assigns, dismissals }: EditSets, { joinedAt, liftedAt }: Pick<Boundaries, 'joinedAt' | 'liftedAt'>): void => {
   if (assigns.length === 0) return;
+  const dismissedAt = new Map<string, number>();
+  for (const { at, members } of dismissals) for (const id of members) dismissedAt.set(id, at);
   const holder = new Map<string, PlannedGroup>();
   for (const group of groups) for (const item of group.items) holder.set(item.id, group);
   for (const assign of assigns) {
-    const into = holder.get(assign.with);
+    const into = groupOfAnchors(assign.anchors, (id) => overruled(assign.at, liftedAt, id) || overruled(assign.at, dismissedAt, id) ? undefined : holder.get(id));
     if (!into) continue;
     for (const id of assign.items) {
+      if (overruled(assign.at, joinedAt, id) || overruled(assign.at, dismissedAt, id)) continue;
       const from = holder.get(id);
       if (!from || from === into) continue;
       const index = from.items.findIndex((item) => item.id === id);

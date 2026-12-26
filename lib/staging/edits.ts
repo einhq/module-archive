@@ -8,11 +8,11 @@
  *
  * | verb                    | now                                           | from then on                                                    |
  * | ----------------------- | --------------------------------------------- | --------------------------------------------------------------- |
- * | `split <g> --at <f>`    | `f` and the members after it make a new group | a cut before the first of them (a seed: both pieces pinned)      |
- * | `regroup <g> <f>…`      | the files move into `g`                       | they go with `g`'s members                                      |
- * | `regroup --new <f>…`    | the files make a new group                    | a run bounded both sides, when nothing else lies between; else pinned |
- * | `merge <keep> <other>…` | the others' members move into `keep`          | no cut inside them, when nothing else lies between; else pinned |
- * | `delete <g>`            | its members go to their lanes                 | no group of mostly them is one                                  |
+ * | `split <g> --at <f>`    | `f` and the members after it make a new group | a cut before the first of them, until a later merge over it (a seed, a group pinned or changed by hand, or photos moved in at the cut or parted from those they went with: both pieces pinned) |
+ * | `regroup <g> <f>…`      | the files move into `g`                       | they go with `g`'s members, until a new group, merge or delete of them |
+ * | `regroup --new <f>…`    | the files make a new group                    | a run bounded both sides, when they are a run of the timeline (`isRun`); else pinned |
+ * | `merge <keep> <other>…` | the others' members move into `keep`          | no cut inside them but one made later, when they are a run of the timeline; else pinned |
+ * | `delete <g>`            | its members go to their lanes                 | no group of mostly them is one, but those a new group, merge or split makes later |
  * | `rename <g> <name>`     | its name, locked                              | —                                                               |
  * | `pin <g> [--off]`       | it is pinned, or not                          | —                                                               |
  *
@@ -24,12 +24,12 @@
  * `regroup`. A group named with its member key (`--expect`) is edited only while its key is still
  * that one; one the organizer changed since is answered in `changed`.
  */
-import type { GroupSnapshot, StagingEdit, StagingEditResult } from '@archive/staging/api';
+import type { GroupSnapshot, StagingEdit, StagingEditPlace, StagingEditResult } from '@archive/staging/api';
 import type { Command } from '@ein/client';
 import { basename, dirname } from '@std/path';
 import { withAlbumLock } from '@archive/media/album-lock';
 import { carryMediaStacks, indexAlbumMediaStacks, MEDIA_STACKS_ATTR, type MediaStackSource, mediaStackSource, parseAlbumMediaStacks } from '@archive/media/media-stacks';
-import { AUTO_ORIGIN, type AutoAlbumMeta, COVER_LINK_NAME, groupSpec, memberKeyOf, memberLinkSpecs, toggleMembers } from '@archive/staging/auto-album';
+import { AUTO_ORIGIN, type AutoAlbumMeta, COVER_LINK_NAME, groupSpec, isUserEdited, memberKeyOf, memberLinkSpecs, toggleMembers } from '@archive/staging/auto-album';
 import { type CategoryEntry, readCategories } from '@archive/staging/category';
 import { compareItems } from '@archive/staging/cluster';
 import { createJournalEntry, finishJournalEntry, liveEdits } from '@archive/staging/journal';
@@ -37,7 +37,8 @@ import { withCategoryLock } from '@archive/staging/lock';
 import { leaveGroups, snapshotGroups } from '@archive/staging/membership';
 import { formatDates } from '@archive/staging/naming';
 import { idsAt } from '@archive/staging/nodes-at';
-import { fileIntoLanes, type FileRow } from '@archive/staging/organizer';
+import { allOnTimeline, fileIntoLanes, type FileRow } from '@archive/staging/organizer';
+import { groupOfAnchors } from '@archive/staging/strategy';
 import { categoryAlbumsPath, isStagingGroup, parseStagedPath, stagedPlace, stagingRoots } from '@archive/staging/paths';
 import { naturalCompare } from '@archive/staging/strategy';
 
@@ -46,6 +47,13 @@ type Access = Command['access'];
 
 /** The kinds that are lanes, which are not split, merged or deleted. */
 const LANES = new Set(['loose', 'clutter', 'undated']);
+
+/** Photos an edit records beside those it names, at most. */
+const EDIT_SAMPLE = 9;
+
+/** Members of a group an assignment records to stay with, at most: of a lane, whose members are of many days, only a few. */
+const ANCHORS = 50;
+const LANE_ANCHORS = 5;
 
 /** Files one `regroup` moves at most. */
 export const REGROUP_MAX = 2_000;
@@ -61,6 +69,8 @@ type Group = {
   name: string;
   links: { name: string; target: string; id: string }[];
   cover?: string;
+  /** Whether a person holds it as it is (`isUserEdited`): pinned, or changed by hand since the last run. */
+  edited: boolean;
 };
 
 /** Whose category an edit is in. */
@@ -101,6 +111,7 @@ const readGroup = async (vfs: Vfs, access: Access, path: string, place: Place): 
     meta: node.attrs.autoAlbum,
     name: typeof node.attrs.name === 'string' && node.attrs.name ? node.attrs.name : basename(path),
     links: links.flatMap((link) => ids.has(link.target) ? [{ ...link, id: ids.get(link.target)! }] : []),
+    edited: isUserEdited(node.attrs, links.map((link) => ids.get(link.target))),
     cover: children.find((child) => child.name === COVER_LINK_NAME)?.node.props.softlink,
   };
 };
@@ -130,7 +141,29 @@ const readOrdered = async (vfs: Vfs, access: Access, members: { id: string; targ
 };
 
 /** Whether a member is dated to the day or finer, as the timeline wants it. */
-const onTimeline = (member: Member): boolean => !!member.attrs.takenAtUtc && /^\d{4}-\d{2}-\d{2}/.test(member.attrs.takenAt ?? member.attrs.takenAtUtc);
+const onTimeline = (member: Member): boolean =>
+  Number.isFinite(Date.parse(member.attrs.takenAtUtc ?? '')) && /^\d{4}-\d{2}-\d{2}/.test(member.attrs.takenAt ?? member.attrs.takenAtUtc!);
+
+/**
+ * Where an edit is made, as it records it: the pieces its boundary parts, or the groups it takes a
+ * run out of (`before`, `after`, each in time order), and when the photos `named` and those pieces'
+ * first and last were taken, by which the edit lasts when they leave the category; with them a few of
+ * the photos it is about (`among`), evenly spread.
+ */
+const placeOfEdit = (named: Member[], before: Member[], after: Member[], among: Member[]): StagingEditPlace => {
+  const sideOf = (piece: Member[]): [Member, Member] | undefined => {
+    const dated = piece.filter(onTimeline);
+    return dated.length > 0 ? [dated[0], dated[dated.length - 1]] : undefined;
+  };
+  const [left, right] = [sideOf(before), sideOf(after)];
+  const dated = among.filter(onTimeline);
+  const few = dated.filter((_, i) => i % Math.ceil(dated.length / EDIT_SAMPLE) === 0);
+  const marks = [...named.filter(onTimeline), ...left ?? [], ...right ?? [], ...few];
+  return {
+    times: Object.fromEntries(marks.map((member) => [member.id, new Date(member.attrs.takenAtUtc!).toISOString()])),
+    sides: { ...(left ? { before: [left[0].id, left[1].id] } : {}), ...(right ? { after: [right[0].id, right[1].id] } : {}) },
+  };
+};
 
 /** The first of `base`, `base-2`, `base-3`… with no node in `albumsPath`. */
 const freeSlug = async (vfs: Vfs, access: Access, albumsPath: string, base: string): Promise<string> => {
@@ -251,7 +284,9 @@ const addMembers = async (
  * `staging split <group> --at <file>`: `file` and the members after it, in time order, become a
  * new group, named `name` or by their dates. When `file` is the front of a stack, the cut is before
  * the earliest photo of the stack, so it stays whole. The organizer keeps the cut from then on, and
- * both pieces count as a person's; a seed splits into two pinned groups.
+ * both pieces count as a person's. A seed, or a group pinned or changed by hand, splits into two pinned groups, as
+ * does a group with a moved-in photo right before or after the cut, or one parted from the photo it was put with: a cut
+ * would fall elsewhere in time, in another group maybe, and the photo go back to the other piece.
  */
 export const splitGroup = async (cmd: Command, path: string, at: string, options: { name?: string; expect?: string[] } = {}): Promise<StagingEditResult> => {
   const place = await placeOf(cmd, path);
@@ -275,7 +310,21 @@ export const splitGroup = async (cmd: Command, path: string, at: string, options
     }
     const piece = ordered.slice(index);
     const seed = group.meta.kind === 'seed';
-    const edit: StagingEdit | undefined = seed ? undefined : { category: place.category.name, op: 'cut', after: ordered[index - 1].id };
+    const before = ordered[index - 1].id;
+    const pieceIds = new Set(piece.map((member) => member.id));
+    const restIds = new Set(ordered.slice(0, index).map((member) => member.id));
+    const pin = seed || group.edited || (await liveEdits(vfs, cmd.access, place.user, place.category.name)).some((each) => {
+      if (each.op !== 'assign') return false;
+      if (each.items.includes(before) || each.items.includes(piece[0].id)) return true;
+      const side = groupOfAnchors([each.with, ...each.others ?? []], (id) => [pieceIds, restIds].find((ids) => ids.has(id)));
+      return side !== undefined && each.items.some((id) => (side === pieceIds ? restIds : pieceIds).has(id));
+    });
+    const edit: StagingEdit | undefined = pin ? undefined : {
+      category: place.category.name,
+      op: 'cut',
+      after: before,
+      ...placeOfEdit([ordered[index - 1]], ordered.slice(0, index), piece, ordered),
+    };
     const name = options.name?.trim() || datesName(piece, `${group.name} (2)`);
     return await journaled(cmd, place, `Split “${group.name}”`, piece.length, [snapshotOf(group)], edit, async () => {
       await leaveGroups(vfs, cmd.access, piece.map((member) => member.path), place.albumsPath);
@@ -283,13 +332,14 @@ export const splitGroup = async (cmd: Command, path: string, at: string, options
       const meta = newMeta(group.meta.kind ?? 'event', piece, name, 'staging split', {
         significance: { reason: 'edited', baseline: 1 },
         ...(options.name?.trim() ? { nameLocked: true } : {}),
-        ...(seed ? { pinned: true, ...(group.meta.seed ? { seed: group.meta.seed } : {}) } : {}),
+        ...(pin ? { pinned: true } : {}),
+        ...(seed && group.meta.seed ? { seed: group.meta.seed } : {}),
         ...(group.meta.folderId ? { folderId: group.meta.folderId } : {}),
       });
       await vfs.createTree(cmd.access, place.albumsPath, [
         groupSpec(slug, { name, autoAlbum: meta, ...stacksAttr(sourcesOf([group]), piece) }, piece.map((member) => member.path), place.owner, piece[0].path),
       ]);
-      if (seed) {
+      if (pin) {
         const node = await vfs.get<{ autoAlbum: AutoAlbumMeta }>(cmd.access, path, { follow: false });
         await vfs.update(cmd.access, path, { attrs: { autoAlbum: { ...node.attrs.autoAlbum, pinned: true } } });
       }
@@ -297,6 +347,9 @@ export const splitGroup = async (cmd: Command, path: string, at: string, options
     });
   });
 };
+
+/** At most `count` of `ids`, spread evenly over them, the first among them. */
+const spread = (ids: string[], count: number): string[] => ids.length <= count ? ids : Array.from({ length: count }, (_, i) => ids[Math.floor(i * ids.length / count)]);
 
 /** The staged media `paths`, all of `place`'s category, with their ids and times, in time order. */
 const readFiles = async (cmd: Command, paths: string[], place: Place): Promise<Member[]> => {
@@ -348,8 +401,19 @@ const onlyThese = async (cmd: Command, place: Place, members: Member[]): Promise
 };
 
 /**
+ * Whether `members` (in time order) are a run of the timeline, which a join holds together: the
+ * organizer plans every one of them there (`allOnTimeline`), and nothing else is dated between them
+ * (`onlyThese`).
+ */
+const isRun = async (cmd: Command, place: Place, members: Member[]): Promise<boolean> =>
+  members.length > 0 && members.every(onTimeline) &&
+  await allOnTimeline(cmd.sys.vfs, cmd.access, place.category, members) &&
+  await onlyThese(cmd, place, members);
+
+/**
  * `staging regroup <group> <file>…`: the files leave the groups that hold them for `group`, and
- * stay with its members from then on. A group they leave empty is deleted.
+ * stay with its members from then on, until a new group, a merge or a delete of them. A group they
+ * leave empty is deleted.
  */
 export const regroupInto = async (cmd: Command, path: string, files: string[], options: { expect?: string[] } = {}): Promise<StagingEditResult> => {
   const place = await placeOf(cmd, path);
@@ -360,12 +424,16 @@ export const regroupInto = async (cmd: Command, path: string, files: string[], o
     if (options.expect?.length && group.meta.memberKey !== options.expect[0]) return refused([path]);
     const members = await readFiles(cmd, files, place);
     const moving = new Set(members.map((member) => member.id));
-    const anchor = group.links.find((link) => !moving.has(link.id));
-    if (!anchor) throw new Error(`${path} has no member of its own for the files to go with`);
+    const staying = group.links.map((link) => link.id).filter((id) => !moving.has(id));
+    if (staying.length === 0) throw new Error(`${path} has no member of its own for the files to go with`);
     const holders = await snapshotGroups(vfs, cmd.access, members.map((member) => member.path), place.albumsPath);
     const sources = await sourcesAt(vfs, cmd.access, holders.filter((holder) => holder.path !== path), place);
     const arriving = new Set(members.filter((member) => !group.links.some((link) => link.id === member.id)).map((member) => member.id));
-    const edit: StagingEdit = { category: place.category.name, op: 'assign', items: members.map((member) => member.id), with: anchor.id };
+    // Its own members before those moved into it, which leave when their move is undone.
+    const movedIn = new Set((await liveEdits(vfs, cmd.access, place.user, place.category.name)).flatMap((each) => each.op === 'assign' ? each.items : []));
+    const own = staying.filter((id) => !movedIn.has(id));
+    const [anchor, ...others] = spread(own.length > 0 ? own : staying, isLane(group.meta) ? LANE_ANCHORS : ANCHORS);
+    const edit: StagingEdit = { category: place.category.name, op: 'assign', items: members.map((member) => member.id), with: anchor, others };
     return await journaled(cmd, place, `${members.length} moved into “${group.name}”`, members.length, holders.filter((holder) => holder.path !== path), edit, async () => {
       const left = await leaveGroups(vfs, cmd.access, members.map((member) => member.path), place.albumsPath);
       await addMembers(
@@ -383,10 +451,30 @@ export const regroupInto = async (cmd: Command, path: string, files: string[], o
 };
 
 /**
+ * What the groups `holders` keep of their own right before `first` and right after `last`, when the
+ * run from the one to the other leaves them, each in time order. A lane's photos are no group, and
+ * a pinned group is no part of the timeline.
+ */
+const leftBeside = async (vfs: Vfs, access: Access, holders: GroupSnapshot[], place: Place, first: Member, last: Member): Promise<[Member[], Member[]]> => {
+  const key = (member: Member) => ({ path: member.path, id: member.id, timeMs: Date.parse(member.attrs.takenAtUtc!) });
+  let [before, after]: [Member[], Member[]] = [[], []];
+  for (const holder of holders) {
+    const group = await readGroup(vfs, access, holder.path, place);
+    if (isLane(group.meta) || group.meta.pinned) continue;
+    const members = (await readOrdered(vfs, access, group.links.map((link) => ({ id: link.id, target: link.target })))).filter(onTimeline);
+    const [earlier, later] = [members.filter((member) => compareItems(key(member), key(first)) < 0), members.filter((member) => compareItems(key(member), key(last)) > 0)];
+    // Of several groups the one that comes closest is next to the run.
+    if (earlier.length > 0 && (before.length === 0 || compareItems(key(earlier[earlier.length - 1]), key(before[before.length - 1])) > 0)) before = earlier;
+    if (later.length > 0 && (after.length === 0 || compareItems(key(later[0]), key(after[0])) < 0)) after = later;
+  }
+  return [before, after];
+};
+
+/**
  * `staging regroup --new <file>…`: the files leave their groups and make a new one, named `name`
- * or by their dates. When they are a run of the timeline — every indexed medium dated between the
- * first and the last is one of them — the organizer keeps them one group, bounded both sides;
- * otherwise the new group is pinned.
+ * or by their dates. When they are a run of the timeline (`isRun`) the organizer keeps them one
+ * group, bounded both sides; otherwise the new group is pinned: other media lie between them, or
+ * some are or may be planned elsewhere, as a named folder's photos and screenshots are, where no join holds them.
  */
 export const regroupNew = async (cmd: Command, files: string[], options: { name?: string } = {}): Promise<StagingEditResult> => {
   if (files.length === 0) throw new Error('name at least one staged file');
@@ -394,11 +482,20 @@ export const regroupNew = async (cmd: Command, files: string[], options: { name?
   const { vfs } = cmd.sys;
   return await withCategoryLock(place.albumsPath, async () => {
     const members = await readFiles(cmd, files, place);
-    const run = members.every(onTimeline) && await onlyThese(cmd, place, members);
+    const run = await isRun(cmd, place, members);
     const holders = await snapshotGroups(vfs, cmd.access, members.map((member) => member.path), place.albumsPath);
     const sources = await sourcesAt(vfs, cmd.access, holders, place);
+    const [first, last] = [members[0], members[members.length - 1]];
+    const beside: [Member[], Member[]] = run ? await leftBeside(vfs, cmd.access, holders, place, first, last) : [[], []];
     const edit: StagingEdit | undefined = run
-      ? { category: place.category.name, op: 'join', first: members[0].id, last: members[members.length - 1].id, bounded: true }
+      ? {
+        category: place.category.name,
+        op: 'join',
+        first: first.id,
+        last: last.id,
+        bounded: true,
+        ...placeOfEdit([first, last], ...beside, [...beside[0], ...members, ...beside[1]]),
+      }
       : undefined;
     const name = options.name?.trim() || datesName(members, 'New group');
     return await journaled(cmd, place, `New group “${name}”`, members.length, holders, edit, async () => {
@@ -419,9 +516,9 @@ export const regroupNew = async (cmd: Command, files: string[], options: { name?
 
 /**
  * `staging merge <keep> <other>…`: the others' members move into `keep`, and the others go. When
- * the groups are side by side in time — no other indexed medium is dated between their first and
- * last — the organizer keeps them one from then on; otherwise `keep` is pinned, so a join never
- * pulls in what lies between.
+ * the groups are side by side on the timeline (`isRun`) the organizer keeps them one from then on;
+ * otherwise `keep` is pinned, so a join never pulls in what lies between, and photos planned
+ * elsewhere than on the timeline stay.
  */
 export const mergeGroups = async (cmd: Command, keep: string, others: string[], options: { name?: string; expect?: string[] } = {}): Promise<StagingEditResult> => {
   const all = [keep, ...others];
@@ -442,8 +539,11 @@ export const mergeGroups = async (cmd: Command, keep: string, others: string[], 
     if (changed.length > 0) return refused(changed);
     const [kept, ...gone] = groups;
     const members = await readOrdered(vfs, cmd.access, groups.flatMap((group) => group.links.map((link) => ({ id: link.id, target: link.target }))));
-    const adjacent = members.length > 0 && members.every(onTimeline) && await onlyThese(cmd, place, members);
-    const edit: StagingEdit | undefined = adjacent ? { category: place.category.name, op: 'join', first: members[0].id, last: members[members.length - 1].id } : undefined;
+    const adjacent = await isRun(cmd, place, members);
+    const [first, last] = [members[0], members[members.length - 1]];
+    const edit: StagingEdit | undefined = adjacent
+      ? { category: place.category.name, op: 'join', first: first.id, last: last.id, ...placeOfEdit([first, last], [], [], members) }
+      : undefined;
     const name = options.name?.trim();
     return await journaled(
       cmd,
@@ -473,7 +573,7 @@ export const mergeGroups = async (cmd: Command, keep: string, others: string[], 
 
 /**
  * `staging delete <group>` ("not a group"): its members go to their lanes now, and from then on no
- * group of mostly them is one. Not for lanes.
+ * group of mostly them is one but those a person makes of them later. Not for lanes.
  */
 export const deleteGroup = async (cmd: Command, path: string, options: { expect?: string[] } = {}): Promise<StagingEditResult> => {
   const place = await placeOf(cmd, path);

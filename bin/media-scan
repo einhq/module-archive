@@ -61,8 +61,8 @@ import { join } from '@std/path';
 import { ulid } from '@std/ulid/ulid';
 import { deriveGaps, MEDIA_EVENTS, type NodeSnapshot, type RuleContext } from '@archive/media/event-rules';
 import { deriveForFile, isMediaPath, withLanes } from '@media/file-rules';
-import { failedAlike, LAST_PASS_ATTR, type LastPass, type Pass, PASS_ATTR, readPass } from '@archive/media/scan';
-import { allWait, factsWaiting } from '@media/waiting';
+import { LAST_PASS_ATTR, type LastPass, type Pass, PASS_ATTR, readPass } from '@archive/media/scan';
+import { allWait, factsWaiting, failedAlike } from '@media/waiting';
 import { generations } from '@ems/client';
 import { weatherOn } from '@archive/weather/at';
 
@@ -337,7 +337,7 @@ const mediaScan = async (cmd: Command): CmdReturn => {
   /** What the pass's earlier runs examined, so its progress goes on from where they left it. */
   const before = resumed?.scanned ?? 0;
   const total = await filesUnder(cmd, root);
-  const failed = await failedAlike(cmd);
+  const failed = await failedAlike(cmd, 'media-scan');
 
   let scanned = 0;
   let emitted = 0;

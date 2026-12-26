@@ -116,6 +116,27 @@ Deno.test({
       const summary = await repair(image);
       assertEquals([summary.candidates, summary.skippedInvalid, summary.failed], [0, 1, 0]);
     });
+
+    await t.step("a copy's lost crop, whose region names the file it was copied from, is picked up", async () => {
+      const image = await makeImage('copied-from.jpg', 1);
+      const copy = image.replace('copied-from', 'the-copy');
+      await client.exec(`cp -r ${image} ${copy}`);
+      await vfs.update(ADMIN_ACCESS, `${copy}/regions/face-0/image.avif`, { attrs: { size: 0, lostAt: '2026-12-01T10:00:00Z' } });
+
+      const summary = await client.execJson<Summary>(`regenerate-face-crops --missing -n --file ${copy}`);
+      assertEquals([summary.scanned, summary.candidates], [1, 1]);
+    });
+
+    await t.step('a lost crop with no stored box to cut it from goes', async () => {
+      const image = await makeImage('boxless-lost.jpg', 1);
+      const facePath = `${image}/regions/face-0`;
+      await vfs.update(ADMIN_ACCESS, facePath, { attrs: { faceBox: null } });
+      await vfs.update(ADMIN_ACCESS, `${facePath}/image.avif`, { attrs: { size: 0, lostAt: '2026-12-01T10:00:00Z' } });
+
+      assertEquals((await repair(image)).skippedInvalid, 1);
+      assertEquals(await vfs.exists(ADMIN_ACCESS, `${facePath}/image.avif`), false);
+      assertEquals(await vfs.exists(ADMIN_ACCESS, facePath), true);
+    });
   } finally {
     client.close();
     await testCtx.teardown();

@@ -11,6 +11,10 @@ trigger:
     # serial, and matching on it left every one of them unlinked.
     cameraKey: '?*'
 
+announces:
+  - media.album.members-changed
+  - staging.category.changed
+
 steps:
   camera-link:
     command: camera-link $NODE_PATH

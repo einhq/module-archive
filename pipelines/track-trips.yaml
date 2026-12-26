@@ -7,6 +7,9 @@ description: Derive a track's trips and stays again when its fixes, kind, timezo
 trigger:
   on: track.changed
 
+announces:
+  - location.changed
+
 steps:
   trips:
     command: track-trips $NODE_PATH

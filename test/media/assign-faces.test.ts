@@ -63,7 +63,7 @@ Deno.test({
     const path = `${image}/regions/${name}`;
     const side = opts.size ?? 0.12;
     await vfs.create(ADMIN_ACCESS, 'media-region', `${image}/regions`, name, {
-      attrs: { fileId, confidence: opts.confidence ?? 0.9, detectedBy: 'retinaface-r34+transface', faceBox: { x: 0, y: 0, width: side, height: opts.sizeY ?? side } },
+      attrs: { fileId, confidence: opts.confidence ?? 0.99, detectedBy: 'retinaface-r34+transface', faceBox: { x: 0, y: 0, width: side, height: opts.sizeY ?? side } },
     });
     await vfs.create(ADMIN_ACCESS, 'embedding', path, 'embedding', { attrs: { embeddingType: 'face_transface', capacity: DIM } });
     const h = await vfs.open(ADMIN_ACCESS, `${path}/embedding`, { mode: 'w' });
@@ -142,9 +142,9 @@ Deno.test({
       const seen = (path: string, appearances: [number, number][]) => vfs.update(ADMIN_ACCESS, path, { attrs: { appearances, atSeconds: appearances[0][0] } });
       // Anna at the start and again twenty seconds later, two faces the detector did not join,
       // and a look-alike beside her at the start.
-      await seen(await addFace('/img/v.mp4', 'face-0', near(ANNA, 5), { confidence: 0.95 }), [[0, 5]]);
-      await seen(await addFace('/img/v.mp4', 'face-1', near(ANNA, 6), { confidence: 0.9 }), [[20, 25]]);
-      await seen(await addFace('/img/v.mp4', 'face-2', near(ANNA, 7), { confidence: 0.8 }), [[2, 4]]);
+      await seen(await addFace('/img/v.mp4', 'face-0', near(ANNA, 5), { confidence: 0.99 }), [[0, 5]]);
+      await seen(await addFace('/img/v.mp4', 'face-1', near(ANNA, 6), { confidence: 0.97 }), [[20, 25]]);
+      await seen(await addFace('/img/v.mp4', 'face-2', near(ANNA, 7), { confidence: 0.96 }), [[2, 4]]);
 
       await client.execJson<Summary>('assign-faces /img/v.mp4');
       assertEquals((await attrsOf('/img/v.mp4/regions/face-0')).personId, annaId);
@@ -209,6 +209,15 @@ Deno.test({
       const res2 = await client.execJson<Summary>('assign-faces /img/8.jpg');
       assertEquals(res2.attached, 1);
       assertEquals((await attrsOf('/img/8.jpg/regions/face-0')).personId, annaId);
+    });
+
+    await t.step('a large face the detector is unsure of seeds nobody either', async () => {
+      // A blurred bystander or a round ornament passes detection at 0.9 however large it is.
+      await makeImage('/img/blur.jpg');
+      await addFace('/img/blur.jpg', 'face-0', dir(3), { confidence: 0.9, size: 0.3 });
+      const res = await client.execJson<Summary>('assign-faces /img/blur.jpg');
+      assertEquals(res.created, 0);
+      assertEquals(res.results[0].reason, 'skipped-gate');
     });
 
     await t.step('a face too small to tell anyone by joins nobody, however alike', async () => {

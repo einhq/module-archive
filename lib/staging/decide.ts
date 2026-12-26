@@ -11,7 +11,15 @@
  */
 import { ALBUMS_ROOT } from '@archive/paths';
 import { freePathFor } from '@archive/rename';
-import type { MatchConfidence, StagingAcceptResult, StagingDiscardResult, StagingMoveResult, StagingPromoteResult, StagingUndoPlan } from '@archive/staging/api';
+import type {
+  MatchConfidence,
+  StagingAcceptResult,
+  StagingAlbumRef,
+  StagingDiscardResult,
+  StagingMoveResult,
+  StagingPromoteResult,
+  StagingUndoPlan,
+} from '@archive/staging/api';
 import type { Command } from '@ein/client';
 import { applyAccessPreference, readSettings, resolveDefaultOwnership, shq, verifyAccess } from '@ein/client';
 import { basename, dirname, resolve } from '@std/path';
@@ -19,7 +27,7 @@ import { AUTO_ORIGIN, type AutoAlbumMeta, COVER_LINK_NAME } from '@archive/stagi
 import { CATEGORY_ATTR, parseCategorySettings } from '@archive/staging/category';
 import { applyFiling, discardStagedMany, fileStagedMany, filesWord, planFiling } from '@archive/staging/file';
 import { leaveSuggestedAlbums, suggestionsOf } from '@archive/staging/membership';
-import { createJournalEntry, finishJournalEntry } from '@archive/staging/journal';
+import { createJournalEntry, finishJournalEntry, journalTitle } from '@archive/staging/journal';
 import { categoryPath, isStagingGroup, parseStagedPath, stagedPlace } from '@archive/staging/paths';
 import { atLeast, type Proposal, proposalInputOf, proposeDestination } from '@archive/staging/proposal';
 import { albumRefs } from '@archive/staging/status';
@@ -27,7 +35,7 @@ import { dayOfWall, profileAlbums } from '@archive/media/album-profile';
 import { NON_MEMBER_LINK_NAMES } from '@archive/media/types';
 import { matchDecisionOf, rematchAround } from '@archive/staging/match';
 import { nodesAt } from '@archive/staging/nodes-at';
-import { currentMatches, type GroupRowAttrs, matchedAlbumIds, stagingRowOf } from '@archive/staging/rows';
+import { currentMatches, type GroupRowAttrs, matchedAlbumIds, seenMatches, stagingRowOf } from '@archive/staging/rows';
 
 type Vfs = Command['sys']['vfs'];
 type Access = Command['access'];
@@ -220,7 +228,7 @@ export const promoteGroups = async (cmd: Command, paths: string[], options: Prom
       category: place.category,
       action: 'promote',
       files: plan.moves.length,
-      summary: `${filesWord(plan.moves.length)} → ${title}`,
+      summary: `${filesWord(plan.moves.length)} → ${options.into === undefined ? title : await journalTitle(vfs, cmd.access, albumPath, title)}`,
       ...(albumId ? { albums: [albumId] } : {}),
       groups: groups.map((group) => ({ slug: group.slug, name: group.name })),
       ...(options.access === 'private' ? { share: 'private' as const } : {}),
@@ -371,9 +379,9 @@ export const discardTargets = async (
  * File an Everyday lane's days that are matched to an album the caller may file into, each day's
  * files into its album (`fileStagedMany`): one journal entry per album. The rest of the lane stays.
  */
-const fileMatchedDays = async (cmd: Command, group: Group, refs: ReadonlyMap<string, { path: string; title: string; writable: boolean }>): Promise<string[]> => {
+const fileMatchedDays = async (cmd: Command, group: Group, refs: ReadonlyMap<string, StagingAlbumRef>): Promise<string[]> => {
   const { vfs } = cmd.sys;
-  const days = new Map((currentMatches(group.attrs)?.days ?? []).filter((day) => refs.get(day.albumId)?.writable).map((day) => [day.day, day.albumId]));
+  const days = new Map((seenMatches(group.attrs, refs)?.days ?? []).filter((day) => refs.get(day.albumId)?.writable).map((day) => [day.day, day.albumId]));
   const nodes = await nodesAt(vfs, cmd.access, group.links.map((link) => link.target));
   const byAlbum = new Map<string, string[]>();
   for (const link of group.links) {

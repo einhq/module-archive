@@ -952,7 +952,7 @@ const recordNear = async (
 };
 
 /**
- * `staging separate <file> <other>…`: record that `file` is no duplicate of each of `others`
+ * `staging separate <file> <other>…`: record that `file` is not the same picture as each of `others`
  * (`undo`: no longer), on each staged file of a pair — a library file is never written — and check
  * the staged ones again, so a look-alike recorded apart leaves both findings, and one no longer
  * apart can come back. Refused for byte twins, which are copies whatever a person says, and for a

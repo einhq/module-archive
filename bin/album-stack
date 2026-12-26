@@ -514,6 +514,9 @@ async function refreshAlbumLocked(
     JSON.stringify(previous.excludedIds) !== JSON.stringify(excludedIds);
   const materializationNeedsRepair = !await materializationCurrent(cmd, albumPath, album.id, groups, byId);
   const changed = manifestChanged || materializationNeedsRepair;
+  // The index knows a photo by the path it had when the sweep began, so an album renamed since has
+  // none there: what it says changed is decided by the album's own fingerprints.
+  if (changed && options.fingerprints) return await refreshAlbumLocked(cmd, albumPath, { ...options, fingerprints: undefined }, override);
   if (changed && !options.dryRun) await writeManifest(cmd, albumPath, album, previous, manifest, members);
 
   if (options.verbose && !cmd.json) {

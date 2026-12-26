@@ -26,6 +26,11 @@ trigger:
     mimetype: application/zip
   filter: JSON_OUTPUT=1 attrs "$NODE_PATH" | jq -e .sha256 > /dev/null
 
+announces:
+  - media.file.discovered
+  - staging.sidecars.arrived
+  - staging.category.changed
+
 steps:
   expand:
     command: >-

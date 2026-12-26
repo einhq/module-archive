@@ -7,6 +7,9 @@ description: Re-derive a location's position and re-link the photos inside it wh
 trigger:
   on: location.changed
 
+announces:
+  - location.changed
+
 steps:
   locate:
     # Photos first, then the address. Coordinates set by hand are left alone, and

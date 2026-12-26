@@ -5,7 +5,8 @@
  * are made one at a time, each followed by an incremental run, and after each a full build, as a
  * dry run, finds nothing to create, rewrite or remove. The changes: photos arriving, deleted, retimed, moved to
  * another folder, read at last, given a GPS fix or a person; a folder renamed; and a person's
- * edits (split, merge, not a group, regroup, pin, undo).
+ * edits (split, merge, not a group, regroup, a new group, one of photos edited before, pin, undo)
+ * and decisions (groups and photos filed or discarded), after which the edits hold.
  *
  * Also: a record of the trail whose write commits after a later one is read is still applied, as
  * the watermark lags; a category whose checkpoint is of an older shape, or that a person asks for,
@@ -206,7 +207,15 @@ Deno.test({ name: 'the incremental organizer gives the groups a full build would
 
     /** The groups of one kind, those a person keeps aside. */
     const groupsOf = async (kinds: string[]) => (await groups(vfs)).filter((group) => kinds.includes(group.meta.kind ?? 'event') && !group.meta.pinned);
+    /** The photos of each group a person dismissed, and those moved into another. */
+    const editedBefore: string[][] = [];
     const timed = () => files.filter((path) => !path.endsWith('no-date.jpg') && !path.endsWith('scan-1975.jpg'));
+
+    /** `files` as they are staged now, after a decision moved some away or back. */
+    const refreshFiles = async () => {
+      const staged = await vfs.query(ADMIN_ACCESS, { within: FILES, types: ['file'], where: [{ ref: 'indexedAt', op: 'exists' }], limit: 5000 });
+      files.splice(0, files.length, ...staged.map((row) => row.absPath).sort());
+    };
 
     const changes: [string, () => Promise<string | undefined>][] = [
       ['arrive', async () => {
@@ -288,6 +297,7 @@ Deno.test({ name: 'the incremental organizer gives the groups a full build would
         const group = pick(await groupsOf(['event']));
         if (!group) return undefined;
         await client.execJson<StagingEditResult>(`staging delete ${group.slug}`);
+        editedBefore.push(group.members);
         return `delete ${group.slug}`;
       }],
       ['regroup', async () => {
@@ -295,7 +305,31 @@ Deno.test({ name: 'the incremental organizer gives the groups a full build would
         if (!into || !from) return undefined;
         const file = pick(from.members);
         await client.execJson<StagingEditResult>(`staging regroup ${into.slug} "${file}"`);
+        editedBefore.push([file]);
         return `regroup ${file} into ${into.slug}`;
+      }],
+      ['move of an event', async () => {
+        const [into, from] = [pick(await groupsOf(['event', 'trip'])), pick(await groupsOf(['event']))];
+        if (!into || !from || into.slug === from.slug) return undefined;
+        const moved = from.members.slice(0, 1 + Math.floor(next() * 3));
+        await client.execJson<StagingEditResult>(`staging regroup ${into.slug} ${moved.map((file) => `"${file}"`).join(' ')}`);
+        editedBefore.push(moved);
+        return `regroup ${moved.join(' ')} into ${into.slug}`;
+      }],
+      ['new group of edited', async () => {
+        const again = (pick(editedBefore) ?? []).filter((file) => files.includes(file));
+        const some = next() < 0.5 ? again : again.slice(0, 2);
+        if (some.length === 0) return undefined;
+        await client.execJson<StagingEditResult>(`staging regroup --new ${some.map((file) => `"${file}"`).join(' ')}`);
+        return `new group of the edited ${some.join(' ')}`;
+      }],
+      ['new group', async () => {
+        const group = pick((await groupsOf(['event', 'trip'])).filter((each) => each.members.length >= 4));
+        if (!group) return undefined;
+        const from = Math.floor(next() * (group.members.length - 2));
+        const files = group.members.slice(from, from + 2);
+        await client.execJson<StagingEditResult>(`staging regroup --new ${files.map((file) => `"${file}"`).join(' ')}`);
+        return `new group of ${files.join(' ')}`;
       }],
       ['pin', async () => {
         const group = pick(await groups(vfs));
@@ -303,11 +337,29 @@ Deno.test({ name: 'the incremental organizer gives the groups a full build would
         await cmd.shouldSucceed(`staging pin ${group.slug}${group.meta.pinned ? ' --off' : ''}`);
         return `pin ${group.slug}${group.meta.pinned ? ' --off' : ''}`;
       }],
+      ['file a group', async () => {
+        const group = pick(await groupsOf(['event', 'trip']));
+        if (!group) return undefined;
+        const kept = group.members.length > 3 && next() < 0.5 ? pick(group.members) : undefined;
+        await cmd.shouldSucceed(`staging promote ${group.slug} --name "Filed ${++counter}"${kept ? ` --except "${kept}"` : ''}`);
+        await refreshFiles();
+        return `file ${group.slug}${kept ? ` except ${kept}` : ''}`;
+      }],
+      ['discard', async () => {
+        // A photo at the edge of a group is often one an edit names.
+        const group = pick(await groupsOf(['event', 'trip', 'loose']));
+        if (!group) return undefined;
+        const at = pick([group.slug, `"${group.members[0]}"`, `"${group.members.at(-1)}"`, `"${pick(group.members)}"`]);
+        await cmd.shouldSucceed(`staging discard ${at}`);
+        await refreshFiles();
+        return `discard ${at}`;
+      }],
       ['undo', async () => {
         const page = await client.execJson<StagingJournalPage>('staging journal inbox --limit 20');
-        const entry = page.entries.find((each) => each.undoable && each.action === 'edit');
+        const entry = page.entries.find((each) => each.undoable);
         if (!entry) return undefined;
-        await cmd.shouldSucceed(`staging undo ${entry.id}`);
+        await client.exec(`staging undo ${entry.id}`);
+        await refreshFiles();
         return `undo ${entry.id} (${entry.summary})`;
       }],
     ];
@@ -358,6 +410,15 @@ Deno.test({ name: 'the incremental organizer gives the groups a full build would
       assert((await groups(vfs)).some((group) => group.members.includes(late[0])));
       files.push(late[0], other[0]);
       await assertSettled('a late commit');
+    });
+
+    await t.step('the home whose location got another slug since the checkpoint is home still', async () => {
+      await cmd.shouldSucceed(`location-rename ${LOCATIONS_ROOT}/town --slug Old_Town`);
+      const photos = await stage(vfs, OTHER, Array.from({ length: 30 }, (_, i) => ({ name: name('HOME'), at: Date.UTC(2019, 11, 30, 10) + i * 9 * 60_000 })), owner);
+      for (const path of photos) await cmd.shouldSucceed(`position-set ${path}/position --lat=${HOME.lat} --lng=${HOME.lng}`);
+      files.push(...photos);
+      assertEquals((await run()).mode, 'incremental');
+      await assertSettled('a renamed home');
     });
 
     await t.step('a checkpoint of an older shape plans the category whole', async () => {

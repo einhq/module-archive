@@ -19,6 +19,11 @@ trigger:
     mimetype: image/*
   skipIfAttr: facesAt
 
+announces:
+  - media.face.detected
+  - media.faces.completed
+  - staging.category.changed
+
 steps:
   detect-faces:
     command: detect-faces $NODE_PATH

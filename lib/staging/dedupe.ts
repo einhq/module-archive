@@ -44,7 +44,17 @@ export const dedupeGroupScope = async (cmd: Command, user: string, path: string)
   return { ...scope, category: parseStagedPath(scope.path)!.category! };
 };
 
-const copiesWord = (count: number): string => `${count.toLocaleString('en')} ${count === 1 ? 'copy' : 'copies'}`;
+/** What the files `sets` drop are called: copies only when every one has the bytes of the file kept. */
+const DROPPED_WORDS = {
+  exact: { from: 'Duplicates', one: 'copy', many: 'copies' },
+  near: { from: 'Look-alikes', one: 'look-alike', many: 'look-alikes' },
+  both: { from: 'Duplicates and look-alikes', one: 'file', many: 'files' },
+};
+const droppedWords = (sets: DuplicateSet[]): { from: string; count: (files: number) => string } => {
+  const kinds = new Set(sets.map((set) => set.kind));
+  const words = DROPPED_WORDS[kinds.size > 1 ? 'both' : sets[0].kind];
+  return { from: words.from, count: (files) => `${files.toLocaleString('en')} ${files === 1 ? words.one : words.many}` };
+};
 
 /** The path of the member `id` of `set`, or of a byte copy that goes with one. */
 const pathIn = (set: DuplicateSet, id: string): string => {
@@ -76,11 +86,12 @@ const resolveSets = async (cmd: Command, scope: DedupeScope, reads: ReadSet[], d
 
   const category = await cmd.sys.vfs.get<Record<string, unknown>>(cmd.access, categoryPath(scope.user, scope.category));
   const label = parseCategorySettings(category.attrs[CATEGORY_ATTR], scope.category).label;
+  const words = droppedWords(sets);
   let merged: MergedSet[] = [];
   const discarded = await discardStagedMany(cmd, scope.user, scope.category, drops, {
-    label: `Duplicates from ${label}: ${copiesWord(drops.length)}`,
+    label: `${words.from} from ${label}: ${words.count(drops.length)}`,
     action: 'dedupe',
-    summary: (files) => `${copiesWord(files)} of ${sets.length.toLocaleString('en')} ${sets.length === 1 ? 'photo' : 'photos'} removed`,
+    summary: (files) => `${words.count(files)} of ${sets.length.toLocaleString('en')} ${sets.length === 1 ? 'photo' : 'photos'} removed`,
     before: async () => {
       merged = await fillKept(cmd, plan);
     },
@@ -88,7 +99,7 @@ const resolveSets = async (cmd: Command, scope: DedupeScope, reads: ReadSet[], d
   if (discarded.failed.length > 0) {
     const [first] = discarded.failed;
     throw new Error(
-      `${discarded.failed.length} of ${drops.length} copies did not go to the trash, the first ${first.path}: ${first.error}; journal entry ${discarded.journal} undoes the rest`,
+      `${discarded.failed.length} of ${drops.length} files did not go to the trash, the first ${first.path}: ${first.error}; journal entry ${discarded.journal} undoes the rest`,
     );
   }
   return { resolved: sets.length, discarded: drops.length, journal: discarded.journal, batch: discarded.batches[0] ?? null, merged };
@@ -120,7 +131,7 @@ export const dedupeKeys = async (
     else if (set.blocked && set.blocked !== 'needs-review') skipped.push({ key, reason: set.blocked });
     else taken.push(found);
   }
-  if (taken.reduce((sum, { set }) => sum + set.discard.length, 0) > DEDUPE_FILES_MAX) throw new Error(`staging dedupe drops at most ${DEDUPE_FILES_MAX} copies a call`);
+  if (taken.reduce((sum, { set }) => sum + set.discard.length, 0) > DEDUPE_FILES_MAX) throw new Error(`staging dedupe drops at most ${DEDUPE_FILES_MAX} files a call`);
   const resolved = await resolveSets(cmd, scope, taken, options.dryRun === true);
   return { ok: true, dryRun: options.dryRun === true, ...resolved, skipped, cursor: null, more: false, remaining: null };
 };
@@ -145,7 +156,7 @@ export const dedupeApply = async (
   options: { kind?: DuplicateKind; where?: DuplicateWhere; limit?: number; cursor?: string; dryRun?: boolean } = {},
 ): Promise<DuplicateResolveResult> => {
   const limit = options.limit ?? DEDUPE_FILES_MAX;
-  if (!Number.isInteger(limit) || limit < 1 || limit > DEDUPE_FILES_MAX) throw new Error(`--limit is a whole number of copies from 1 to ${DEDUPE_FILES_MAX}`);
+  if (!Number.isInteger(limit) || limit < 1 || limit > DEDUPE_FILES_MAX) throw new Error(`--limit is a whole number of files from 1 to ${DEDUPE_FILES_MAX}`);
   const taken: ReadSet[] = [];
   const skipped: DuplicateResolveResult['skipped'] = [];
   let files = 0;

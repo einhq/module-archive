@@ -21,7 +21,7 @@ type ProposalInput = {
   matchNew?: number;
   /** An Everyday lane: its days matched to an album the reader may file into, and their photos. */
   partsMatched?: { parts: number; files: number };
-  /** How many photos it has, and how many of them are copies of library photos that resolve unasked; known for an open group. */
+  /** How many photos it has, and how many of them are exact copies of library photos that resolve unasked; known for an open group. */
   members?: number;
   libraryDuplicates?: number;
 };
@@ -29,7 +29,7 @@ type ProposalInput = {
 /**
  * File into an existing album, the group's match (`reason`); make a new album titled `title` (`compared`: after the group was compared with the library); file
  * an Everyday lane's matched days into their albums (`parts`); keep the library's copies of a
- * group that is mostly copies of library photos, dropping its `files` (`dedupe`); discard clutter;
+ * group that is mostly exact copies of library photos, dropping its `files` (`dedupe`); discard clutter;
  * or no proposal, which leaves the decision to the person.
  */
 export type Proposal =
@@ -53,7 +53,7 @@ const NEW_LIKELY = 0.5;
 /**
  * The proposal for one group, the first rule that applies:
  *
- * 0. a group mostly (`MOSTLY_COPIES`) of copies of library photos keeps the library's, sure: they
+ * 0. a group mostly (`MOSTLY_COPIES`) of exact copies of library photos keeps the library's, sure: they
  *    are filed already;
  * 1. clutter (screenshots, saved images) is discarded, likely;
  * 2. an Everyday lane files its matched days when it has any (likely), else has none; an undated
@@ -94,8 +94,8 @@ export function proposeDestination(input: ProposalInput): Proposal {
 
 /**
  * The rule's input for a group as its row says it is: a seed under its label, the rest under
- * `title`; with `duplicates`, for an open group, how many photos it has and how many are copies of
- * library photos.
+ * `title`; with `duplicates`, for an open group, how many photos it has and how many are exact
+ * copies of library photos.
  */
 export const proposalInputOf = (
   title: string,

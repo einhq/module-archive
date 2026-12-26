@@ -17,7 +17,7 @@ import { monotonicUlid } from '@std/ulid';
 import { basename, join } from '@std/path';
 import { groupsDirOf, parseStagedPath, stagedPlace } from '@archive/staging/paths';
 import { leaveSuggestedAlbums, snapshotGroups, suggestionsOf } from '@archive/staging/membership';
-import { createJournalEntry, finishJournalEntry, type JournalDraft, type JournalEntry } from '@archive/staging/journal';
+import { createJournalEntry, finishJournalEntry, type JournalDraft, type JournalEntry, journalTitle } from '@archive/staging/journal';
 import { forgetStaged, markTrashed, refreshReferences } from '@archive/staging/duplicates';
 import { idsAt, nodesAt } from '@archive/staging/nodes-at';
 import { takenNames } from '@archive/sources';
@@ -231,7 +231,7 @@ export const fileStagedMany = async (
       category,
       action: 'file',
       files: plan.moves.length,
-      summary: `${filesWord(plan.moves.length)} → ${album.title}`,
+      summary: `${filesWord(plan.moves.length)} → ${album.created ? album.title : await journalTitle(cmd.sys.vfs, cmd.access, album.path, album.title)}`,
       albums: [album.id],
       ...(album.created ? { created: [album.id] } : {}),
     }, filedPlan(plan));

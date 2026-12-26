@@ -26,7 +26,7 @@ import type {
   StagingUndoPlan,
   StagingUndoResult,
 } from '@archive/staging/api';
-import type { Command } from '@ein/client';
+import { type Command, NodeAccessDeniedError, withoutHidden } from '@ein/client';
 import { monotonicUlid } from '@std/ulid';
 import { basename } from '@std/path';
 import { stagingRoots } from '@archive/staging/paths';
@@ -62,6 +62,19 @@ export type JournalEntry = { id: string; path: string; attrs: StagingJournalAttr
 
 /** What a decision says of itself when its entry is made; the rest is the journal's. */
 export type JournalDraft = Omit<StagingJournalAttrs, 'inbox' | 'at' | 'state' | 'undoneAt'>;
+
+/** What an entry's summary calls the library album at `path`: its `title`, or only an album when it is hidden, as the journal is read while hidden things are not shown. */
+export const journalTitle = async (vfs: Vfs, access: Access, path: string, title: string): Promise<string> => {
+  const everyones = withoutHidden(access);
+  if (everyones === access) return title;
+  try {
+    await vfs.get(everyones, path);
+    return title;
+  } catch (error) {
+    if (error instanceof NodeAccessDeniedError) return 'an album';
+    throw error;
+  }
+};
 
 const writeBody = async (vfs: Vfs, access: Access, path: string, plan: StagingUndoPlan): Promise<void> => {
   await vfs.rewrite(access, path, () => JSON.stringify(plan));

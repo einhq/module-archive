@@ -1,0 +1,115 @@
+#!ts
+/**
+ * face-crops-scan — announce every picture and video whose face crops were lost.
+ *
+ * A crop is kept on the volatile tier. Core's `volatile-check` finds the files there whose bytes
+ * are gone, empties them and marks them `lostAt`; this finds the crops among them by that mark, in
+ * every tree, and announces `media.faces.crops-lost` once for each file they are of. The
+ * `media-face-crops` pipeline cuts them again from the stored boxes, with no face detected again.
+ *
+ * Passed over: a file in a trash, one nothing can decode, and one whose last such run failed, which
+ * is `pipeline heal`'s. `--if-idle` announces nothing while crops wait to be cut, which is how the
+ * `media-heal` service runs it.
+ */
+
+import type { CmdReturn, Command, DomainEvent } from '@ein/client';
+import { collectUnknownFlags, EVENTS_NODE_PATH, parseArgs, reportUnknownFlags } from '@ein/client';
+import { isTrashPath } from '@ein/paths';
+import { ulid } from '@std/ulid/ulid';
+import type { FaceCropsScanAnswer } from '@archive/media/api';
+import { FACE_CROP_NAME } from '@archive/media/face-crop';
+import { imageOfRegion } from '@archive/media/regions';
+import { FACE_CROPS_LOST } from '@archive/media/scan';
+import { UNDECODABLE_ATTR } from '@media/probe';
+import { allWait, factsWaiting, failedAlike } from '@media/waiting';
+
+/** Files one query page returns. */
+const PAGE = 500;
+
+/** Files one run announces at most: the lost renditions are many after a restore, and the next run has the rest. */
+const LIMIT = 2000;
+
+const faceCropsScan = async (cmd: Command): CmdReturn => {
+  const unknown: string[] = [];
+  const flags = parseArgs(cmd.args, {
+    boolean: ['if-idle', 'dry-run', 'verbose'],
+    alias: { n: 'dry-run', v: 'verbose' },
+    unknown: collectUnknownFlags(unknown),
+  });
+  if (await reportUnknownFlags(cmd, unknown)) return 1;
+  const dry = Boolean(flags['dry-run']);
+
+  const answer = async (result: FaceCropsScanAnswer, text: string): CmdReturn => {
+    if (cmd.json) await cmd.writeJSON(result satisfies FaceCropsScanAnswer);
+    else await cmd.writeLn(`face-crops-scan: ${text}`);
+    return 0;
+  };
+
+  if (flags['if-idle'] && allWait(await factsWaiting(cmd, 'face-crops-scan'), [FACE_CROPS_LOST])) {
+    return await answer({ lost: 0, announced: 0, waiting: true }, 'crops wait to be cut, nothing announced');
+  }
+
+  const vfs = cmd.sys.vfs;
+  const seen = new Set<string>();
+  const failed = await failedAlike(cmd, 'face-crops-scan');
+  const events = dry ? undefined : await vfs.open(cmd.access, EVENTS_NODE_PATH, { mode: 'a' });
+  let lost = 0;
+  let announced = 0;
+  try {
+    let after: { value: string | null; id: string } | undefined;
+    do {
+      const page = await vfs.query(cmd.access, {
+        types: ['file'],
+        where: [{ ref: 'lostAt', op: 'exists' }, { ref: 'size', op: 'eq', value: 0 }],
+        after,
+        limit: PAGE,
+      });
+      for (const { absPath } of page) {
+        if (cmd.interrupted || announced >= LIMIT) break;
+        const region = absPath.endsWith(`/${FACE_CROP_NAME}`) ? absPath.slice(0, -FACE_CROP_NAME.length - 1) : undefined;
+        const path = region && imageOfRegion(region);
+        if (!path || isTrashPath(path)) continue;
+        lost++;
+        if (seen.has(path)) continue;
+        seen.add(path);
+        const file = await vfs.get(cmd.access, path).catch(() => undefined);
+        if (file?.type !== 'file' || file.attrs[UNDECODABLE_ATTR]) continue;
+
+        const fact: DomainEvent = {
+          id: ulid(),
+          type: FACE_CROPS_LOST,
+          subject: path,
+          nodeId: file.id,
+          time: Date.now(),
+          source: 'face-crops-scan',
+          lane: 'bulk',
+          data: { mimetype: String(file.attrs.mimetype ?? '') },
+        };
+        if (failed(fact)) continue;
+        await events?.write(new TextEncoder().encode(JSON.stringify(fact) + '\n'));
+        announced++;
+        if (flags.verbose && !cmd.json) await cmd.writeLn(path);
+      }
+      after = page.length === PAGE && !cmd.interrupted && announced < LIMIT ? { value: null, id: page[page.length - 1].id } : undefined;
+    } while (after);
+  } finally {
+    await events?.close();
+  }
+
+  return await answer({ lost, announced, waiting: false }, `${lost} crop(s) lost, ${announced} file(s) announced${dry ? ' (dry run)' : ''}`);
+};
+
+faceCropsScan.spec = {
+  name: 'face-crops-scan',
+  effect: 'write' as const,
+  description: 'Announce every picture and video whose face crops were lost from the disk, so they are cut again',
+  flags: [
+    { name: 'if-idle', type: 'bool' as const, description: 'Announce nothing while face crops wait to be cut' },
+    { name: 'n', dryRun: true, type: 'bool' as const, description: 'Dry run: count what would be announced without announcing it' },
+    { name: 'v', type: 'bool' as const, description: 'Name each file announced' },
+  ],
+  examples: ['face-crops-scan -n', 'face-crops-scan --if-idle'],
+  returns: 'how many crops were lost and how many files it announced as media.faces.crops-lost.',
+};
+
+export default faceCropsScan;

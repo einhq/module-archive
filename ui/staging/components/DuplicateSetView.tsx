@@ -2,7 +2,7 @@ import type { DuplicateMember, DuplicateSet } from '@archive/media/api';
 import { TablerIcon } from '@ein/ui/components';
 import { formatBytes, formatDateTime, gridUrl, thumbnailUrl } from '@ein/ui/lib';
 import { Badge, Box, Button, Card, Group, Image, Stack, Text } from '@mantine/core';
-import { blockedLine, copiesWord, flagLines, gainsLine, keepLine, memberWhere, scoreLine } from '../lib/duplicate-sets.ts';
+import { blockedLine, countWord, flagLines, gainsLine, keepLine, memberWhere, scoreLine } from '../lib/duplicate-sets.ts';
 
 /** A tile's side, in pixels. */
 const TILE = 168;
@@ -20,18 +20,18 @@ type Props = {
   onFocus: (set: DuplicateSet) => void;
   /** Look at its files side by side. */
   onCompare: (set: DuplicateSet) => void;
-  /** Its files are not duplicates (look-alikes only). */
+  /** Its files are not the same picture (look-alikes only). */
   onSeparate: (set: DuplicateSet) => void;
 };
 
 /**
- * One duplicate set on the Duplicates tab: the kept file first, marked with where it is, then the
+ * One set on the Duplicates or the Look-alikes tab: the kept file first, marked with where it is, then the
  * files resolving it drops, each drawn from its renditions or its twin's, with its size, picture
  * size, name, the album or staged folder holding it (its full path on hover) and time — for
  * look-alikes how alike it is too. Below them which file is kept and why, what it gains, and what
  * to look out for; then Remove, which drops the others, and Compare, which shows them side by
  * side. In a set within the inbox each other staged file can be kept instead; look-alikes can be
- * said to be no duplicates.
+ * said not to be the same picture.
  */
 export function DuplicateSetView({ set, focused, disabled, onResolve, onFocus, onCompare, onSeparate }: Props) {
   const members = [...set.existing, ...set.staged].sort((a, b) => (a.id === set.keep ? -1 : b.id === set.keep ? 1 : 0));
@@ -43,7 +43,7 @@ export function DuplicateSetView({ set, focused, disabled, onResolve, onFocus, o
     : set.where === 'library'
     ? 'of a library photo'
     : 'of a photo in this import';
-  const dropping = set.kind === 'near' ? `${set.discard.length.toLocaleString()} ${set.discard.length === 1 ? 'photo' : 'photos'}` : copiesWord(set.discard.length);
+  const dropping = set.kind === 'near' ? `${set.discard.length.toLocaleString()} ${set.discard.length === 1 ? 'photo' : 'photos'}` : countWord('exact', set.discard.length);
   // A look-alike waits for a person, not for --apply: Remove stays open for it.
   const resolvable = set.blocked === undefined || set.blocked === 'needs-review';
   return (
@@ -124,7 +124,7 @@ export function DuplicateSetView({ set, focused, disabled, onResolve, onFocus, o
                 onSeparate(set);
               }}
             >
-              Not duplicates
+              Not the same picture
             </Button>
           )}
         </Group>

@@ -20,6 +20,18 @@ description: Announce every gap the media pipelines missed, in one pass over the
 trigger:
   on: media.heal.due
 
+announces:
+  - media.file.discovered
+  - media.file.content-changed
+  - media.metadata.extracted
+  - media.metadata.interpreted
+  - media.position.available
+  - media.weather.owed
+  - media.faces.stale
+  - media.speakers.missing
+  - media.speakers.stale
+  - media.damage.missing
+
 steps:
   scan:
     command: media-scan --if-idle --only=$EVENT_ONLY --scan-limit 0 --limit 0 --max-active 0 $NODE_PATH

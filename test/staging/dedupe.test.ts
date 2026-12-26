@@ -202,6 +202,7 @@ Deno.test({ name: 'staging duplicates and dedupe', sanitizeResources: false, san
       assertEquals(trash.find((row) => row.id === result.batch)?.count, 2);
       const journal = await client.execJson<StagingJournalPage>('staging journal inbox --action dedupe');
       assertEquals(journal.entries.map((entry) => [entry.id, entry.files, entry.state]), [[result.journal, 2, 'done']]);
+      assertEquals(journal.entries[0].summary, '2 copies of 1 photo removed');
       assert(!(await allPages('inbox', 50)).keys.includes(key1));
       assertEquals((await client.execJson<DuplicateCounts>('staging duplicates inbox --counts')).exact.library, 1);
 

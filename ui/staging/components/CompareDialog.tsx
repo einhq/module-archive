@@ -13,7 +13,7 @@ type Props = {
   onClose: () => void;
   /** Resolve the set keeping `keep`: drop the files alike to it (`staging dedupe <key> --keep`). */
   onResolve: (set: DuplicateSet, keep: string) => void;
-  /** The files are not duplicates (`staging separate`); absent for copies, which always are. */
+  /** The look-alikes are not the same picture (`staging separate`); absent where only copies are compared. */
   onSeparate?: (set: DuplicateSet) => void;
 };
 
@@ -24,7 +24,7 @@ const COLUMNS = 4;
  * A duplicate set's files side by side, large enough to tell them apart: each with its name, the
  * album or staged folder holding it and its full path, its size in pixels and bytes, when it was taken, its camera and how alike it is, and which one is kept and
  * which go. A click on one keeps it, Remove the others resolves the set keeping the one marked,
- * and Not duplicates — for look-alikes — records that they are not. The keys, which no hint
+ * and Not the same picture — for look-alikes — records that they are not. The keys, which no hint
  * shows: ← and → move between them, K keeps the one in focus, Enter resolves, X separates.
  */
 export function CompareDialog({ set, focus, onClose, onResolve, onSeparate }: Props) {
@@ -138,7 +138,7 @@ export function CompareDialog({ set, focus, onClose, onResolve, onSeparate }: Pr
         <Text size='xs' c='dimmed'>Click the one to keep.</Text>
       </Stack>
       <DialogActions>
-        {set.kind === 'near' && onSeparate && <Button variant='default' onClick={() => onSeparate(set)}>Not duplicates</Button>}
+        {set.kind === 'near' && onSeparate && <Button variant='default' onClick={() => onSeparate(set)}>Not the same picture</Button>}
         <Button variant='default' onClick={onClose}>Cancel</Button>
         <Button color='red' leftSection={<TablerIcon name='trash' size={14} />} onClick={() => onResolve(set, marked)}>Remove the others</Button>
       </DialogActions>

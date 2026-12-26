@@ -36,6 +36,7 @@ const FAMILIES: Record<string, string[]> = {
 /** The pipelines that name no family, and why. */
 const UNGATED: Record<string, string> = {
   'media-heal': "a pass over the albums, the archive's own tree",
+  'media-face-crops': 'crops that were there, whatever the folder wants now',
   'media-album': "an album's members, in the archive's own tree",
   'staging-organize': 'a staging category',
   'staging-sidecars': 'a staging category',

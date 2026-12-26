@@ -9,6 +9,9 @@ description: Organize a staging category's suggested groups again, planning only
 trigger:
   on: staging.category.changed
 
+announces:
+  - media.album.members-changed
+
 steps:
   organize:
     command: staging organize $NODE_PATH

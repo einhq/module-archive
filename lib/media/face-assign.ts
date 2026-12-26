@@ -92,6 +92,11 @@ export type AssignOptions = {
  * (EIN-2108): the margin and summed similarity alone put 1.9 % of the people-tagged faces they
  * recognised on the wrong person, and gave the most-pictured person thousands of hands, backs of
  * heads and strangers; with these 0.5 %, recognising 90 % of the faces instead of 95 %.
+ *
+ * Starting a person takes a surer face than joining one. What the detector is less than 0.95 sure
+ * of is mostly blurred bystanders, hands and round red objects, which look alike to the recogniser
+ * and gather into one unnamed person. Hardly any named person is without a face that sure, while
+ * many unnamed ones are (EIN-2436).
  */
 export const DEFAULT_ASSIGN_OPTIONS: AssignOptions = {
   voteThreshold: 0.51,
@@ -102,7 +107,7 @@ export const DEFAULT_ASSIGN_OPTIONS: AssignOptions = {
   minAttachSize: 40,
   k: 24,
   create: true,
-  minCreateConfidence: 0.7,
+  minCreateConfidence: 0.95,
   minCreateSize: 48,
   reassign: false,
   namedOnly: false,

@@ -41,16 +41,32 @@ export type GroupKind = 'event' | 'trip' | 'seed' | 'loose' | 'clutter' | 'undat
 export type SignificanceReason = 'trip' | 'away' | 'size' | 'merged' | 'place' | 'occasion' | 'guests' | 'edited' | 'seed';
 
 /**
+ * Where a cut or a join was made: `times`, the capture instant (ISO, UTC) of each file it names, by
+ * node id, and of a few more of the same groups, which tell whether their clock was put right since; and `sides`, the first and last file of what it cut off before it and after it. A cut has
+ * both sides; a bounded join those of the groups it was taken out of, as far as there are any.
+ */
+export type StagingEditPlace = {
+  times?: Record<string, string>;
+  sides?: { before?: [first: string, last: string]; after?: [first: string, last: string] };
+};
+
+/**
  * A person's edit of a category's grouping, kept on its journal entry (`attrs.stagingEdit`) and
  * applied by the organizer on every run until the entry is undone. Files are named by node id:
  * `cut`, a boundary after the file `after`; `join`, no boundary from `first` to `last` (and with
  * `bounded`, one before `first` and one after `last`); `assign`, `items` go to the group holding
- * `with`; `dismiss`, a group of at least 80% of `members` is not one.
+ * `with`, or, once that has left it, those of `others` still there (a sample of the group's other
+ * members); `dismiss`, a group of at least 80% of `members` is not one. Of cuts and joins
+ * about the same boundary the latest made holds; a `dismiss` gives way to a later join or cut of its
+ * files, an `assign` to a later join or `dismiss` of its items.
+ *
+ * A cut and a join hold where they were made when a photo they name has left the category. An
+ * edit made by archive 0.22.19 or older has no `times`, no `sides` and no `others`.
  */
 export type StagingEdit =
-  | { category: string; op: 'cut'; after: string }
-  | { category: string; op: 'join'; first: string; last: string; bounded?: boolean }
-  | { category: string; op: 'assign'; items: string[]; with: string }
+  | { category: string; op: 'cut'; after: string } & StagingEditPlace
+  | { category: string; op: 'join'; first: string; last: string; bounded?: boolean } & StagingEditPlace
+  | { category: string; op: 'assign'; items: string[]; with: string; others?: string[] }
   | { category: string; op: 'dismiss'; members: string[] };
 
 /**
@@ -217,17 +233,28 @@ export type StagingMatchCandidate = { albumId: string; score: number; margin: nu
 
 /**
  * One day of an Everyday lane and the album its photos would go into: the day, the album by id,
- * how likely, and how many of the lane's photos were taken that day.
+ * how likely, how many of the lane's photos were taken that day, and whether the owner may only look
+ * at the album.
  */
-export type StagingDayMatch = { day: string; albumId: string; score: number; files: number };
+export type StagingDayMatch = { day: string; albumId: string; score: number; files: number; viewOnly?: true };
 
 /**
  * Where a group may go, as the matcher found it (`attrs.stagingMatches` on the group, written by
  * nothing else): when, for the members keyed `memberKey` (a group whose key has changed since is
  * as unmatched), by which `model`; whether an existing album or a new one is proposed, how sure,
  * how likely none of the candidates is right (`newAlbum`), whether pictures were compared
- * (`visual`), and the best candidates first, at most three. An Everyday lane has no candidates of
- * its own but its days' matches (`days`), only those likely.
+ * (`visual`), and the best candidates first: at most three the owner may file into, one choice
+ * with a new album, then at most three they may only look at, each likely on its own beside that
+ * choice. An Everyday lane has no candidates of its own but its days' matches (`days`), only those
+ * likely.
+ *
+ * `hidden` holds the matches among the owner's hidden albums, each likely on its own beside the
+ * choice, so that the rest is what it would be without them; only a reader who sees such an album
+ * is given it (`@archive/staging/rows`). Its `offered` is a key of the albums the owner could be
+ * offered around the group's days, each with what they may do with it: another key means another
+ * match is due. `hidden` is there, empty or not, on matches made by the system,
+ * which reads every album, and absent on those a person's own run made and on those archive
+ * 0.22.19 and older stored: both are due a match by the system (`matchDue`).
  */
 export type StagingMatches = {
   computedAt: string;
@@ -239,6 +266,7 @@ export type StagingMatches = {
   visual: boolean;
   candidates: StagingMatchCandidate[];
   days?: StagingDayMatch[];
+  hidden?: { candidates: StagingMatchCandidate[]; days?: StagingDayMatch[]; offered?: string };
 };
 
 /**

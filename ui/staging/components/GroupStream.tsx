@@ -7,7 +7,6 @@ import type {
   StagingDiscardResult,
   StagingEditResult,
   StagingPromoteResult,
-  StagingUndoResult,
 } from '@archive/staging/api';
 import { type Proposal, proposalInputOf, proposeDestination } from '@archive/staging/proposal';
 import { EmptyState, PageLoader, ScrollBox, SectionStream, type SectionStreamHandle } from '@ein/ui/components';
@@ -15,7 +14,6 @@ import {
   type MediaSelection,
   type SectionOrder,
   type SectionSelection,
-  useCommandQueue,
   useElementWidth,
   useHeaderHeight,
   useLasso,
@@ -38,7 +36,7 @@ import {
   type TileBox,
   tileIndex,
 } from '@ein/ui/lib';
-import { dismissToast, execCommand, type MediaItem, notify, openMediaAt } from '@ein/ui/signals';
+import { execCommand, type MediaItem, notify, openMediaAt } from '@ein/ui/signals';
 import { Alert, Box, Button, Text, VisuallyHidden } from '@mantine/core';
 import { useSignals } from '@preact/signals-react/runtime';
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -79,7 +77,9 @@ import {
   type SelectionParts,
   selectionParts,
 } from '../lib/selection-command.ts';
-import { type BulkHandle, type BulkSpec, useBulkRun } from '../hooks/useBulkRun.ts';
+import type { BulkSpec } from '../lib/bulk-run.ts';
+import type { Decision, OpenStream } from '../lib/group-decisions.ts';
+import { type GroupDecisionsHandle, useGroupDecisionState } from '../hooks/useGroupDecisions.ts';
 import { useTriageKeys } from '../hooks/useTriageKeys.ts';
 import { BulkConfirmDialog } from './BulkConfirmDialog.tsx';
 import { CompareDialog } from './CompareDialog.tsx';
@@ -99,7 +99,9 @@ import './sort-panes.css';
 type Props = {
   /** The category whose suggested groups are sorted. */
   category: StagingCategoryStatus;
-  /** Something was filed, merged or deleted, so the category's numbers changed; called once a run of decisions has rested. */
+  /** The decisions about its groups, which outlive the tab (`useGroupDecisions`). */
+  decisions: GroupDecisionsHandle;
+  /** Copies of its files were resolved, so the category's numbers changed. */
   onChanged: () => void;
   /** The Files tab, where the files without a group yet are. */
   onShowFiles: () => void;
@@ -123,37 +125,6 @@ export type SortBar = {
   applying: number;
 };
 
-/**
- * A decision on a group, as the queue carries it out: the one command, what it is called while it
- * waits, what a failure and a success say, the journal entries its answer names, and whether the
- * whole group leaves the stream (rather than some of its pictures).
- */
-type Decision<T> = {
-  row: GroupRow;
-  whole: boolean;
-  command: string;
-  label: string;
-  failed: string;
-  done: (answer: T) => string;
-  journal: (answer: T) => string[];
-  /** Refuse an answer that says the group changed under the reader, rather than file it. */
-  check?: (answer: T) => void;
-  /**
-   * What is left to do once the command is through, in its turn of the queue: the rest of an album
-   * just made. Answers whether the decision can still be undone. Never throws.
-   */
-  after?: (answer: T) => Promise<boolean>;
-  /** Where the cursor goes; by default the next group still to decide. */
-  cursorTo?: string | null;
-  /** An edit of the groups: those it made or changed are read again, and those it removed leave. */
-  regrouped?: (answer: T) => StagingEditResult;
-};
-
-/** A decision of this session, newest last: what Z takes back. A run over many groups is undone whole. */
-type Taken =
-  | { id: number; label: string; row: GroupRow; queued: number; journal: string[] | null; bulk?: undefined }
-  | { id: number; label: string; bulk: BulkHandle };
-
 /** Groups at least this large ask before X discards them. */
 const DISCARD_ASKS = 200;
 /** The groups whose parts and candidates are read ahead: the cursor's and the next ones. */
@@ -166,9 +137,6 @@ const PREFETCH_KEEP = 3;
 const URL_DEBOUNCE_MS = 400;
 /** Below this many groups the stream is a few screens long, and a time rail has nothing to do. */
 const RAIL_MIN_GROUPS = 30;
-/** The category's numbers are asked for again this long after the last decision, once for a run of them. */
-const STATUS_AFTER_MS = 5000;
-
 /** Groups the G picker offers on each side of the open one before a search. */
 const PICKER_NEIGHBOURS = 5;
 /** Room kept above a part brought to the reading line, under the open group's own header. */
@@ -187,17 +155,6 @@ const photos = (count: number) => `${count.toLocaleString()} ${count === 1 ? 'ph
 const groupCount = (count: number) => `${count.toLocaleString()} ${count === 1 ? 'group' : 'groups'}`;
 /** A selection as words: "3 groups · 412 photos", or the photos alone. */
 const selectionWords = (count: { groups: number; files: number }) => count.groups > 0 ? `${groupCount(count.groups)} · ${photos(count.files)}` : photos(count.files);
-
-const without = <T,>(set: ReadonlySet<T>, value: T) => {
-  const next = new Set(set);
-  next.delete(value);
-  return next;
-};
-const withoutKey = <K, V>(map: ReadonlyMap<K, V>, key: K) => {
-  const next = new Map(map);
-  next.delete(key);
-  return next;
-};
 
 /**
  * The Sort tab: a category's suggested albums (those in its groups directory) as one stream, oldest
@@ -224,8 +181,9 @@ const withoutKey = <K, V>(map: ReadonlyMap<K, V>, key: K) => {
  * own pictures in place of the stream's.
  *
  * A decision takes its group out of the stream at once and moves the cursor on; its one command
- * waits its turn in the page's serial queue, and a reload asks first while any is waiting. One
- * that fails brings the group back with why, and Retry. Each one done says so in a toast with
+ * waits its turn in the category's serial queue, and a reload asks first while any is waiting. What
+ * waits goes on when the tab is left, and is still out of the stream on return
+ * (`lib/group-decisions.ts`). One that fails brings the group back with why, and Retry. Each one done says so in a toast with
  * Undo, which runs `staging undo` on its journal entries — after a reload, the Done tab does.
  *
  * On a desktop a selection reaches across groups: a header's box (or a click on its name with
@@ -236,11 +194,11 @@ const withoutKey = <K, V>(map: ReadonlyMap<K, V>, key: K) => {
  * group's pictures it touches. A selection past the open group is decided on as many groups:
  * Enter accepts their proposals after a plan, N and A file them, X discards them, and the selection
  * bar merges two or more selected whole into the first of them, each a run of calls within the
- * verbs' caps with a progress toast, Cancel and Undo all (`hooks/useBulkRun.ts`). With pictures of
+ * verbs' caps with a progress toast, Cancel and Undo all (`lib/bulk-run.ts`). With pictures of
  * the open group selected, the bar splits the group before them and moves them to another group.
  * Selected pictures drag onto other groups' headers, which merge or move them there.
  */
-export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, onBar, lead }: Props) {
+export function GroupStream({ category, decisions, onChanged, onShowFiles, stillIndexing, onBar, lead }: Props) {
   useSignals();
   const albumsPath = category.albumsPath;
   const phone = usePhone();
@@ -280,35 +238,21 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
   useShortcutHelp(TRIAGE_HELP[2].group, TRIAGE_HELP[2].entries);
   useShortcutHelp(TRIAGE_HELP[3].group, TRIAGE_HELP[3].entries);
   useShortcutHelp(TRIAGE_HELP[4].group, TRIAGE_HELP[4].entries);
-  const queue = useCommandQueue();
   const selection = useSectionSelection();
   const clearSelection = selection.clear;
 
-  const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
-  const pendingRef = useRef(pending);
-  pendingRef.current = pending;
-  const [failures, setFailures] = useState<ReadonlyMap<string, GroupFailure>>(() => new Map());
+  const { pending, failures, backlog } = useGroupDecisionState(decisions);
+  const { say, changed } = decisions;
   const [filed, setFiled] = useState(0);
   const [announce, setAnnounce] = useState('');
-  const index = useGroupIndex(albumsPath, useCallback((name: string) => pendingRef.current.has(name), []));
-
-  const statusTimer = useRef<number | undefined>(undefined);
-  const onChangedRef = useRef(onChanged);
-  onChangedRef.current = onChanged;
-  const changed = useCallback(() => {
-    globalThis.clearTimeout(statusTimer.current);
-    statusTimer.current = globalThis.setTimeout(() => onChangedRef.current(), STATUS_AFTER_MS);
-  }, []);
-  useEffect(() => () => globalThis.clearTimeout(statusTimer.current), []);
+  const index = useGroupIndex(albumsPath, useCallback((name: string) => decisions.state().pending.has(name), [decisions]));
 
   const newestFirst = searchParams.get('order') === 'new';
   const counts = useMemo(() => laneCounts(index.rows), [index.rows]);
   const lane = shownLane(searchParams.get('lane'), counts, index.complete);
   const lanesInUse = LANES.filter((each) => counts[each.id].groups > 0);
-  const view = useMemo(
-    () => streamOrder(inLane(index.rows, lane), { newestFirst }).filter((row) => !pending.has(row.name)),
-    [index.rows, lane, newestFirst, pending],
-  );
+  const laneRows = useMemo(() => streamOrder(inLane(index.rows, lane), { newestFirst }), [index.rows, lane, newestFirst]);
+  const view = useMemo(() => laneRows.filter((row) => !pending.has(row.name)), [laneRows, pending]);
   const names = useMemo(() => view.map((row) => row.name), [view]);
   const byName = useMemo(() => new Map(view.map((row) => [row.name, row])), [view]);
 
@@ -334,7 +278,12 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
       setWanted(nextAfterDecision(drawnNames, wanted, (name) => !byName.has(name) || failures.has(name)));
     }
   }
-  const finding = wanted !== null && !byName.has(wanted) && !index.complete && !pending.has(wanted);
+  // One whose own decision still waits, as on a return right after deciding it, goes where that sent it.
+  if (wanted !== null && pending.has(wanted) && laneRows.some((row) => row.name === wanted)) {
+    const next = nextAfterDecision(laneRows.map((row) => row.name), wanted, (name) => !byName.has(name) || failures.has(name));
+    if (next !== null) setWanted(next);
+  }
+  const finding = wanted !== null && !byName.has(wanted) && !index.complete;
   const cursor = wanted !== null && byName.has(wanted) ? wanted : finding ? null : names[0] ?? null;
   const cursorIndex = cursor === null ? -1 : names.indexOf(cursor);
   const cursorRow = cursor === null ? undefined : byName.get(cursor);
@@ -343,7 +292,7 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
   // The parts and candidates of the cursor's group and the next ones, read ahead.
   const detailRows = useMemo(() => cursorIndex < 0 ? [] : view.slice(cursorIndex, cursorIndex + DETAILS_AHEAD + 1), [view, cursorIndex]);
   const details = useGroupDetails(detailRows);
-  // The open group's copies and look-alikes of library photos: its header's count, and its proposal.
+  // The open group's exact copies of library photos, which its proposal goes by.
   const openDuplicates = useDuplicateSets(cursorRow?.path ?? '', cursorRow?.staging.memberKey ?? '', cursorRow !== undefined);
   const duplicatesView = useMemo(() => {
     const sets = openDuplicates.page?.sets ?? [];
@@ -475,118 +424,38 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
     for (const controller of prefetches.current.values()) controller.abort();
   }, []);
 
-  // The decisions of this session, newest last, and the toast of the latest.
-  const taken = useRef<Taken[]>([]);
-  const toast = useRef<number | null>(null);
-  const takenIds = useRef(0);
-
-  const say = useCallback((message: string, undo?: () => void, color?: 'red' | 'yellow' | 'green') => {
-    if (toast.current !== null) dismissToast(toast.current);
-    toast.current = notify({ message, ...(color ? { color } : {}), ...(undo ? { action: { label: 'Undo', onClick: undo } } : {}) });
-  }, []);
-
-  const undoTaken = useCallback((entry: Taken) => {
-    taken.current = taken.current.filter((each) => each.id !== entry.id);
-    if (entry.bulk) {
-      entry.bulk.undoAll();
-      return;
-    }
-    // One that has not run is not undone: it never runs.
-    if (queue.cancel(entry.queued)) {
-      setAnnounce(`${entry.label}: cancelled.`);
-      return;
-    }
-    // Queued behind the decision when it is still running, so what it answers is known by then.
-    queue.enqueue({
-      label: `Undoing: ${entry.label}`,
-      run: () => {
-        if (entry.journal && entry.journal.length > 0) return execCommand<StagingUndoResult>(commands.undoEntries(entry.journal));
-        throw new Error('it changed nothing that can be put back');
-      },
-      onDone: (answer) => {
-        index.reread([entry.row.path]);
-        forgetMediaSet(entry.row.path);
-        moveTo(entry.row.name);
-        const failed = answer.failed;
-        say(failed.length > 0 ? `Undone in part: ${failed[0].reason}` : `Undone: ${entry.label}`, undefined, failed.length > 0 ? 'yellow' : undefined);
-        changed();
-      },
-      onFail: (error) => say(`Couldn't undo: ${error.message}`, undefined, 'red'),
-    });
-  }, [queue, index, say, changed, moveTo]);
-
-  const undoLast = useCallback(() => {
-    const last = taken.current.at(-1);
-    if (last) undoTaken(last);
-    else say('Nothing to undo from this visit; the Done tab lists every decision.');
-  }, [undoTaken, say]);
+  // The decisions act on this stream while it is on screen.
+  const acting = useRef<OpenStream>(null!);
+  acting.current = { remove: index.remove, reread: index.reread, moveTo, announce: setAnnounce };
+  useEffect(() =>
+    decisions.open({
+      remove: (names) => acting.current.remove(names),
+      reread: (paths) => acting.current.reread(paths),
+      moveTo: (name) => acting.current.moveTo(name),
+      announce: (message) => acting.current.announce(message),
+    }), [decisions]);
 
   /**
-   * Carry out a decision: a whole group leaves the stream at once and the cursor goes to
-   * `cursorTo` (by default the next group still to decide), which slides up into its place; the
-   * command waits its turn in the queue. On success the group is gone from the index (or, for some
-   * of its pictures, read again) and a toast offers Undo; on failure it comes back with why, and
-   * Retry runs it again.
+   * Carry out a decision (`GroupDecisions.decide`): the cursor goes from a whole group that leaves
+   * the stream to the next group still to decide, which slides up into its place.
    */
-  const decide = useCallback(<T,>(decision: Decision<T>, retrying = false) => {
-    const { row, whole } = decision;
-    if (whole) {
-      const cursorTo = decision.cursorTo !== undefined ? decision.cursorTo : nextAfterDecision(names, row.name, (name) => pendingRef.current.has(name) || failures.has(name));
-      setPending((previous) => new Set(previous).add(row.name));
-      if (cursor === row.name || (decision.cursorTo !== undefined && !retrying)) moveTo(cursorTo, cursorTo === null ? undefined : belowReadingLine(cursorTo));
-      const nextTitle = cursorTo === null ? undefined : byName.get(cursorTo)?.title;
-      setAnnounce(`${decision.label}.${nextTitle ? ` Next: ${nextTitle}.` : ''}`);
-    } else setAnnounce(`${decision.label}.`);
-    setFailures((previous) => withoutKey(previous, row.name));
-    const entry: Taken = { id: ++takenIds.current, label: decision.label, row, queued: 0, journal: null };
-    let undoAllowed = true;
-    entry.queued = queue.enqueue({
-      label: decision.label,
-      run: async () => {
-        const answer = await execCommand<T>(decision.command);
-        decision.check?.(answer);
-        if (decision.after) undoAllowed = await decision.after(answer);
-        return answer;
-      },
-      onDone: (answer) => {
-        if (whole) {
-          index.remove([row.name]);
-          setPending((previous) => without(previous, row.name));
-        } else {
-          forgetMediaSet(row.path);
-          index.reread([row.path]);
-        }
-        const edit = decision.regrouped?.(answer);
-        if (edit) {
-          const name = (path: string) => path.slice(albumsPath.length + 1);
-          const touched = [...edit.groupsCreated, ...edit.groupsChanged].filter((path) => !edit.groupsRemoved.includes(path));
-          index.remove(edit.groupsRemoved.map(name));
-          for (const path of touched) forgetMediaSet(path);
-          if (touched.length > 0) index.reread(touched);
-        }
-        entry.journal = undoAllowed ? decision.journal(answer) : [];
-        const undoable = entry.journal.length > 0;
-        if (!undoable) taken.current = taken.current.filter((each) => each.id !== entry.id);
-        say(decision.done(answer), undoable ? () => undoTaken(entry) : undefined, 'green');
-        changed();
-      },
-      onFail: (error) => {
-        taken.current = taken.current.filter((each) => each.id !== entry.id);
-        if (whole) setPending((previous) => without(previous, row.name));
-        forgetMediaSet(row.path);
-        index.reread([row.path]);
-        setFailures((previous) => new Map(previous).set(row.name, { message: `${decision.failed}: ${error.message}`, retry: () => decideRef.current(decision, true) }));
-        changed();
-      },
-      onCancel: () => {
-        if (whole) setPending((previous) => without(previous, row.name));
-        if (whole) moveTo(row.name);
-      },
-    });
-    taken.current = [...taken.current, entry];
-  }, [names, failures, cursor, byName, moveTo, belowReadingLine, index, changed, queue, say, undoTaken, albumsPath]);
-  const decideRef = useRef(decide);
-  decideRef.current = decide;
+  const decide = useCallback(<T,>(decision: Decision<T, GroupRow>) => {
+    const { row, whole, label } = decision;
+    if (!whole) setAnnounce(`${label}.`);
+    else {
+      const next = nextAfterDecision(names, row.name, (name) => pending.has(name) || failures.has(name));
+      if (cursor === row.name) moveTo(next, next === null ? undefined : belowReadingLine(next));
+      const nextTitle = next === null ? undefined : byName.get(next)?.title;
+      setAnnounce(`${label}.${nextTitle ? ` Next: ${nextTitle}.` : ''}`);
+    }
+    decisions.decide(decision);
+  }, [decisions, names, pending, failures, cursor, byName, moveTo, belowReadingLine]);
+
+  /** Why the decision on a group failed, with Retry. */
+  const failureOf = (name: string): GroupFailure | undefined => {
+    const failure = failures.get(name);
+    return failure && { message: failure.message, retry: () => failure.again(decide) };
+  };
 
   /** An edit's answer that says a group changed is no edit: the reader must look again. */
   const editHeld = (answer: StagingEditResult) => {
@@ -838,18 +707,6 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
     if (files.length > 0) leaveInside();
   }, [decide, leaveInside]);
 
-  const runBulk = useBulkRun({
-    queue,
-    hide: (gone) => setPending((previous) => new Set([...previous, ...gone])),
-    show: (back) => setPending((previous) => new Set([...previous].filter((name) => !back.includes(name)))),
-    remove: (gone) => index.remove(gone),
-    reread: (paths) => {
-      for (const path of paths) forgetMediaSet(path);
-      if (paths.length > 0) index.reread(paths);
-    },
-    changed,
-  });
-
   /**
    * Start a decision over many groups: the cursor leaves the groups it decides for the next one
    * that stays, the selection it was made from is let go, and Z holds the run whole.
@@ -857,14 +714,13 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
   const startRun = useCallback((spec: BulkSpec) => {
     const leaving = new Set(spec.chunks.flatMap((chunk) => chunk.groups.map((group) => group.name)));
     if (cursor !== null && leaving.has(cursor)) {
-      const next = nextAfterDecision(names, cursor, (name) => leaving.has(name) || pendingRef.current.has(name));
+      const next = nextAfterDecision(names, cursor, (name) => leaving.has(name) || pending.has(name));
       moveTo(next, next === null ? undefined : belowReadingLine(next));
     }
     clearSelection();
-    const entry: Taken = { id: ++takenIds.current, label: spec.label, bulk: runBulk(spec) };
-    taken.current = [...taken.current, entry];
+    decisions.run(spec);
     setAnnounce(`${spec.label}.`);
-  }, [cursor, names, moveTo, belowReadingLine, clearSelection, runBulk]);
+  }, [decisions, cursor, names, pending, moveTo, belowReadingLine, clearSelection]);
 
   /** File the selection into `album`: groups whole, groups but for some pictures, pictures one by one. */
   const fileParts = useCallback((what: SelectionParts<GroupRow>, album: AlbumTarget) => {
@@ -1257,7 +1113,7 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
         if (cursorRow) onFiling((files) => askDiscard(cursorRow, files));
         return;
       case 'undo':
-        undoLast();
+        decisions.undoLast();
         return;
       case 'rename':
         if (cursorRow) setRenaming(cursorRow.name);
@@ -1348,7 +1204,7 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
     apply,
     createAlbum,
     askDiscard,
-    undoLast,
+    decisions,
     showPart,
     cut,
     moveInto,
@@ -1570,7 +1426,6 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
   const openKeys = useMemo(() => new Set(cursorOpen && cursor !== null ? [cursor] : []), [cursorOpen, cursor]);
   /** S can cut here: in a lane anything, elsewhere not before the group's first picture. */
   const canCut = cursorRow !== undefined && regrouping.length > 0 && (isLaneGroup(cursorRow) || regrouping[0] !== openItems[0]?.path);
-  const backlog = queue.items.filter((item) => item.state !== 'failed');
   // How wide a closed group's grid is, for the stream's guess at each group's height until it is measured.
   const gridWidth = width - 2 * SECTION_INSET;
   const estimate = useCallback((row: GroupRow) => closedSectionEstimate(row.memberCount ?? 0, gridWidth, phone), [gridWidth, phone]);
@@ -1580,7 +1435,7 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
     lane,
     lanes: lanesInUse.map((each) => ({ id: each.id, label: each.label, groups: counts[each.id].groups })),
     summary: `${index.complete ? '' : '≥ '}${photos(view.reduce((sum, row) => sum + (row.memberCount ?? 0), 0))} to decide in ${groupCount(view.length)}`,
-    applying: backlog.length,
+    applying: backlog,
   };
   const barKey = JSON.stringify(bar);
   const onBarRef = useRef(onBar);
@@ -1648,8 +1503,8 @@ export function GroupStream({ category, onChanged, onShowFiles, stillIndexing, o
               renaming={renaming === row.name}
               onRenamingChange={(on) => setRenaming(on ? row.name : null)}
               next={at < view.length - 1 ? view[at + 1].title : undefined}
-              failure={failures.get(row.name)}
-              onDismissFailure={() => setFailures((previous) => withoutKey(previous, row.name))}
+              failure={failureOf(row.name)}
+              onDismissFailure={() => decisions.dismissFailure(row.name)}
               onActivate={() => moveTo(row.name, undefined, false)}
               actions={actionsFor(row)}
               tileCursor={open ? tileCursor : null}

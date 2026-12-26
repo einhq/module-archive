@@ -218,13 +218,21 @@ const planFields = (cmd: Command, keep: MergeFile, drops: MergeFile[], starred: 
   return steps;
 };
 
+/** Whether the file at `path` has all the bytes its node says; a lost one may not be marked `lostAt` yet. */
+const hasBytes = async (cmd: Command, path: string): Promise<boolean> => {
+  const size = Number((await cmd.sys.vfs.get(cmd.access, path).catch(() => undefined))?.attrs.size ?? 0);
+  if (!(size > 0)) return false;
+  const stat = await cmd.sys.vfs.stat(cmd.access, path).catch(() => undefined);
+  return stat?.size === size;
+};
+
 /**
  * The writes that give `keep` the people a person named on a drop, each person once: a drop's
  * region whose person a human gave or an import carried (not a machine's guess) names its person
  * on the kept file's box that overlaps it — one with nobody or a machine's guess, that was not
- * told it is not them — or, with none, on a new `manual-<n>` box like it, its crop copied or left
- * for `regenerate-face-crops`. A drop's `people/` tag joins the kept file's when no box or tag
- * there names that person yet.
+ * told it is not them — or, with none, on a new `manual-<n>` box like it, its crop copied or, when
+ * its bytes are not there, left empty and marked lost, for `face-crops-scan` to have it cut. A
+ * drop's `people/` tag joins the kept file's when no box or tag there names that person yet.
  */
 const planPeople = (cmd: Command, keep: MergeFile, drops: MergeFile[]): Step[] => {
   const vfs = cmd.sys.vfs;
@@ -292,6 +300,9 @@ const planPeople = (cmd: Command, keep: MergeFile, drops: MergeFile[]): Step[] =
               confidence: 1,
               detectedAt: nowIso(),
               detectedBy: drawnBy,
+              // A video's box, and a crop cut from it, are of one second of it.
+              ...(from.attrs.atSeconds !== undefined ? { atSeconds: from.attrs.atSeconds } : {}),
+              ...(from.attrs.appearances ? { appearances: from.attrs.appearances } : {}),
               personId: from.attrs.personId,
               ...(from.attrs.personSource ? { personSource: from.attrs.personSource } : {}),
               personAssignedAt: from.attrs.personAssignedAt ?? nowIso(),
@@ -300,11 +311,13 @@ const planPeople = (cmd: Command, keep: MergeFile, drops: MergeFile[]): Step[] =
             },
           });
           const crop = `${from.path}/${FACE_CROP_NAME}`;
-          if (await vfs.exists(access, crop)) {
+          if (await hasBytes(cmd, crop)) {
             await vfs.copy(access, crop, `${dir}/${name}`);
             await vfs.update(access, `${dir}/${name}/${FACE_CROP_NAME}`, { attrs: { sourceId: keep.id } });
           } else {
-            await vfs.create(access, 'file', `${dir}/${name}`, FACE_CROP_NAME, { attrs: { mimetype: FACE_CROP_MIMETYPE, sourceId: keep.id } });
+            await vfs.create(access, 'file', `${dir}/${name}`, FACE_CROP_NAME, {
+              attrs: { mimetype: FACE_CROP_MIMETYPE, sourceId: keep.id, size: 0, lostAt: new Date().toISOString() },
+            });
           }
         }
       },

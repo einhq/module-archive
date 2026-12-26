@@ -422,9 +422,9 @@ in order: Files, the one it opens on; Sort (`?tab=sort`);
 Duplicates (`DuplicatesTab`), the category's exact copies read from their stored findings a page of
 sets at a time (`staging duplicates <category> --where library|inbox --cursor`), the two classes
 counted by `staging status` (`counts.copies`), each set a `DuplicateSetView` drawn from its members'
-`previewPath` and `thumbnails`, resolved one set or a whole class at a time through the page's
-serial `useCommandQueue` (`staging dedupe <category> <key>`, or `--apply` calls looped while `more`,
-with progress), each answer's journal entry undone by the toast, Z or the Done tab; Done; and Info
+`previewPath` and `thumbnails`, resolved one set or a whole class at a time through a
+serial queue no component holds (the kit's `createGuardedCommandQueue`; `staging dedupe <category>
+<key>`, or `--apply` calls looped while `more`, with progress), each answer's journal entry undone by the toast, Z or the Done tab; Done; and Info
 (`InfoTab`), how files get into the category: its folder, the path to copy into over SFTP (`SftpPath`),
 best for tens of thousands of files, and the WebDAV address and folder a phone's backup app sends
 into (`PhoneBackup`). Files is one folder of the category at a
@@ -504,7 +504,7 @@ one as `album add` or `staging discard` per 500; Enter first reads the plan with
 --dry-run` per 50 (`BulkConfirmDialog`, summed by destination at the confidence chosen), and a new
 album is made by the first call and filed into by the rest. Two to 20 groups selected whole, none
 of them a lane's, merge from the column's or the selection bar's Merge N groups: one `staging merge` into the first of
-them in the stream, which keeps its name. `hooks/useBulkRun.ts` runs such a run
+them in the stream, which keeps its name. `lib/bulk-run.ts` runs such a run
 through the same queue under one `notifyProgress` toast with Cancel, keeps the journal entries every
 answer names, and its Undo all (Z too) runs `staging undo` over them newest first, 20 a call. The selection bar (`GroupSelectionBar`, Mantine's `ActionBar` as the album page's) floats over
 the stream while groups are selected whole: Merge, Create suggested album(s) — each group a
@@ -521,7 +521,9 @@ album page, Not a group), and the groups' headers have neither the ⋯ menu nor 
 proposal button; every section is in a frame of one width, the cursor's in the accent. The cursor moving
 scrolls the stream only when its group is not wholly in view, and then just far enough. Events for a group being decided are let pass, so what
 the page did stands until the command answers; a failure brings the group back with its reason and
-Retry. A cursor whose group leaves without a decision on this page (the organizer removed it, another
+Retry. The groups waiting, the queue, the failures and what Z undoes are the category's, not the tab's
+(`lib/group-decisions.ts`, kept by `hooks/useGroupDecisions.ts`): leaving the tab or the page and coming back finds them as they are, and
+it is the same visit for Z while the category's page is open or anything still waits. A cursor whose group leaves without a decision on this page (the organizer removed it, another
 session decided it) goes where a decision would have sent it. The cursor is `?g=<slug>` in the URL, written once it has rested 400 ms, and kept per viewer
 and category (`usePersistedState`); the reader's own suggested album's page links to it (Sort in Staging). Once
 the index is complete, a stream of 30 groups or more has the archive's time rail (`TimelineScrubber`), its facets counted in groups from the index

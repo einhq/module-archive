@@ -11,6 +11,10 @@ trigger:
     nodePath: ['/home/*/staging/**.gpx', '/home/*/staging/**.GPX']
   skipIfAttr: trackPending
 
+announces:
+  - track.changed
+  - staging.category.changed
+
 steps:
   import:
     command: track-stage $NODE_PATH

@@ -17,6 +17,7 @@ import {
   FACE_TRACK_MIMETYPE,
   FACE_TRACK_NAME,
   faceEmbeddingPathOf,
+  FACES_EMS_ATTR,
   REGION_TYPE,
   REGIONS_DIR,
   regionsPathOf,
@@ -48,8 +49,8 @@ type Found = {
   track?: [number, number, number, number, number][];
 };
 
-/** `interval` is a video's sampling interval; `producer` the models EMS found the faces with. */
-type Detection = { frame: { width: number; height: number }; faces: Found[]; interval?: number; producer: string };
+/** `interval` is a video's sampling interval and `api` the EMS release that read it; `producer` the models EMS found the faces with. */
+type Detection = { frame: { width: number; height: number }; faces: Found[]; interval?: number; api?: string; producer: string };
 
 /** Write `text` as the whole content of the file node at `path`. */
 const writeText = async (cmd: Command, path: string, text: string): Promise<void> => {
@@ -156,6 +157,7 @@ const detectFaces = async (cmd: Command): CmdReturn => {
         frame: result.frame,
         faces: result.faces.map((face, index) => ({ ...face, index, at: face.t, appearances: face.appearances, track: face.track })),
         interval: result.interval,
+        api: result.api,
         producer: result.producer,
       };
     } else {
@@ -230,8 +232,10 @@ const detectFaces = async (cmd: Command): CmdReturn => {
   // `regions/` directory and no face nodes, so it is indistinguishable from one
   // the crawl has not reached — and anything that needs to know whether the
   // people signal is complete (the staging organizer) would have to guess.
-  // `facesBy` says which models found them, so faces from other ones are found again.
-  const markDetected = (count: number) => vfs.update(access, inputPath, { attrs: { facesAt: detectedAt, faceCount: count, facesBy: FACE_MODEL } });
+  // `facesBy` says which models found them, so faces from other ones are found again;
+  // `facesEms`, on a video, which EMS release read it (`video-faces-repair`).
+  const markDetected = (count: number) =>
+    vfs.update(access, inputPath, { attrs: { facesAt: detectedAt, faceCount: count, facesBy: FACE_MODEL, ...(video ? { [FACES_EMS_ATTR]: detection.api || null } : {}) } });
 
   if (faces.length === 0) {
     await markDetected(0);

@@ -1,0 +1,135 @@
+#!ts
+/**
+ * video-faces-repair — have the faces of interlaced videos detected again where EMS may have seen one
+ * picture of the video.
+ *
+ * An EMS before EMS_READS_INTERLACED could read an interlaced video as a single picture, often black,
+ * for its whole length, and answer no faces, or faces that are not in the video, on screen
+ * throughout. This finds the interlaced videos (`interlaced`, which `exif-extract` writes) whose
+ * faces such a release detected, or one nobody wrote down (`facesEms`), and announces
+ * `media.faces.stale` for each, on which `media-faces-stale` detects them again. Its voices are tied
+ * to the new faces after that (`media-speaker-faces`).
+ *
+ * It says what it would do; `--apply` writes. A video detected again is done, so it can be run again
+ * at any time. Passed over: a video nothing can decode, one in a trash, one in a folder that does not
+ * want the archive's processing, and one whose node does not say whether it is interlaced, which is
+ * counted: `renditions-deinterlace --apply` reads those.
+ */
+
+import type { CmdReturn, Command, DomainEvent } from '@ein/client';
+import { collectUnknownFlags, EVENTS_NODE_PATH, parseArgs, processingRoots, reportUnknownFlags, STEP_EXIT_TEMPORARY, wantsProcessing } from '@ein/client';
+import { isTrashPath } from '@ein/paths';
+import { apiAtLeast, health } from '@ems/client';
+import { resolve } from '@std/path';
+import { ulid } from '@std/ulid/ulid';
+import type { VideoFacesRepairAnswer } from '@archive/media/api';
+import { MEDIA_EVENTS } from '@archive/media/event-rules';
+import { EMS_READS_INTERLACED, FACE_MODEL, FACES_EMS_ATTR } from '@archive/media/regions';
+import { UNDECODABLE_ATTR } from '@media/probe';
+
+/** Files one query page returns. */
+const PAGE = 500;
+
+const videoFacesRepair = async (cmd: Command): CmdReturn => {
+  const unknown: string[] = [];
+  const flags = parseArgs(cmd.args, { boolean: ['apply', 'verbose'], alias: { v: 'verbose' }, unknown: collectUnknownFlags(unknown) });
+  if (await reportUnknownFlags(cmd, unknown)) return 1;
+
+  const apply = Boolean(flags.apply);
+  const verbose = Boolean(flags.verbose);
+  const root = flags._.length > 0 ? resolve(cmd.cwd, String(flags._[0])) : '/';
+
+  // Detected by an older EMS, a video would only be found here again.
+  if (apply) {
+    const ems = await health(cmd);
+    if (!ems) {
+      await cmd.writeError('video-faces-repair: the media service is not answering\n');
+      return STEP_EXIT_TEMPORARY;
+    }
+    if (!apiAtLeast(ems.api, EMS_READS_INTERLACED)) {
+      await cmd.writeError(`video-faces-repair: the media service is ${ems.api}, and only ${EMS_READS_INTERLACED} or later reads every interlaced video: update it first\n`);
+      return 1;
+    }
+  }
+
+  const vfs = cmd.sys.vfs;
+  const roots = await processingRoots(vfs);
+  const seen = new Set<string>();
+  const paths: string[] = [];
+  let interlaced = 0;
+  let unread = 0;
+  const events = apply ? await vfs.open(cmd.access, EVENTS_NODE_PATH, { mode: 'a' }) : undefined;
+  try {
+    let after: { value: string | null; id: string } | undefined;
+    do {
+      const page = await vfs.query(cmd.access, {
+        types: ['file'],
+        where: [
+          { ref: 'mimetype', op: 'prefix', value: 'video/' },
+          { ref: 'facesAt', op: 'exists' },
+          { ref: 'sourceId', op: 'missing' },
+          { ref: UNDECODABLE_ATTR, op: 'missing' },
+        ],
+        ...(root === '/' ? {} : { within: root }),
+        after,
+        limit: PAGE,
+      });
+      for (const { absPath: path, node } of page) {
+        if (cmd.interrupted) break;
+        // A video linked into two albums is one video.
+        if (seen.has(node.id) || isTrashPath(path) || !wantsProcessing(roots, path, ['archive'])) continue;
+        seen.add(node.id);
+        if (typeof node.attrs.interlaced !== 'boolean') unread++;
+        if (node.attrs.interlaced !== true) continue;
+        interlaced++;
+        if (apiAtLeast(node.attrs[FACES_EMS_ATTR], EMS_READS_INTERLACED)) continue;
+        const fact: DomainEvent = {
+          id: ulid(),
+          type: MEDIA_EVENTS.facesStale,
+          subject: path,
+          nodeId: node.id,
+          time: Date.now(),
+          source: 'video-faces-repair',
+          lane: 'bulk',
+          data: { mimetype: String(node.attrs.mimetype), facesBy: String(node.attrs.facesBy ?? ''), expected: FACE_MODEL },
+        };
+        await events?.write(new TextEncoder().encode(JSON.stringify(fact) + '\n'));
+        paths.push(path);
+        if (verbose && !cmd.json) await cmd.writeLn(path);
+      }
+      after = page.length === PAGE && !cmd.interrupted ? { value: page[page.length - 1].sortValue, id: page[page.length - 1].id } : undefined;
+    } while (after);
+  } finally {
+    await events?.close();
+  }
+
+  const answer: VideoFacesRepairAnswer = { interlaced, announced: paths.length, unread, applied: apply, ...(verbose ? { paths } : {}) };
+  if (cmd.json) await cmd.writeJSON(answer satisfies VideoFacesRepairAnswer);
+  else {
+    await cmd.writeLn(
+      `video-faces-repair: ${interlaced} interlaced video(s), ${paths.length} ${
+        apply ? 'sent to have their faces detected again' : 'with faces to detect again; run it with --apply to have them detected'
+      }`,
+    );
+    if (unread > 0) await cmd.writeLn(`${unread} video(s) not yet read for being interlaced: run renditions-deinterlace --apply, then this again`);
+  }
+  return 0;
+};
+
+videoFacesRepair.spec = {
+  name: 'video-faces-repair',
+  effect: 'read' as const,
+  description:
+    'Find the interlaced videos, such as digitised tapes, whose faces were detected by a media service that may have seen only one picture of them, and have those detected again',
+  args: [
+    { name: 'path', type: 'path' as const, optional: true, description: 'The tree to look in (default /)' },
+  ],
+  flags: [
+    { name: 'apply', writes: true, type: 'bool' as const, description: 'Have the faces detected again (default is to say how many videos)' },
+    { name: 'v', type: 'bool' as const, description: 'Name each video whose faces are detected again' },
+  ],
+  examples: ['video-faces-repair', 'video-faces-repair --apply', 'video-faces-repair -v /archive/albums/Exempelalbum_2019'],
+  returns: 'how many interlaced videos have had their faces detected, how many of those it had detected again, and how many videos nothing has read for being interlaced.',
+};
+
+export default videoFacesRepair;

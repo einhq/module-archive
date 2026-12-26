@@ -3,14 +3,13 @@ import { assertEquals } from '@std/assert';
 import {
   appendSets,
   blockedLine,
-  bulkClass,
   bulkCommand,
   bulkPercent,
   compareKey,
   compareMembers,
-  copiesWord,
+  countWord,
   droppedPaths,
-  DUPLICATE_TABS,
+  DUPLICATE_CLASSES,
   fileDuplicates,
   flagLines,
   gainsLine,
@@ -57,7 +56,8 @@ Deno.test('a set is said in words: why its file is kept, what it gains, what blo
   assertEquals(gainsLine(['description', 'faces', 'people']), 'the kept one gains: description, people');
   assertEquals(blockedLine(set('exact:a')), null);
   assertEquals(blockedLine(set('exact:a', { blocked: 'keep-gone' })), 'its original is gone or changed: nothing is dropped');
-  assertEquals([copiesWord(1), copiesWord(2_000)], ['1 copy', `${(2_000).toLocaleString()} copies`]);
+  assertEquals([countWord('exact', 1), countWord('exact', 2_000)], ['1 copy', `${(2_000).toLocaleString()} copies`]);
+  assertEquals([countWord('near', 1), countWord('near', 2)], ['1 look-alike', '2 look-alikes'], 'a look-alike is never called a copy');
 });
 
 Deno.test('the commands name the scope, the class, the sets and the cursor', () => {
@@ -93,9 +93,10 @@ Deno.test("a bulk run's progress", () => {
   assertEquals([bulkPercent(0, null), bulkPercent(0, 0), bulkPercent(50, 150), bulkPercent(200, 0)], [0, 100, 25, 100]);
 });
 
-Deno.test('four classes: copies and look-alikes, of library photos and within the import; look-alikes within it never resolve unasked', () => {
-  assertEquals(DUPLICATE_TABS.map((tab) => `${tab.kind}:${tab.where}`), ['exact:library', 'exact:inbox', 'near:library', 'near:inbox']);
-  assertEquals(DUPLICATE_TABS.map(bulkClass), [true, true, true, false]);
+Deno.test('copies and look-alikes are listed apart, each of library photos and within the import; look-alikes within it never resolve unasked', () => {
+  const classes = (kind: 'exact' | 'near') => DUPLICATE_CLASSES[kind].map((each) => [each.kind, each.where, each.bulk !== undefined]);
+  assertEquals(classes('exact'), [['exact', 'library', true], ['exact', 'inbox', true]]);
+  assertEquals(classes('near'), [['near', 'library', true], ['near', 'inbox', false]]);
 });
 
 const member = (id: string, more: Partial<DuplicateSet['staged'][number]> = {}): DuplicateSet['staged'][number] => ({
@@ -123,6 +124,7 @@ Deno.test('a set of look-alikes says how alike, why, and what to look out for', 
   assertEquals(scoreLine(undefined), null);
   assertEquals(keepLine(near), 'Keeps k.jpg because it has more pixels (4032×3024 over 2048×1536)');
   assertEquals(flagLines(near), ['perhaps two shots of a burst: same size, same camera, same second', 'files in other folders stay']);
+  assertEquals(blockedLine(set('near:a', { kind: 'near', blocked: 'keep-not-writable' })), 'you cannot write the kept one, which would gain from the others');
   assertEquals(blockedLine(set('near:a', { blocked: 'needs-review' })), 'look-alikes are for you to look at: Remove all leaves them');
   assertEquals(
     memberFacts(member('d', { width: 2048, height: 1536, size: 1_000, takenAt: '2021-07-04T12:15:30', camera: '/cameras/camera-a', score: 0.97 }), (bytes) => `${bytes} B`),
@@ -131,11 +133,12 @@ Deno.test('a set of look-alikes says how alike, why, and what to look out for', 
 });
 
 Deno.test("a group's sets say what keeping the library's copies drops", () => {
-  const library = set('near:a', { kind: 'near', where: 'library', discard: ['a', 'x'], bulk: true });
-  const within = set('exact:b', { where: 'inbox', discard: ['a', 'b'], bulk: true });
-  const review = set('near:c', { kind: 'near', where: 'library', discard: ['c'], bulk: false, blocked: 'needs-review' });
-  const view = groupDuplicates([within, library, review], new Set(['a', 'b', 'c']));
-  assertEquals(view.library, { keys: ['near:a'], files: 1 }, 'a member it drops; a set for a person to look at is left');
+  const library = set('exact:a', { discard: ['a', 'x'] });
+  const within = set('exact:b', { where: 'inbox', discard: ['a', 'b'] });
+  const blocked = set('exact:d', { discard: ['c'], bulk: false, blocked: 'keep-not-writable' });
+  const smaller = set('near:c', { kind: 'near', discard: ['c'] });
+  const view = groupDuplicates([within, library, blocked, smaller], new Set(['a', 'b', 'c']));
+  assertEquals(view.library, { keys: ['exact:a'], files: 1 }, 'a member it drops; a blocked set is left, and so is a look-alike, however safe');
 });
 
 Deno.test('staged files with identical files are marked by path with how many there are; look-alikes are not', () => {

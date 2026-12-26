@@ -7,14 +7,13 @@
 
 import { ALBUMS_ROOT, PEOPLE_ROOT } from '@archive/paths';
 import { assert, assertEquals } from '@std/assert';
+import { join } from '@std/path';
 import { ADMIN_ACCESS, createTestContext, testCommands } from '@ein/testing';
 import type { CommentEntry, StarEntry, TrashEntry, TrashRestoreResult } from '@ein/api';
 import type { AlbumAddResult, MergeDuplicatesResult } from '@archive/media/api';
 import type { RegionAttrs } from '@archive/media/regions';
 import { AUTO_ORIGIN, type AutoAlbumMeta, isUserEdited, memberKeyOf } from '@archive/staging/auto-album';
 import { suggestionsOf } from '@archive/staging/membership';
-
-const testCtx = createTestContext({ modules: ['archive'] });
 
 const LAKE = `${ALBUMS_ROOT}/lake/files`;
 const STAGED = '/home/admin/staging/files/inbox';
@@ -28,6 +27,8 @@ type Attrs = {
 };
 
 Deno.test({ name: 'merge-duplicates', sanitizeResources: false, sanitizeOps: false }, async (t) => {
+  const root = await Deno.makeTempDir({ prefix: 'ein-merge-' });
+  const testCtx = createTestContext({ modules: ['archive'], fileRoot: root });
   const { vfs } = await testCtx.setup();
   const client = await testCtx.server.createShellClient();
   const cmd = testCommands(client);
@@ -175,6 +176,50 @@ Deno.test({ name: 'merge-duplicates', sanitizeResources: false, sanitizeOps: fal
       assertEquals(comments.map((entry) => [entry.body, entry.author]), [['Taken from the jetty', 'admin']]);
     });
 
+    await t.step('a box whose crop has no bytes, marked lost or not, gets an empty one that is marked lost', async () => {
+      const [keep, drop] = [`${LAKE}/crops.mp4`, `${LAKE}/crops-copy.mp4`];
+      const names = ['kept', 'gone', 'cut-short', 'marked', 'never-made'];
+      for (const path of [keep, drop]) await cmd.shouldSucceed(`mknode -t file ${path} --as mimetype=video/mp4`);
+      await vfs.ensure(ADMIN_ACCESS, 'directory', drop, 'regions');
+      for (const [i, name] of names.entries()) {
+        const region = `${drop}/regions/manual-${i}`;
+        await cmd.shouldSucceed(`person-create ${PEOPLE_ROOT}/${name} --name ${name}`);
+        await vfs.create(ADMIN_ACCESS, 'media-region', `${drop}/regions`, `manual-${i}`, {
+          attrs: {
+            fileId: 'x',
+            faceBox: { x: i * 0.2, y: 0.1, width: 0.1, height: 0.1 },
+            atSeconds: i,
+            appearances: [[i, i + 1]],
+            personId: (await vfs.get(ADMIN_ACCESS, `${PEOPLE_ROOT}/${name}`)).id,
+            personSource: 'manual',
+          },
+        });
+        if (name === 'never-made') continue;
+        await cmd.shouldSucceed(`echo -n crop > ${region}/image.avif`);
+        const { id } = await vfs.get(ADMIN_ACCESS, drop);
+        await vfs.update(ADMIN_ACCESS, `${region}/image.avif`, { attrs: { mimetype: 'image/avif', sourceId: id } });
+      }
+      const bytesOf = async (i: number) => {
+        const { id } = await vfs.get(ADMIN_ACCESS, `${drop}/regions/manual-${i}/image.avif`);
+        return join(root, id.slice(-2), id);
+      };
+      await Deno.remove(await bytesOf(1));
+      await Deno.truncate(await bytesOf(2), 1);
+      await vfs.update(ADMIN_ACCESS, `${drop}/regions/manual-3/image.avif`, { attrs: { size: 0, lostAt: '2026-12-01T10:00:00Z', lostSize: 4 } });
+
+      const result = await client.execJson<MergeDuplicatesResult>(`merge-duplicates ${keep} ${drop}`);
+      assertEquals([result.merged, result.trashed], [['faces'], 1]);
+
+      const { id } = await vfs.get(ADMIN_ACCESS, keep);
+      for (const [i, name] of names.entries()) {
+        const region = await vfs.get<RegionAttrs>(ADMIN_ACCESS, `${keep}/regions/manual-${i}`);
+        assertEquals([region.attrs.atSeconds, region.attrs.appearances], [i, [[i, i + 1]]]);
+        const { attrs } = await vfs.get(ADMIN_ACCESS, `${keep}/regions/manual-${i}/image.avif`);
+        assertEquals([name, attrs.size, attrs.sourceId, !!attrs.lostAt], [name, name === 'kept' ? 4 : 0, id, name !== 'kept']);
+      }
+      assert((await client.execString('face-crops-scan -n -v', { json: false })).split('\n').includes(keep));
+    });
+
     await t.step('the kept file joins the library albums a drop was in, and their covers', async () => {
       const other = `${ALBUMS_ROOT}/other`;
       const linking = `${ALBUMS_ROOT}/linking`;
@@ -254,5 +299,6 @@ Deno.test({ name: 'merge-duplicates', sanitizeResources: false, sanitizeOps: fal
   } finally {
     client.close();
     await testCtx.teardown();
+    await Deno.remove(root, { recursive: true });
   }
 });

@@ -29,7 +29,7 @@ type Summary = {
 };
 
 const DIM = 64;
-const GROUPS = 4;
+const GROUPS = 8;
 const BLOCK = DIM / GROUPS;
 
 /**
@@ -42,6 +42,7 @@ const DIR_A = dir(0);
 const DIR_B = dir(1);
 const DIR_C = dir(2);
 const DIR_D = dir(3);
+const DIR_E = dir(4);
 
 /** Nudge one in-block coordinate so group members are near-identical but distinct. */
 const near = (base: number[], seed: number) => base.map((v, i) => (v === 1 && i % BLOCK === seed % BLOCK ? v + 0.02 : v));
@@ -64,7 +65,7 @@ Deno.test({
   };
 
   /** One image holding one detected face with a vector and no personId. */
-  const seedFace = async (name: string, vector: number[], opts: { fileId?: string; image?: string } = {}) => {
+  const seedFace = async (name: string, vector: number[], opts: { fileId?: string; image?: string; confidence?: number } = {}) => {
     const image = opts.image ?? `/img/${name}.jpg`;
     await client.exec('mkdir -p /img');
     if (!opts.image) {
@@ -74,7 +75,9 @@ Deno.test({
     }
     const fileId = opts.fileId ?? (await vfs.get(ADMIN_ACCESS, image)).id;
     const path = `${image}/regions/${name}`;
-    await vfs.create(ADMIN_ACCESS, 'media-region', `${image}/regions`, name, { attrs: { fileId, confidence: 0.9, detectedBy: 'retinaface-r34+transface' } });
+    await vfs.create(ADMIN_ACCESS, 'media-region', `${image}/regions`, name, {
+      attrs: { fileId, confidence: opts.confidence ?? 0.99, detectedBy: 'retinaface-r34+transface' },
+    });
     await vfs.create(ADMIN_ACCESS, 'embedding', path, 'embedding', { attrs: { embeddingType: 'face_transface', capacity: DIM } });
     const h = await vfs.open(ADMIN_ACCESS, `${path}/embedding`, { mode: 'w' });
     try {
@@ -194,6 +197,17 @@ Deno.test({
       assertEquals(tagged.length, 1, 'only one face of the image got the person');
       // The face that was kept and the one in its own image are the same person.
       assertEquals((await attrsOf('/img/d2.jpg/regions/d2')).personId, tagged[0]);
+    });
+
+    await t.step('a cluster of faces the detector is unsure of becomes nobody', async () => {
+      const blurs: string[] = [];
+      for (let i = 0; i < 3; i++) blurs.push(await seedFace(`e${i}`, near(DIR_E, i), { confidence: 0.9 }));
+      assertEquals((await client.execJson<Summary>('cluster-faces --create-people')).created, 0);
+
+      // One sure face among them starts the person, and the others are theirs.
+      await vfs.update(ADMIN_ACCESS, blurs[1], { attrs: { confidence: 0.99 } });
+      const res = await client.execJson<Summary>('cluster-faces --create-people');
+      assertEquals([res.created, res.clusterTagged], [1, 3]);
     });
   } finally {
     await client.close();

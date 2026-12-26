@@ -23,8 +23,8 @@ const ENTRY_ICONS: Record<StagingJournalEntry['action'], string> = {
 type Props = {
   /** The category whose decisions are listed. */
   category: string;
-  /** Something was undone, so the category's numbers changed. */
-  onChanged: () => void;
+  /** The journal entries `ids` were undone, so the category's numbers changed. */
+  onUndone: (ids: string[]) => void;
 };
 
 const time = (at: string) => formatDateTime(at, { dateStyle: 'medium', timeStyle: 'short' });
@@ -39,7 +39,7 @@ type Shown = 'all' | 'edit';
  * be undone. **Regrouping** shows the changes of the groups alone. Its totals are those of every
  * decision not undone.
  */
-export function DoneTab({ category, onChanged }: Props) {
+export function DoneTab({ category, onUndone }: Props) {
   const navigate = useNavigate();
   const [entries, setEntries] = useState<StagingJournalEntry[]>([]);
   const [totals, setTotals] = useState<StagingJournalPage['totals'] | null>(null);
@@ -76,7 +76,7 @@ export function DoneTab({ category, onChanged }: Props) {
       const result = await execCommand<StagingUndoResult>(commands.undoEntries([entry.id]));
       const failed = result.failed[0];
       notify(failed ? { message: `Undone in part: ${failed.reason}`, color: 'yellow' } : { message: `Undone: ${entry.summary}`, color: 'green' });
-      onChanged();
+      onUndone(result.undone);
       await load(null);
     } catch (err) {
       notify({ message: `Couldn't undo: ${err instanceof Error ? err.message : String(err)}`, color: 'red' });

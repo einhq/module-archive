@@ -24,6 +24,11 @@ triggers:
     skipIfAttr: undecodable
     priority: 10
 
+announces:
+  - media.face.detected
+  - media.faces.completed
+  - staging.category.changed
+
 steps:
   detect-faces:
     command: detect-faces -f $NODE_PATH

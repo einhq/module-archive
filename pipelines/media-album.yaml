@@ -15,6 +15,8 @@ description: Recompute an album's photo stacks, denormalised time span, missing 
 trigger:
   on: media.album.members-changed
 
+announces: media.album.members-changed
+
 steps:
   stacks:
     command: album-stack refresh $NODE_PATH

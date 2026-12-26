@@ -1,0 +1,25 @@
+# A file's face crops whose bytes were lost (`face-crops-scan`), cut again from the stored boxes: no
+# face is detected again, so nobody's name or vector changes. No family of processing is named: the
+# faces were found while the folder wanted them, and they still show.
+name: media-face-crops
+description: Cut a file's face crops again when their bytes were lost
+
+trigger:
+  on: media.faces.crops-lost
+
+announces:
+  - staging.category.changed
+
+steps:
+  face-crops:
+    command: regenerate-face-crops --missing --file $NODE_PATH
+    description: The lost face crops, cut from their boxes
+    pool: media
+    kind: face-crops
+    requires:
+      cpu: 1
+
+options:
+  maxAttempts: 3
+  # Behind new files' work: the faces have shown before.
+  priority: 5

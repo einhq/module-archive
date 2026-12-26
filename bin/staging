@@ -1,6 +1,6 @@
 #!ts
 import type { CmdReturn, Command } from '@ein/client';
-import { collectUnknownFlags, isAdmin, parseArgs, reportUnknownFlags, shq } from '@ein/client';
+import { accessOfUser, collectUnknownFlags, isAdmin, parseArgs, reportUnknownFlags, shq } from '@ein/client';
 import { USERS_PATH } from '@ein/paths';
 import { resolve } from '@std/path';
 import type {
@@ -42,7 +42,7 @@ import { JOURNAL_PAGE_MAX, listJournal, UNDO_MAX, undoJournalEntries } from '@ar
 import { deleteGroup, mergeGroups, pinGroup, REGROUP_MAX, regroupInto, regroupNew, renameGroup, splitGroup } from '@archive/staging/edits';
 import { organizeCategory, queueRun, readOwner, recordFailure } from '@archive/staging/organizer';
 import { categoryAlbumsPath, categoryPath, DEFAULT_CATEGORY, isStagingGroup, parseStagedPath, stagedPlace, stagingRoots } from '@archive/staging/paths';
-import { groupsChangedSince, matchDue, matchGroups, profileIndex } from '@archive/staging/match';
+import { groupsChangedSince, matchDue, matchGroups, profileIndex, readsEveryAlbum } from '@archive/staging/match';
 import { rejectAlbum } from '@archive/staging/reject';
 import { categoryStatuses, stagingStatus } from '@archive/staging/status';
 import { DETECT_MAX, detectFolders } from '@archive/staging/detect';
@@ -670,7 +670,11 @@ const staging = async (cmd: Command): CmdReturn => {
           if (flags.since !== undefined) {
             const since = new Date(String(flags.since)).toISOString();
             for (const category of await readCategories(cmd.sys.vfs, cmd.access, user)) paths.push(...await groupsChangedSince(cmd, user, category.name, since));
-          } else paths.push(...(await groupsOf(cmd, user)).filter((group) => !index || matchDue(group.attrs, index)).map((group) => group.path));
+          } else {
+            const groups = await groupsOf(cmd, user);
+            const owner = index && groups.length > 0 ? await accessOfUser(cmd.sys.vfs, cmd.access, user) : undefined;
+            paths.push(...groups.filter((group) => !index || matchDue(group.attrs, index, readsEveryAlbum(cmd.access), owner)).map((group) => group.path));
+          }
         }
       }
       const result = await matchGroups(cmd, paths);
@@ -823,17 +827,17 @@ const staging = async (cmd: Command): CmdReturn => {
       return 0;
     }
 
-    // A person's word that files are not duplicates of one another, kept on the staged ones.
+    // A person's word that look-alikes are not the same picture, kept on the staged ones.
     if (subcommand === 'separate') {
       const [file, ...others] = (flags._ as unknown[]).map((raw) => resolve(cmd.cwd, String(raw)));
-      if (file === undefined || others.length === 0) throw new Error('staging separate needs a file, then the files it is no duplicate of');
+      if (file === undefined || others.length === 0) throw new Error('staging separate needs a file, then the files that are not the same picture as it');
       for (const path of [file, ...others]) {
         const owner = parseStagedPath(path)?.user;
         if (owner && !canActAs(cmd, owner)) throw new Error(`not your staging: ${path}`);
       }
       const answer = await separate(cmd, file, others, Boolean(flags.off));
       if (cmd.json) await cmd.writeJSON(answer satisfies DuplicateSeparateResult);
-      else await cmd.writeLn(`${answer.pairs} pair(s) ${answer.undone ? 'no longer kept apart' : 'kept apart: not duplicates'}`);
+      else await cmd.writeLn(`${answer.pairs} pair(s) ${answer.undone ? 'no longer kept apart' : 'kept apart: not the same picture'}`);
       return 0;
     }
 
@@ -904,7 +908,7 @@ staging.spec = {
       type: 'path' as const,
       variadic: true,
       description:
-        `a category's name, or suggested groups by path or slug in the default category of --user, as required; detect takes at most ${DETECT_MAX} folders, of staging or not (by default the folders newly arrived in the default category); organize takes the categories to organize (every one by default); discard also takes staged files and folders; accept takes at most ${ACCEPT_MAX} groups (${ACCEPT_PLAN_MAX} with --dry-run); undo takes at most ${UNDO_MAX} journal entries; move takes what to move, then the folder; regroup takes the group, then the staged files to move into it (at most ${REGROUP_MAX}), or with --new the files alone; merge takes the group to keep, then the groups to fold into it; rename takes the new name after it; reject takes the group, then the library album it does not go into; match takes groups (every group of the user's by default); duplicates takes a category, a folder of staged files (all of them by default), a suggested group, or staged files (at most ${FILE_SETS_MAX}) for the sets they belong to; dedupe takes the sets to resolve (exact:<id> or near:<id>), with a category, a folder in one or a suggested group to drop their files from (the default category by default); separate takes a staged file, then the files it is no duplicate of`,
+        `a category's name, or suggested groups by path or slug in the default category of --user, as required; detect takes at most ${DETECT_MAX} folders, of staging or not (by default the folders newly arrived in the default category); organize takes the categories to organize (every one by default); discard also takes staged files and folders; accept takes at most ${ACCEPT_MAX} groups (${ACCEPT_PLAN_MAX} with --dry-run); undo takes at most ${UNDO_MAX} journal entries; move takes what to move, then the folder; regroup takes the group, then the staged files to move into it (at most ${REGROUP_MAX}), or with --new the files alone; merge takes the group to keep, then the groups to fold into it; rename takes the new name after it; reject takes the group, then the library album it does not go into; match takes groups (every group of the user's by default); duplicates takes a category, a folder of staged files (all of them by default), a suggested group, or staged files (at most ${FILE_SETS_MAX}) for the sets they belong to; dedupe takes the sets to resolve (exact:<id> or near:<id>), with a category, a folder in one or a suggested group to drop their files from (the default category by default); separate takes a staged file, then the look-alikes that are not the same picture as it`,
     },
   ],
   flags: [
@@ -955,7 +959,7 @@ staging.spec = {
       name: 'limit',
       type: 'string' as const,
       description:
-        `journal: entries per page (default 50, at most ${JOURNAL_PAGE_MAX}); duplicates: sets per page (default ${DUPLICATE_PAGE}, at most ${DUPLICATE_PAGE_MAX}); duplicates --refresh: files announced per call (default ${REFRESH_LIMIT}); dedupe --apply: copies dropped per call`,
+        `journal: entries per page (default 50, at most ${JOURNAL_PAGE_MAX}); duplicates: sets per page (default ${DUPLICATE_PAGE}, at most ${DUPLICATE_PAGE_MAX}); duplicates --refresh: files announced per call (default ${REFRESH_LIMIT}); dedupe --apply: files dropped per call`,
     },
     { name: 'cursor', type: 'string' as const, description: "journal, duplicates, duplicates --refresh, dedupe --apply: go on after this one's cursor" },
     {
@@ -972,7 +976,11 @@ staging.spec = {
       type: 'bool' as const,
       description: "duplicates: check each duplicate finding against where its file is now, and fix it (with --all, every user's)",
     },
-    { name: 'counts', type: 'bool' as const, description: 'duplicates: how many staged copies the scope holds, by where their originals lie' },
+    {
+      name: 'counts',
+      type: 'bool' as const,
+      description: 'duplicates: how many staged copies and look-alikes the scope holds, each by where what they copy or look like lies',
+    },
     {
       name: 'where',
       type: 'string' as const,
@@ -984,7 +992,7 @@ staging.spec = {
       writes: true,
       type: 'bool' as const,
       description:
-        `dedupe: resolve every set of the scope that resolves unasked, at most ${DEDUPE_SETS_MAX} sets and --limit copies (default and most ${DEDUPE_FILES_MAX}) a call`,
+        `dedupe: resolve every set of the scope that resolves unasked, at most ${DEDUPE_SETS_MAX} sets and --limit files (default and most ${DEDUPE_FILES_MAX}) a call`,
     },
     {
       name: 'off',

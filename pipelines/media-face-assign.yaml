@@ -17,6 +17,9 @@ trigger:
   wants: archive
   skipIfAttr: personId
 
+announces:
+  - media.speakers.face-changed
+
 steps:
   assign:
     command: assign-faces $EVENT_FILE_PATH

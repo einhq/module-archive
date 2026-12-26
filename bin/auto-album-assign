@@ -11,7 +11,7 @@
  */
 import { resolve } from '@std/path';
 import type { CmdReturn, Command } from '@ein/client';
-import { collectUnknownFlags, isOriginalMedia, parseArgs, reportUnknownFlags, verifyAccess } from '@ein/client';
+import { collectUnknownFlags, isOriginalMedia, parseArgs, reportUnknownFlags } from '@ein/client';
 import { albumMembers, albumsHolding } from '@archive/media/album-members';
 import { profileAlbums } from '@archive/media/album-profile';
 import { ALBUMS_ROOT } from '@archive/paths';
@@ -30,7 +30,7 @@ import {
   type Subject,
   weighSubjects,
 } from '@archive/staging/match';
-import { MATCH_MODEL, verdictOf } from '@archive/staging/model';
+import { MATCH_MODEL, verdictAmong } from '@archive/staging/model';
 import { isStagingGroup, parseStagedPath } from '@archive/staging/paths';
 
 const PER = ['group', 'file', 'set'] as const;
@@ -144,16 +144,13 @@ const autoAlbumAssign = async (cmd: Command): CmdReturn => {
     }
     const weighings = await weighSubjects(context, subjects, (subject) => rejected.get(subject.path) ?? new Set());
 
-    const writable = (albumId: string) => {
-      const album = index.albums.get(albumId);
-      return album !== undefined && verifyAccess(cmd.access, album.props, 'w');
-    };
     const report: AlbumMatchReport = {
       model: MATCH_MODEL,
       subjects: subjects.map((subject): AlbumMatchSubject => {
-        const { candidates: ranked, newAlbum } = rankCandidates(weighings.get(subject.path)?.weighed ?? [], writable, top);
+        const { candidates, newAlbum } = rankCandidates(weighings.get(subject.path)?.weighed ?? [], top);
+        const ranked = candidates.slice(0, top);
         const best = ranked[0];
-        const verdict = best ? verdictOf(best.score, best.margin) : { confidence: 'low' as const };
+        const { confidence } = verdictAmong(ranked);
         return {
           path: subject.path,
           kind: subject.kind,
@@ -171,7 +168,7 @@ const autoAlbumAssign = async (cmd: Command): CmdReturn => {
           }),
           newAlbum,
           margin: best?.margin ?? 0,
-          confidence: verdict.confidence,
+          confidence,
         };
       }),
     };

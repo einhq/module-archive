@@ -206,6 +206,268 @@ Deno.test('edits: a cut splits a day; a join holds two together; a dismissal dem
   assertPartition([...items, stray], assigned.groups);
 });
 
+Deno.test('edits: of cuts and joins about one boundary, the latest made holds', () => {
+  const [one, two] = [run('2019-06-01T10:00:00Z', 12, 10), run('2019-06-02T10:00:00Z', 12, 10)];
+  const items = [...one, ...two];
+  const cut = (after: PlanItem): StagingEdit => ({ category: 'inbox', op: 'cut', after: after.id });
+  const join = (first: PlanItem, last: PlanItem, bounded = false): StagingEdit => ({
+    category: 'inbox',
+    op: 'join',
+    first: first.id,
+    last: last.id,
+    ...(bounded ? { bounded } : {}),
+  });
+  const plan = (of: PlanItem[], ...edits: StagingEdit[]) => {
+    const made = planCategory(of, ctx({ edits }));
+    assertPartition(of, made.groups);
+    return made;
+  };
+  const sizes = (of: PlanItem[], ...edits: StagingEdit[]) => plan(of, ...edits).groups.map((group) => [group.kind, group.items.length]);
+  const events = (...counts: number[]) => counts.map((count) => ['event', count]);
+  const whole = join(items[0], items[23]);
+
+  assertEquals(sizes(items, whole), events(24));
+  assertEquals(sizes(items, whole, cut(items[11])), events(12, 12));
+  assertEquals(sizes(items, whole, cut(items[5])), events(6, 18));
+  assertEquals(sizes(items, whole, join(items[6], items[11], true)), events(6, 6, 12));
+  // Merged again, the group is whole, whatever was cut before; undone, the cut is back.
+  assertEquals(sizes(items, cut(items[5]), whole), events(24));
+  assertEquals(sizes(items, join(items[6], items[11], true), whole), events(24));
+  assertEquals(sizes(items, whole, cut(items[5]), whole, cut(items[17])), events(18, 6));
+  // A later join of some of it leaves the cuts outside it.
+  assertEquals(sizes(items, whole, cut(items[5]), cut(items[17]), join(items[0], items[11])), events(18, 6));
+
+  // Joined across a week and cut there again: each side is a group, a single photo too.
+  const far = [...run('2019-07-01T12:00:00Z', 1), ...run('2019-07-08T12:00:00Z', 2, 30)];
+  const across = join(far[0], far[2]);
+  assertEquals(sizes(far, across), events(3));
+  assertEquals(sizes(far, across, cut(far[0])), events(1, 2));
+  assertEquals(sizes(far, across, join(far[1], far[2], true)), events(1, 2));
+  // The run stays one segment, so a plan of a part of the category has both ends of the join.
+  assertEquals(plan(far, across, cut(far[0])).segments.length, 1);
+  // A cut at a pause no join covers says nothing: there is a boundary already.
+  assertEquals(plan(far, cut(far[0])).segments.length, 2);
+  assertEquals(sizes(far, cut(far[0])), [['loose', 3]]);
+});
+
+Deno.test('edits: a new group or a cut holds over an older dismissal or assignment, and the other way round', () => {
+  // Two busy days a week apart, and a quiet one later.
+  const items = [...run('2019-06-01T10:00:00Z', 12, 10), ...run('2019-06-08T10:00:00Z', 12, 10), photo('2019-07-20T12:00:00Z')];
+  // Quiet days, for the busy ones to stand out from.
+  const usual = Array.from({ length: 9 }, (_, d) => photo(`2019-03-0${d + 1}T12:00:00Z`));
+  const ids = (from: number, to: number) => items.slice(from, to + 1).map((item) => item.id);
+  const dismiss = (from: number, to: number): StagingEdit => ({ category: 'inbox', op: 'dismiss', members: ids(from, to) });
+  const assign = (from: number, to: number, into: number): StagingEdit => ({ category: 'inbox', op: 'assign', items: ids(from, to), with: items[into].id });
+  const join = (from: number, to: number, bounded = true): StagingEdit => ({ category: 'inbox', op: 'join', first: items[from].id, last: items[to].id, bounded });
+  const cut = (after: number): StagingEdit => ({ category: 'inbox', op: 'cut', after: items[after].id });
+  /** The groups that are no lane, each as its members' indexes. */
+  const events = (...edits: StagingEdit[]) => {
+    const { groups } = planCategory([...usual, ...items], ctx({ edits }));
+    assertPartition([...usual, ...items], groups);
+    return groups.filter((group) => group.kind !== 'loose').map((group) => group.items.map((item) => items.indexOf(item)));
+  };
+  const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+  const [one, two] = [range(0, 11), range(12, 23)];
+
+  assertEquals(events(dismiss(0, 11)), [two]);
+  assertEquals(events(dismiss(0, 11), join(0, 11)), [one, two]);
+  assertEquals(events(join(0, 11), dismiss(0, 11)), [two]);
+  assertEquals(events(dismiss(0, 11), join(0, 11), dismiss(0, 11)), [two]);
+  // What a new group leaves behind of a dismissed one stays in Everyday.
+  assertEquals(events(dismiss(0, 11), join(0, 2)), [range(0, 2), two]);
+  assertEquals(events(dismiss(0, 11), join(3, 5)), [range(3, 5), two]);
+  // A new group split again, and its half dismissed.
+  assertEquals(events(dismiss(0, 11), join(0, 11), cut(5)), [range(0, 5), range(6, 11), two]);
+  assertEquals(events(dismiss(0, 11), join(0, 11), cut(5), dismiss(0, 5)), [range(6, 11), two]);
+  // Half a day dismissed once, before the rest of it came: the day is a group, and cut there both halves are.
+  assertEquals(events(dismiss(0, 5)), [one, two]);
+  assertEquals(events(dismiss(0, 5), cut(5)), [range(0, 5), range(6, 11), two]);
+  assertEquals(events(cut(5), dismiss(0, 5)), [range(6, 11), two]);
+
+  assertEquals(events(assign(0, 2, 20)), [range(3, 11), [0, 1, 2, ...two]]);
+  assertEquals(events(assign(0, 2, 20), join(0, 2)), [range(0, 2), range(3, 11), two]);
+  assertEquals(events(join(0, 2), assign(0, 2, 20)), [range(3, 11), [0, 1, 2, ...two]]);
+  // Only the items the join covers are let go, and a later assignment takes them again.
+  assertEquals(events(assign(0, 2, 20), join(0, 1)), [range(0, 1), range(3, 11), [2, ...two]]);
+  assertEquals(events(assign(0, 2, 20), join(0, 2), assign(1, 1, 20)), [[0, 2], range(3, 11), [1, ...two]]);
+  // The group they were moved into dismissed, they are where they were.
+  assertEquals(events(assign(0, 2, 20), { category: 'inbox', op: 'dismiss', members: [...ids(0, 2), ...ids(12, 23)] }), [one]);
+
+  // One photo alone in its days, moved and then made a group of its own.
+  assertEquals(events(join(24, 24)), [one, two, [24]]);
+  assertEquals(events(assign(24, 24, 20), join(24, 24)), [one, two, [24]]);
+  assertEquals(events(join(24, 24), dismiss(24, 24)), [one, two]);
+});
+
+Deno.test('edits: photos moved into a group stay with it when some of it leaves, and do not weaken a dismissal of what they left', () => {
+  // Two busy days a week apart, among quiet ones; what is moved goes with the second, or the first.
+  const usual = Array.from({ length: 9 }, (_, d) => photo(`2019-03-0${d + 1}T12:00:00Z`));
+  const items = [...run('2019-06-01T10:00:00Z', 12, 10), ...run('2019-06-08T10:00:00Z', 12, 10)];
+  const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+  const ids = (indexes: number[]) => indexes.map((i) => items[i].id);
+  const assign = (moved: number[], [first, ...others]: number[]): StagingEdit => ({
+    category: 'inbox',
+    op: 'assign',
+    items: ids(moved),
+    with: items[first].id,
+    ...(others.length > 0 ? { others: ids(others) } : {}),
+  });
+  const dismiss = (...members: number[]): StagingEdit => ({ category: 'inbox', op: 'dismiss', members: ids(members) });
+  const lift = (first: number, last: number): StagingEdit => ({ category: 'inbox', op: 'join', first: items[first].id, last: items[last].id, bounded: true });
+  /** The groups that are no lane, each as its members' indexes, with the photos `gone` filed. */
+  const events = (edits: StagingEdit[], gone: number[] = [], over: Partial<PlanContext> = {}) => {
+    const left = [...usual, ...items.filter((_, i) => !gone.includes(i))];
+    const { groups } = planCategory(left, ctx({ edits, ...over }));
+    assertPartition(left, groups);
+    return groups.filter((group) => group.kind !== 'loose').map((group) => group.items.map((item) => items.indexOf(item))).sort((a, b) => a[0] - b[0]);
+  };
+  const [one, two] = [range(0, 11), range(12, 23)];
+  const moved = assign([0], two);
+
+  assertEquals(events([moved]), [[0, ...two], range(1, 11)]);
+  // The first photo of the group made a new group with the next, or filed: the moved one stays with the rest.
+  assertEquals(events([moved, lift(12, 13)]), [[0, ...range(14, 23)], range(1, 11), [12, 13]]);
+  assertEquals(events([moved], [12]), [[0, ...range(13, 23)], range(1, 11)]);
+  assertEquals(events([moved, assign([12], range(1, 11))]), [[0, ...range(13, 23)], range(1, 12)]);
+  // All of the group made a new one without it: it is where it was, as with an older edit, which names one photo.
+  assertEquals(events([moved, lift(12, 23)]), [one, two]);
+  assertEquals(events([assign([0], [12]), lift(12, 13)]), [one, [12, 13], range(14, 23)]);
+  // A new group made before the move is what it was moved into.
+  assertEquals(events([lift(12, 13), assign([0], [12, 13])]), [[0, 12, 13], range(1, 11), range(14, 23)]);
+
+  // The rest of a group called not a group, after some of it was moved, or before: it is none.
+  const three = assign([0, 1, 2], two);
+  assertEquals(events([three, dismiss(...range(3, 11))]), [[0, 1, 2, ...two]]);
+  assertEquals(events([dismiss(...range(3, 11)), three]), [[0, 1, 2, ...two]]);
+  assertEquals(events([assign([0, 1, 2], [12]), dismiss(...range(3, 11))]), [[0, 1, 2, ...two]]);
+  // Nor when the moved ones come back: their group filed, dismissed, or they put back among them.
+  assertEquals(events([three, dismiss(...range(3, 11))], two), []);
+  assertEquals(events([three, dismiss(...range(3, 11)), dismiss(0, 1, 2, ...two)]), []);
+  assertEquals(events([three, dismiss(...range(3, 11)), assign([0, 1, 2], range(3, 11))]), [two]);
+  // Photos moved within the group count, and those made a group again since.
+  assertEquals(events([assign([0, 1, 2], range(3, 11)), dismiss(...range(3, 11))]), [one, two]);
+  assertEquals(events([three, dismiss(...range(3, 11)), lift(0, 2)]), [[0, 1, 2], two]);
+
+  // A photo of the group with another date or in a named folder is not followed; a split leaves them with the first part.
+  const dated = items.map((item, i) => i === 12 ? { ...item, timeMs: items[11].timeMs + 60_000, takenAt: '2019-06-01T11:51:00' } : item);
+  const { groups } = planCategory([...usual, ...dated], ctx({ edits: [moved] }));
+  assertEquals(groups.find((group) => group.items.some((item) => item.id === items[0].id))!.items.map((item) => dated.findIndex(({ id }) => id === item.id)), [
+    0,
+    ...range(13, 23),
+  ]);
+  assertEquals(events([moved, { category: 'inbox', op: 'cut', after: items[17].id }]), [range(0, 0).concat(range(12, 17)), range(1, 11), range(18, 23)]);
+
+  // The group some were moved into called not a group says nothing of the rest of theirs, moved elsewhere before or after.
+  const third = run('2019-06-15T10:00:00Z', 12, 10);
+  const away: StagingEdit = { category: 'inbox', op: 'assign', items: ids(range(4, 10)), with: third[0].id, others: third.slice(1).map((item) => item.id) };
+  const into = assign([0, 1, 2, 3], two);
+  const over = dismiss(0, 1, 2, 3, ...two);
+  for (const edits of [[into, over, away], [into, away, over]]) {
+    const left = planCategory([...usual, ...items, ...third], ctx({ edits })).groups.find((group) => group.items.some((item) => item.id === items[11].id))!;
+    assertEquals([left.kind, left.items.length], ['event', 5]);
+  }
+
+  // A named folder too.
+  for (const item of items.slice(0, 12)) item.folderId = 'lake';
+  assertEquals(events([dismiss(...range(3, 11))]), [one, two]);
+  assertEquals(events([three, dismiss(...range(3, 11))]), [[0, 1, 2, ...two]]);
+});
+
+Deno.test('edits: a named folder dismissed stays none when its photos are made a group again', () => {
+  const lake = run('2019-06-01T10:00:00Z', 6, 10, { folderId: 'lake' });
+  const dismiss: StagingEdit = { category: 'inbox', op: 'dismiss', members: lake.map((item) => item.id) };
+  const join: StagingEdit = { category: 'inbox', op: 'join', first: lake[0].id, last: lake[5].id, bounded: true };
+  assertEquals(kinds(planCategory(lake, ctx({ edits: [dismiss] })).groups), ['loose']);
+  assertEquals(planCategory(lake, ctx({ edits: [dismiss, join] })).groups.map((group) => [group.kind, group.items.length]), [['event', 6]]);
+});
+
+Deno.test('edits: a cut, a join and a new group hold when the photos they name have left', () => {
+  // Three days of twelve photos four days apart, merged into one group.
+  const items = [...run('2019-06-01T10:00:00Z', 12, 10), ...run('2019-06-05T10:00:00Z', 12, 10), ...run('2019-06-09T10:00:00Z', 12, 10)];
+  const times = (...named: PlanItem[]) => Object.fromEntries(named.map((item) => [item.id, new Date(item.timeMs).toISOString()]));
+  const join = (of: PlanItem[], first: number, last: number): StagingEdit => ({
+    category: 'inbox',
+    op: 'join',
+    first: of[first].id,
+    last: of[last].id,
+    times: times(of[first], of[last]),
+    sides: {},
+  });
+  const cut = (of: PlanItem[], at: number, from = 0, to = of.length - 1): StagingEdit => ({
+    category: 'inbox',
+    op: 'cut',
+    after: of[at].id,
+    times: times(of[from], of[at], of[at + 1], of[to]),
+    sides: { before: [of[from].id, of[at].id], after: [of[at + 1].id, of[to].id] },
+  });
+  const lift = (of: PlanItem[], first: number, last: number): StagingEdit => ({
+    category: 'inbox',
+    op: 'join',
+    first: of[first].id,
+    last: of[last].id,
+    bounded: true,
+    times: times(of[0], of[first - 1], of[first], of[last], of[last + 1], of[of.length - 1]),
+    sides: { before: [of[0].id, of[first - 1].id], after: [of[last + 1].id, of[of.length - 1].id] },
+  });
+  /** The groups of `of` without those from `from` to `to`, told by the edits alone or, for edits that say only ids, by the organizer. */
+  const without = (of: PlanItem[], gone: [number, number], edits: StagingEdit[]) => {
+    const left = of.filter((_, i) => i < gone[0] || i > gone[1]);
+    const made = (over: Partial<PlanContext>) => {
+      const plan = planCategory(left, ctx({ ...over }));
+      assertPartition(left, plan.groups);
+      return plan.groups.map((group) => [group.kind, group.items.length]);
+    };
+    const bare = edits.map((edit) => {
+      const { times: _t, sides: _s, ...rest } = edit as Extract<StagingEdit, { op: 'cut' }>;
+      return rest as StagingEdit;
+    });
+    return [made({ edits }), made({ edits: bare, times: new Map(of.map((item) => [item.id, item.timeMs])) })];
+  };
+  const both = (...groups: [PlannedGroup['kind'], number][]) => [groups, groups];
+  const whole = join(items, 0, 35);
+
+  assertEquals(without(items, [0, 0], [whole]), both(['event', 35]));
+  assertEquals(without(items, [0, 11], [whole, cut(items, 11)]), both(['event', 24]));
+  assertEquals(without(items, [11, 11], [whole, cut(items, 11)]), both(['event', 11], ['event', 24]));
+  assertEquals(without(items, [14, 16], [whole, lift(items, 14, 16)]), both(['event', 14], ['event', 19]));
+  // The later edit still holds, whichever of its photos is gone.
+  assertEquals(without(items, [11, 11], [cut(items, 11), whole]), both(['event', 35]));
+  assertEquals(without(items, [5, 5], [whole, cut(items, 5), join(items, 0, 11)]), both(['event', 35]));
+  // A cut the join after it covered does not come back when the join's first photo leaves.
+  assertEquals(without(items, [3, 3], [cut(items, 3), join(items, 3, 35)]), both(['event', 35]));
+
+  // They still hold over a dismissal made before them.
+  const dismissal: StagingEdit = { category: 'inbox', op: 'dismiss', members: items.map((item) => item.id) };
+  assertEquals(without(items, [0, 0], [dismissal, whole]), both(['event', 35]));
+  assertEquals(without(items, [11, 11], [whole, dismissal, cut(items, 11)]), both(['event', 11], ['event', 24]));
+  assertEquals(without(items, [0, 0], [whole, dismissal]), both(['loose', 35]));
+
+  // Pieces too small to stand alone stay the person's when the other is filed, whichever it was.
+  const day = run('2019-07-01T10:00:00Z', 6, 10);
+  assertEquals(without(day, [0, 2], [cut(day, 2)]), both(['event', 3]));
+  assertEquals(without(day, [3, 5], [cut(day, 2)])[0], [['event', 3]]);
+  assertEquals(without(day, [2, 3], [lift(day, 2, 3)]), both(['event', 2], ['event', 2]));
+
+  // What a cut says of a photo outside a join is the same whether the join's photos are planned or not.
+  const [head, middle, tail] = [run('2020-06-05T09:00:00Z', 2, 10), run('2020-06-05T10:00:00Z', 12, 10), run('2020-06-09T10:00:00Z', 12, 10)];
+  const group = [...head, ...middle, ...tail];
+  const parted = [join(group, 2, 25), cut(group, 13)];
+  const made = new Map(parted.map((each) => [each, '\uffff']));
+  const kindsOf = (of: PlanItem[]) => planCategory(of, ctx({ edits: parted, made })).groups.map((each) => [each.kind, each.items.length]);
+  assertEquals(kindsOf([...head, ...tail]), [['event', 2], ['event', 12]]);
+  assertEquals(kindsOf(head), [['event', 2]]);
+
+  // Photos that came after everything an edit was about had left are grouped as if it were not there.
+  const late = [...run('2019-06-02T12:00:00Z', 1), ...run('2019-06-08T12:00:00Z', 1)];
+  const edits = [whole, cut(items, 11)];
+  const spent = planCategory(late, ctx({ edits, made: new Map(edits.map((edit) => [edit, late[0].id])) }));
+  assertEquals(spent.groups.map((group) => [group.kind, group.items.length]), [['loose', 2]]);
+
+  // Photos that were no part of what was cut are not made a group by it: a walk the evening before.
+  const near = [...run('2019-06-30T18:00:00Z', 2, 10), ...day];
+  assertEquals(without(near, [2, 4], [cut(near, 4, 2)])[0], [['event', 3], ['loose', 2]]);
+});
+
 Deno.test("a photo from a phone's messenger folder, as its Takeout sidecar names it, is clutter", () => {
   const saved = run('2019-06-01T10:00:00Z', 3, 5, { localFolder: 'WhatsApp Images' });
   const own = run('2019-06-01T10:01:00Z', 5);

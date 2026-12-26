@@ -34,6 +34,10 @@ trigger:
       - image/x-samsung-srw
       - image/x-leica-rwl
 
+announces:
+  - media.album.members-changed
+  - staging.category.changed
+
 steps:
   sort:
     command: raw --sort $NODE_PATH

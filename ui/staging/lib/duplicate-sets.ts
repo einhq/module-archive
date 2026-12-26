@@ -1,28 +1,51 @@
 /**
- * What the Duplicates tab and the Sort stream say about duplicate sets and the commands they run,
- * as text and command lines: the tab's classes, a set's words, a suggested group's tile badges and
- * header count. Pure, so all of it is tested without a page.
+ * What the Duplicates and Look-alikes tabs and the Sort stream say about duplicate sets and the
+ * commands they run, as text and command lines: the tabs' classes, a set's words, tile badges and
+ * a suggested group's copies. Pure, so all of it is tested without a page.
  */
 import type { DuplicateKeepRule, DuplicateKind, DuplicateMember, DuplicateSet, DuplicateWhere, MergeField } from '@archive/media/api';
 import { parseStagedPath } from '@archive/staging/paths';
 import { shq } from '@ein/ui/lib';
 
-/** A class of findings as the tab shows it: its kind, where what they copy or look like lies, and what the tab calls it. */
-export type DuplicateTab = { kind: DuplicateKind; where: DuplicateWhere; label: string };
+/**
+ * A class of findings, one list of a tab: its kind, where what they copy or look like lies, what
+ * the tab calls it, what it says when the list is empty, and, when `--apply` can resolve any set
+ * of it, what that removes.
+ */
+export type DuplicateClass = { kind: DuplicateKind; where: DuplicateWhere; label: string; empty: string; bulk?: string };
 
-/** The classes, in the order the tab shows them. */
-export const DUPLICATE_TABS: DuplicateTab[] = [
-  { kind: 'exact', where: 'library', label: 'Copies of library photos' },
-  { kind: 'exact', where: 'inbox', label: 'Copies within this import' },
-  { kind: 'near', where: 'library', label: 'Like library photos' },
-  { kind: 'near', where: 'inbox', label: 'Alike within this import' },
-];
-
-/** The tab's key for a class. */
-export const tabKey = (tab: { kind: DuplicateKind; where: DuplicateWhere }): string => `${tab.kind}:${tab.where}`;
-
-/** Whether `--apply` can resolve any set of a class: copies, and look-alikes of library photos. */
-export const bulkClass = (tab: { kind: DuplicateKind; where: DuplicateWhere }): boolean => tab.kind === 'exact' || tab.where === 'library';
+/**
+ * The lists of each tab, in the order it shows them: the Duplicates tab's are exact copies
+ * (`exact`), the Look-alikes tab's the same picture in other bytes (`near`).
+ */
+export const DUPLICATE_CLASSES: Record<DuplicateKind, DuplicateClass[]> = {
+  exact: [
+    {
+      kind: 'exact',
+      where: 'library',
+      label: 'Copies of library photos',
+      empty: 'No photo of this category is a copy of one in the library.',
+      bulk: 'copies of library photos',
+    },
+    {
+      kind: 'exact',
+      where: 'inbox',
+      label: 'Copies within this import',
+      empty: 'No photo of this category is a copy of another one here.',
+      bulk: 'copies within this import',
+    },
+  ],
+  near: [
+    {
+      kind: 'near',
+      where: 'library',
+      label: 'Like library photos',
+      empty: 'No photo of this category looks like one in the library.',
+      bulk: 'smaller versions of library photos',
+    },
+    { kind: 'near', where: 'inbox', label: 'Alike within this import', empty: 'No two photos of this category look like one picture.' },
+  ],
+};
 
 /** Sets a page of the tab reads at once. */
 const SETS_PER_PAGE = 30;
@@ -98,17 +121,18 @@ export const gainsLine = (fields: MergeField[]): string | null => {
 /** Why a set is left out of bulk resolving, in words. */
 export const blockedLine = (set: DuplicateSet): string | null => {
   if (set.blocked === 'keep-gone') return 'its original is gone or changed: nothing is dropped';
-  if (set.blocked === 'keep-not-writable') return 'you cannot write the kept one, which would gain from the copies';
+  if (set.blocked === 'keep-not-writable') return 'you cannot write the kept one, which would gain from the others';
   if (set.blocked === 'changed') return 'it changed: look again';
   if (set.blocked === 'needs-review') return 'look-alikes are for you to look at: Remove all leaves them';
   return null;
 };
 
-/** `n copies`. */
-export const copiesWord = (count: number): string => `${count.toLocaleString()} ${count === 1 ? 'copy' : 'copies'}`;
+/** `n copies`, or `n look-alikes`: only files with the same bytes are called copies. */
+export const countWord = (kind: DuplicateKind, count: number): string =>
+  `${count.toLocaleString()} ${kind === 'near' ? (count === 1 ? 'look-alike' : 'look-alikes') : count === 1 ? 'copy' : 'copies'}`;
 
 /** A page of one class's sets in `scope`. */
-export const pageCommand = (scope: string, tab: { kind: DuplicateKind; where: DuplicateWhere }, cursor: string | null): string =>
+export const pageCommand = (scope: string, tab: Pick<DuplicateClass, 'kind' | 'where'>, cursor: string | null): string =>
   `staging duplicates ${shq(scope)} --${tab.kind} --where ${tab.where} --limit ${SETS_PER_PAGE}${cursor ? ` --cursor ${shq(cursor)}` : ''}`;
 
 /** Resolve the sets `keys`, dropping their copies in `scope`; keeping `keep` (a staged file's id) of the one set named. */
@@ -116,11 +140,11 @@ export const resolveCommand = (scope: string, keys: readonly string[], keep?: st
   `staging dedupe ${shq(scope)} ${keys.map(shq).join(' ')}${keep ? ` --keep ${shq(keep)}` : ''}`;
 
 /** One bulk call over a class of `scope`'s sets, from `cursor`. */
-export const bulkCommand = (scope: string, tab: { kind: DuplicateKind; where: DuplicateWhere }, cursor: string | null): string =>
+export const bulkCommand = (scope: string, tab: Pick<DuplicateClass, 'kind' | 'where'>, cursor: string | null): string =>
   `staging dedupe ${shq(scope)} --apply --${tab.kind} --where ${tab.where} --limit ${BULK_COPIES}${cursor ? ` --cursor ${shq(cursor)}` : ''}`;
 
 /**
- * Record that a set's files are no duplicates: its anchor, the staged file it is keyed by, apart
+ * Record that a set's look-alikes are not the same picture: its anchor, the staged file it is keyed by, apart
  * from every other file it lists. Null for a set with no two files to keep apart.
  */
 export const separateCommand = (set: DuplicateSet): string | null => {
@@ -163,8 +187,8 @@ export const droppedPaths = (set: DuplicateSet, keep: string, category: string):
 };
 
 /**
- * What a suggested group's sets say of keeping the library's copies: the sets of library photos
- * that resolve unasked, with how many of the group's pictures (`members`, by id) they drop — what
+ * What a suggested group's sets say of keeping the library's copies: the sets of exact copies of
+ * library photos that resolve unasked, with how many of the group's pictures (`members`, by id) they drop — what
  * "Keep the library copies" does.
  */
 export const groupDuplicates = (sets: readonly DuplicateSet[], members: ReadonlySet<string>): { library: { keys: string[]; files: number } } => {
@@ -172,7 +196,7 @@ export const groupDuplicates = (sets: readonly DuplicateSet[], members: Readonly
   let files = 0;
   for (const set of sets) {
     const dropped = set.discard.filter((id) => members.has(id)).length;
-    if (set.where === 'library' && set.bulk && dropped > 0) {
+    if (set.kind === 'exact' && set.where === 'library' && set.bulk && dropped > 0) {
       keys.push(set.key);
       files += dropped;
     }
@@ -223,6 +247,10 @@ export const appendSets = (held: readonly DuplicateSet[], next: readonly Duplica
   return [...held, ...next.filter((set) => !keys.has(set.key))];
 };
 
+/** How far a **Remove all** run is, in words: "Removing copies of library photos: 40 so far, 80 left". */
+export const bulkLine = ({ tab, dropped, remaining }: { tab: Pick<DuplicateClass, 'bulk'>; dropped: number; remaining: number | null }): string =>
+  `Removing ${tab.bulk}: ${dropped.toLocaleString()} so far${remaining !== null ? `, ${remaining.toLocaleString()} left` : ''}`;
+
 /** How far a bulk run is, 0–100, from the copies dropped and the copies left. */
 export const bulkPercent = (dropped: number, remaining: number | null): number => {
   if (remaining === null) return 0;
@@ -252,7 +280,7 @@ export type CompareState = { focus: number; keep: string };
 /**
  * What a key does in the compare dialog: ← and → move the focus, K keeps the file in focus (a
  * library file is always kept, so only a staged one can be chosen), Enter applies, X says the files
- * are not duplicates. Null for any other key.
+ * are not the same picture. Null for any other key.
  */
 export const compareKey = (
   key: string,

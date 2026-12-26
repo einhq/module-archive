@@ -64,6 +64,8 @@ const clusterFaces = async (cmd: Command): CmdReturn => {
   const clusterThreshold = flags['cluster-threshold'] ? Number(flags['cluster-threshold']) : 0.61;
   const maxCluster = flags['max-cluster'] ? Number(flags['max-cluster']) : 60;
   const maxPeople = flags['max-people'] ? Number(flags['max-people']) : 500;
+  const setConfidence = parseFloat(cmd.env.CFG_FACE_MIN_CREATE_CONFIDENCE ?? '');
+  const minCreateConfidence = Number.isFinite(setConfidence) ? setConfidence : DEFAULT_ASSIGN_OPTIONS.minCreateConfidence;
   const createPeople = !!flags['create-people'];
   // Mutual-kNN defaults on whenever people are being created: it is the cheap
   // guard against a hub face chaining two people into one component.
@@ -266,6 +268,9 @@ const clusterFaces = async (cmd: Command): CmdReturn => {
       }
       const keep = [...members, ...bestPerFile.values()];
       if (keep.length < minCluster) continue;
+      // Blurs and ornaments look alike too: somebody new takes one face sure enough to start them,
+      // as in assign-faces.
+      if (!keep.some((f) => (confidenceByFace.get(f) ?? 0) >= minCreateConfidence)) continue;
 
       if (dryRun) {
         created++;
@@ -360,7 +365,7 @@ clusterFaces.spec = {
     { name: 'cluster-threshold', type: 'string' as const, description: 'stricter min similarity to group two untagged faces (default 0.61)' },
     { name: 'max-cluster', type: 'string' as const, description: 'skip clusters larger than this as likely chained (default 60)' },
     { name: 'max-people', type: 'string' as const, description: 'max unnamed people to create per run (default 500)' },
-    { name: 'create-people', type: 'bool' as const, description: 'create an unnamed person per leftover cluster (off by default)' },
+    { name: 'create-people', type: 'bool' as const, description: 'create an unnamed person per leftover cluster with a face sure enough to start one (off by default)' },
     { name: 'mutual', type: 'bool' as const, description: 'keep only mutual nearest-neighbour edges (on with --create-people)' },
     { name: 'no-mutual', type: 'bool' as const, description: 'disable the mutual-neighbour filter' },
     { name: 'dry-run', dryRun: true, type: 'bool' as const, description: 'report recognitions without writing personId' },

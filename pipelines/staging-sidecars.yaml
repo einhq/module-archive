@@ -10,6 +10,12 @@ description: Pair the sidecars that landed in a staging folder with their files
 trigger:
   on: staging.sidecars.arrived
 
+announces:
+  - staging.category.changed
+  - media.album.members-changed
+  - media.position.available
+  - location.point.changed
+
 steps:
   pair:
     command: media-sidecars $NODE_PATH

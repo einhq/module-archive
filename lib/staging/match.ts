@@ -20,12 +20,17 @@
  * after every album that has some. An album the owner cannot read is never offered, and one
  * rejected for most of the subject's members (`staging reject`) is left out.
  *
+ * **Shelves.** The albums the owner may file into are the choice. Those they may only look at, and
+ * their own hidden ones, are gathered and weighed each on a shelf of their own, beside the choice:
+ * they take neither a place nor any probability from an album the owner may file into, and what is
+ * stored of the others does not tell that a hidden album fits.
+ *
  * `matchGroups` writes what it finds on each group as `stagingMatches`, stamped with the group's
  * member key; nothing is ever filed by it. An Everyday lane is matched a day at a time, on time,
  * place and people alone, and keeps the days likely to belong in an album (`days`).
  */
 import type { Command, Node } from '@ein/client';
-import { accessOfUser, isAdmin, verifyAccess } from '@ein/client';
+import { accessOfUser, isAdmin, verifyAccess, withoutHidden } from '@ein/client';
 import { dirname } from '@std/path';
 import type { AlbumProfile } from '@archive/media/api';
 import { albumsHolding } from '@archive/media/album-members';
@@ -46,7 +51,6 @@ import { quality, saysUnsorted } from '@archive/media/name-quality';
 import { ALBUMS_ROOT } from '@archive/paths';
 import type {
   GroupKind,
-  MatchConfidence,
   MatchEvidence,
   StagingDayMatch,
   StagingMatchCandidate,
@@ -55,8 +59,23 @@ import type {
   StagingMatchResult,
   StagingReject,
 } from '@archive/staging/api';
-import { AUTO_ORIGIN, type AutoAlbumMeta, COVER_LINK_NAME } from '@archive/staging/auto-album';
-import { breadthOf, choiceOf, DAY_MATCH_P, logitOf, MATCH_MODEL, supportedBy, verdictOf, WEIGHTS } from '@archive/staging/model';
+import { AUTO_ORIGIN, type AutoAlbumMeta, COVER_LINK_NAME, memberKeyOf } from '@archive/staging/auto-album';
+import {
+  besideOf,
+  breadthOf,
+  chanceOf,
+  choiceOf,
+  DAY_MATCH_P,
+  logitOf,
+  MATCH_MODEL,
+  oddsOf,
+  round3,
+  round6,
+  supportedBy,
+  verdictAmong,
+  WEIGHTS,
+  withMargins,
+} from '@archive/staging/model';
 import { idsAt, nodesAt } from '@archive/staging/nodes-at';
 import { categoryAlbumsPath, categoryPath, isStagingGroup, parseStagedPath, stagingRoots } from '@archive/staging/paths';
 import { readSignals } from '@archive/staging/signals';
@@ -126,7 +145,9 @@ export type IndexedAlbum = {
   id: string;
   path: string;
   title: string;
-  props: { uid: number; gid: number; mode: number };
+  props: Pick<Node['props'], 'uid' | 'gid' | 'mode' | 'acl'>;
+  /** It is hidden, itself or by a folder it lies in; known only to a reader that sees hidden nodes. */
+  hidden?: true;
   count?: number;
   profile: AlbumProfile;
   days: Set<string>;
@@ -185,7 +206,7 @@ export const indexOf = (albums: Map<string, IndexedAlbum>): ProfileIndex => {
 };
 
 /** An album and its profile as the index holds them. */
-export const indexedAlbum = (album: { id: string; path: string; title: string; props: IndexedAlbum['props']; count?: number }, profile: AlbumProfile): IndexedAlbum => ({
+export const indexedAlbum = (album: Pick<IndexedAlbum, 'id' | 'path' | 'title' | 'props' | 'hidden' | 'count'>, profile: AlbumProfile): IndexedAlbum => ({
   ...album,
   profile,
   days: new Set(profile.days.map(([day]) => day)),
@@ -214,6 +235,7 @@ const readProfiles = async (vfs: Vfs, access: Access, since?: string): Promise<I
   }
   if (rows.length === 0) return [];
   const albums = await nodesAt(vfs, access, rows.map((row) => row.path));
+  const hidden = await hiddenAmong(vfs, access, [...albums.values()].map((node) => node.id));
   return rows.flatMap(({ path, profile }) => {
     const node = albums.get(path);
     if (node?.type !== 'album' || node.attrs.origin === AUTO_ORIGIN) return [];
@@ -222,15 +244,61 @@ const readProfiles = async (vfs: Vfs, access: Access, since?: string): Promise<I
       id: node.id,
       path,
       title: typeof name === 'string' && name ? name : path.slice(path.lastIndexOf('/') + 1),
-      props: { uid: node.props.uid, gid: node.props.gid, mode: node.props.mode },
+      props: accessOf(node),
+      ...(hidden.has(node.id) ? { hidden: true as const } : {}),
       ...(typeof node.attrs.mediaCount === 'number' ? { count: node.attrs.mediaCount } : {}),
     }, profile)];
   });
 };
 
+/** Which of `ids` lie hidden from everyone who does not see hidden nodes; none for a reader that does not either. */
+const hiddenAmong = async (vfs: Vfs, access: Access, ids: string[]): Promise<Set<string>> => {
+  const everyones = withoutHidden(access);
+  if (everyones === access) return new Set();
+  const hidden = new Set(ids);
+  for (const some of chunks(ids)) for (const id of (await vfs.getNodesByIds(everyones, some)).keys()) hidden.delete(id);
+  return hidden;
+};
+
+/** An album's access as the index keeps it. */
+const accessOf = ({ props }: Node): IndexedAlbum['props'] => ({ uid: props.uid, gid: props.gid, mode: props.mode, ...(props.acl?.length ? { acl: props.acl } : {}) });
+
+/** What each of `albums` has for access now, by id, those it changed for alone; undefined for one gone or no longer readable. */
+const accessChanges = async (
+  vfs: Vfs,
+  access: Access,
+  albums: ReadonlyMap<string, IndexedAlbum>,
+): Promise<Map<string, Pick<IndexedAlbum, 'props' | 'hidden'> | undefined>> => {
+  const nodes = new Map<string, Node>();
+  for (const some of chunks([...albums.keys()])) for (const [id, node] of await vfs.getNodesByIds(access, some)) nodes.set(id, node);
+  const hidden = await hiddenAmong(vfs, access, [...nodes.keys()]);
+  const out = new Map<string, Pick<IndexedAlbum, 'props' | 'hidden'> | undefined>();
+  for (const [id, album] of albums) {
+    const node = nodes.get(id);
+    const props = node && accessOf(node);
+    if (props && JSON.stringify(props) === JSON.stringify(album.props) && hidden.has(id) === (album.hidden === true)) continue;
+    out.set(id, props && { props, ...(hidden.has(id) ? { hidden: true as const } : {}) });
+  }
+  return out;
+};
+
+/** `albums` with `changes` to their access. */
+const withAccess = (albums: ReadonlyMap<string, IndexedAlbum>, changes: Awaited<ReturnType<typeof accessChanges>>): Map<string, IndexedAlbum> => {
+  const out = new Map(albums);
+  for (const [id, change] of changes) {
+    const album = out.get(id);
+    if (!album) continue;
+    const { hidden: _, ...rest } = album;
+    if (change) out.set(id, { ...rest, ...change });
+    else out.delete(id);
+  }
+  return out;
+};
+
 /**
  * The profile index for `access` on `vfs`: loaded whole the first time and every hour, otherwise
- * brought up to date with the profiles computed since it last looked.
+ * brought up to date with who may read its albums now and the profiles computed since it last
+ * looked.
  */
 export const profileIndex = async (vfs: Vfs, access: Access): Promise<ProfileIndex> => {
   let byReader = caches.get(vfs);
@@ -248,6 +316,9 @@ export const profileIndex = async (vfs: Vfs, access: Access): Promise<ProfileInd
     byReader.set(key, fresh);
     return fresh.index;
   }
+  // Another use may have brought the index further meanwhile: the changes go on what it is now.
+  const changes = await accessChanges(vfs, access, cached.index.albums);
+  if (changes.size > 0) cached.index = indexOf(withAccess(cached.index.albums, changes));
   const changed = cached.seenUpTo ? await readProfiles(vfs, access, cached.seenUpTo) : await readProfiles(vfs, access);
   const updates = changed.filter((album) => cached.index.albums.get(album.id)?.profile.computedAt !== album.profile.computedAt);
   if (updates.length === 0) return cached.index;
@@ -450,42 +521,49 @@ const idfOf = (total: number, holders: number): number => Math.log(1 + total / M
 
 // ── ranking ───────────────────────────────────────────────────────────────────
 
-/** One album weighed for a subject, by its logit. */
-type Weighed = { albumId: string; logit: number; evidence: MatchEvidence; reasons: string[] };
-
 /**
- * Each candidate's margin over the next, in their order: what it is ahead by, never below 0, and 0
- * for one with no evidence of time, place, people or copies, which is never sure of anything.
+ * Where an album stands for the owner: one they may file into (`file`), one they may only look at
+ * (`view`), or a hidden one of theirs they may file into once they show hidden things (`hidden`).
  */
-const withMargins = <T extends { score: number; evidence: MatchEvidence }>(ordered: T[]): (T & { margin: number })[] =>
-  ordered.map((each, i) => ({ ...each, margin: supportedBy(each.evidence) ? round3(Math.max(0, each.score - (ordered[i + 1]?.score ?? 0))) : 0 }));
+type Shelf = 'file' | 'view' | 'hidden';
+const SHELVES: readonly Shelf[] = ['file', 'view', 'hidden'];
+
+/** One album weighed for a subject, by its logit, and the shelf it is on. */
+type Weighed = { albumId: string; shelf: Shelf; logit: number; evidence: MatchEvidence; reasons: string[] };
 
 /**
- * The weighed albums as one choice with a new album: the best `max` as stored, those with evidence
- * of time, place, people or copies first, each by its probability, with its margin over the next
- * (the last over none); and how likely a new album is.
+ * The weighed albums the owner may file into as one choice with a new album: the best `max` as
+ * stored, those with evidence of time, place, people or copies first, each by its probability,
+ * with its margin over the next (the last over none); and how likely a new album is. After them
+ * the best `max` the owner may only look at, and apart (`hidden`) the best `max` hidden ones, each
+ * by how likely it is on its own beside that choice (`besideOf`), with no margin.
  */
 export const rankCandidates = (
   weighed: Weighed[],
-  writable: (albumId: string) => boolean,
   max = STORED_MAX,
-): { candidates: StagingMatchCandidate[]; newAlbum: number } => {
-  const { p, none } = choiceOf(weighed.map((each) => each.logit));
-  const scored = weighed.map((each, i) => ({ ...each, p: p[i], supported: supportedBy(each.evidence) }));
-  const sorted = scored.sort((a, b) => Number(b.supported) - Number(a.supported) || b.p - a.p || (a.albumId < b.albumId ? -1 : 1));
-  const candidates = withMargins(
-    sorted.slice(0, max + 1).map((each) => ({
-      albumId: each.albumId,
-      score: round3(each.p),
-      reasons: each.reasons,
-      evidence: roundEvidence(each.evidence),
-      writable: writable(each.albumId),
-    })),
-  ).slice(0, max);
-  return { candidates, newAlbum: round3(none) };
+): { candidates: StagingMatchCandidate[]; hidden: StagingMatchCandidate[]; newAlbum: number } => {
+  const on = (shelf: Shelf) => weighed.filter((each) => each.shelf === shelf);
+  const files = on('file');
+  const { p, none } = choiceOf(files.map((each) => each.logit));
+  const best = (scored: (Weighed & { p: number })[], count: number) =>
+    scored.map((each) => ({ ...each, supported: supportedBy(each.evidence) }))
+      .sort((a, b) => Number(b.supported) - Number(a.supported) || b.p - a.p || (a.albumId < b.albumId ? -1 : 1))
+      .slice(0, count)
+      .map((each) => ({
+        albumId: each.albumId,
+        score: each.shelf === 'file' ? round3(each.p) : round6(each.p),
+        reasons: each.reasons,
+        evidence: roundEvidence(each.evidence),
+        writable: each.shelf !== 'view',
+      }));
+  const beside = (shelf: Shelf) => best(on(shelf).map((each) => ({ ...each, p: besideOf(each.logit, none) })), max).map((each) => ({ ...each, margin: 0 }));
+  return {
+    candidates: [...withMargins(best(files.map((each, i) => ({ ...each, p: p[i] })), max + 1)).slice(0, max), ...beside('view')],
+    hidden: beside('hidden'),
+    newAlbum: round3(none),
+  };
 };
 
-const round3 = (value: number): number => Math.round(value * 1000) / 1000;
 const roundEvidence = (evidence: MatchEvidence): MatchEvidence => Object.fromEntries(Object.entries(evidence).map(([key, value]) => [key, round3(value as number)]));
 
 /** Whether a rejection names at least half of `members`. */
@@ -534,18 +612,33 @@ export type MatchContext = {
   index: ProfileIndex;
   /** The access albums must be readable (and are marked writable) by: the owner of what is matched. */
   owner: Access;
+  /** Hidden albums are put on their own shelf, for the owner once they show hidden things, instead of being judged as any other. */
+  hiddenApart?: boolean;
   /** Only albums under this path are offered. */
   root?: string;
   /** Albums the visual stage leaves alone (their prototypes stand for media being held out). */
   noVisual?: ReadonlySet<string>;
 };
 
-/** The albums `context` may offer, by id. */
-const offered = (context: MatchContext, albumId: string): IndexedAlbum | undefined => {
-  const album = context.index.albums.get(albumId);
-  if (!album) return undefined;
-  if (context.root && !album.path.startsWith(`${context.root}/`)) return undefined;
-  return verifyAccess(context.owner, album.props, 'r') ? album : undefined;
+/** The shelf of `album` for the context's owner; undefined for one that is not offered. */
+const shelfOf = ({ root, owner, hiddenApart }: Pick<MatchContext, 'root' | 'owner' | 'hiddenApart'>, album: IndexedAlbum): Shelf | undefined => {
+  if (root && !album.path.startsWith(`${root}/`)) return undefined;
+  if (hiddenApart && album.hidden) {
+    const showing = { ...owner, seesHidden: true };
+    return verifyAccess(showing, album.props, 'r') && verifyAccess(showing, album.props, 'w') ? 'hidden' : undefined;
+  }
+  if (!verifyAccess(owner, album.props, 'r')) return undefined;
+  return verifyAccess(owner, album.props, 'w') ? 'file' : 'view';
+};
+
+/** The albums `context` may offer, each with its shelf, by id. */
+const shelvesOf = (context: MatchContext): Map<string, Shelf> => {
+  const out = new Map<string, Shelf>();
+  for (const album of context.index.albums.values()) {
+    const shelf = shelfOf(context, album);
+    if (shelf) out.set(album.id, shelf);
+  }
+  return out;
 };
 
 /** Each subject's representative vectors: a sample of its members' vectors, and the members nearest their k-means centres. */
@@ -601,8 +694,8 @@ const factsOf = (items: readonly Item[]): SubjectFacts => ({
   located: items.filter((item) => item.cell || item.location).length,
 });
 
-/** The albums active within `spread` days of `days`, nearest first, at most `max`. */
-const nearInTime = (context: MatchContext, days: readonly string[], spread: number, max: number): string[] => {
+/** The albums `offered` allows active within `spread` days of `days`, nearest first, at most `max`. */
+const nearInTime = (context: MatchContext, offered: (albumId: string) => boolean, days: readonly string[], spread: number, max: number): string[] => {
   const distance = new Map<string, number>();
   for (const day of days) {
     for (let offset = -spread; offset <= spread; offset++) {
@@ -612,13 +705,14 @@ const nearInTime = (context: MatchContext, days: readonly string[], spread: numb
       }
     }
   }
-  return [...distance].filter(([albumId]) => offered(context, albumId)).sort((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : 1)).slice(0, max).map(([albumId]) => albumId);
+  return [...distance].filter(([albumId]) => offered(albumId)).sort((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : 1)).slice(0, max).map(([albumId]) => albumId);
 };
 
-/** The weighing of `items` against one album, with what its reasons say. */
+/** The weighing of `items` against one album, on `shelf`, with what its reasons say. */
 const weigh = (
   context: MatchContext,
   album: IndexedAlbum,
+  shelf: Shelf,
   items: readonly Item[],
   facts: SubjectFacts,
   extra: { visual?: number; copies?: { count: number; of: number }; text?: number },
@@ -666,18 +760,20 @@ const weigh = (
   if (saysUnsorted(album.title)) evidence.unsorted = 1;
   return {
     albumId: album.id,
+    shelf,
     logit: logitOf(evidence, seen),
     evidence,
     reasons: reasonsOf(evidence, { near, place: placeDetail, people: peopleDetail, copies: extra.copies?.count }),
   };
 };
 
-/** What weighing one subject found: every candidate weighed, and whether pictures were compared. */
+/** What weighing one subject found: every candidate weighed, and whether pictures were compared with those that are not hidden. */
 type Weighing = { weighed: Weighed[]; visual: boolean };
 
 /**
- * Weigh `subjects` against the library: the candidates of each, gathered as the file's header
- * says, and the evidence for each. `rejected` gives the albums a subject must not be offered.
+ * Weigh `subjects` against the library: the candidates of each, gathered on each shelf as the
+ * file's header says, and the evidence for each. `rejected` gives the albums a subject must not be
+ * offered.
  */
 export const weighSubjects = async (
   context: MatchContext,
@@ -688,17 +784,24 @@ export const weighSubjects = async (
   const { vfs } = cmd.sys;
   const representatives = await representativesFor(vfs, cmd.access, subjects);
   const copies = await albumsOfCopies(context, [...new Set(subjects.flatMap((subject) => subject.items.flatMap((item) => item.copyOf ?? [])))]);
-  const out = new Map<string, Weighing>();
+  const shelves = shelvesOf(context);
+  const stocked = new Set(shelves.values());
+  // Votes need a field to stand out from: with few albums of the owner's own, those they may look at
+  // are in it too, so there a look must stand out from theirs as well.
+  let ownPrototypes = 0;
+  for (const [albumId, shelf] of shelves) if (shelf === 'file') ownPrototypes += index.albums.get(albumId)!.profile.prototypes.length;
+  const fewOwn = ownPrototypes < VISUAL_NEIGHBOURS;
 
-  for (const subject of subjects) {
-    const facts = factsOf(subject.items);
-    const refused = rejected(subject);
+  /** `subject` weighed against the albums on `shelf`, the pictures on the scale of those and the ones the owner may file into. */
+  const weighShelf = async (subject: Subject, facts: SubjectFacts, refused: ReadonlySet<string>, shelf: Shelf): Promise<Weighing> => {
+    const offered = (albumId: string) => shelves.get(albumId) === shelf;
+    const compared = (albumId: string) => offered(albumId) || shelves.get(albumId) === 'file' || (fewOwn && shelves.get(albumId) === 'view');
     const candidates: string[] = [];
     const add = (albumIds: Iterable<string>, max: number) => {
       let taken = 0;
       for (const albumId of albumIds) {
         if (candidates.length >= CANDIDATES_MAX || taken >= max) return;
-        if (candidates.includes(albumId) || refused.has(albumId) || !offered(context, albumId)) continue;
+        if (candidates.includes(albumId) || refused.has(albumId) || !offered(albumId)) continue;
         candidates.push(albumId);
         taken++;
       }
@@ -712,7 +815,7 @@ export const weighSubjects = async (
     const withCopies = subject.items.filter((item) => item.copyOf).length;
     add([...copyCounts].sort((a, b) => b[1] - a[1]).map(([albumId]) => albumId), CANDIDATES_MAX);
 
-    add(nearInTime(context, facts.days, subject.groupKind === 'trip' ? TRIP_DAYS : NEAR_DAYS, TIME_CANDIDATES), TIME_CANDIDATES);
+    add(nearInTime(context, offered, facts.days, subject.groupKind === 'trip' ? TRIP_DAYS : NEAR_DAYS, TIME_CANDIDATES), TIME_CANDIDATES);
 
     // Looks: each representative against every prototype of its type; the albums whose
     // prototypes stand out, then every candidate's prototypes on the same scale.
@@ -721,7 +824,7 @@ export const weighSubjects = async (
     const visualVotes = new Map<string, number[]>();
     const scales: { best: number; last: number }[] = [];
     if (looks && typed && typed.size > 0) {
-      const within = [...typed].filter(([, albumId]) => !context.noVisual?.has(albumId) && offered(context, albumId)).map(([id]) => id);
+      const within = [...typed].filter(([, albumId]) => !context.noVisual?.has(albumId) && compared(albumId)).map(([id]) => id);
       if (within.length > 0) {
         for (const vector of looks.vectors) {
           const hits = await vfs.findSimilar(cmd.access, looks.type, vector, VISUAL_NEIGHBOURS, -1, within);
@@ -801,32 +904,59 @@ export const weighSubjects = async (
       const album = index.albums.get(albumId)!;
       const votes = candidateVotes.get(albumId);
       const hasPrototypes = album.profile.pictureType === looks?.type && album.profile.prototypes.length > 0 && !context.noVisual?.has(albumId);
-      return weigh(context, album, subject.items, facts, {
+      return weigh(context, album, shelf, subject.items, facts, {
         ...(visual && votes && hasPrototypes ? { visual: votes.reduce((sum, vote) => sum + vote, 0) / votes.length } : {}),
         ...(withCopies > 0 ? { copies: { count: copyCounts.get(albumId) ?? 0, of: withCopies } } : {}),
         ...(label ? { text: textQuality.get(albumId) ?? quality(label, album.title) } : {}),
       }, visual);
     });
-    out.set(subject.path, { weighed, visual });
+    return { weighed, visual };
+  };
+
+  const out = new Map<string, Weighing>();
+  for (const subject of subjects) {
+    const facts = factsOf(subject.items);
+    const refused = rejected(subject);
+    const weighing: Weighing = { weighed: [], visual: false };
+    for (const shelf of SHELVES) {
+      if (!stocked.has(shelf)) continue;
+      const { weighed, visual } = await weighShelf(subject, facts, refused, shelf);
+      weighing.weighed.push(...weighed);
+      if (shelf !== 'hidden') weighing.visual ||= visual;
+    }
+    out.set(subject.path, weighing);
   }
   return out;
 };
 
 /**
  * Each day of `items` (a lane's) matched on time, place and people alone against the albums active
- * near it, as one choice: the best album at least `DAY_MATCH_P` likely, with the day's media.
- * `rejected` albums are passed over.
+ * near it: the best album the owner may file into at least `DAY_MATCH_P` likely, or failing one the
+ * best they may only look at, with the day's media; and apart, the best hidden one. `rejected`
+ * albums are passed over.
  */
-const matchDays = (context: MatchContext, items: readonly Item[], rejected: ReadonlySet<string>): StagingDayMatch[] => {
+const matchDays = (context: MatchContext, items: readonly Item[], rejected: ReadonlySet<string>): { days: StagingDayMatch[]; hidden: StagingDayMatch[] } => {
+  const shelves = shelvesOf(context);
   const byDay = new Map<string, Item[]>();
   for (const item of items) if (item.day) push(byDay, item.day, item);
-  const out: StagingDayMatch[] = [];
+  const out: { days: StagingDayMatch[]; hidden: StagingDayMatch[] } = { days: [], hidden: [] };
   for (const [day, dayItems] of [...byDay].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
     const facts = factsOf(dayItems);
-    const weighed = nearInTime(context, [day], NEAR_DAYS, TIME_CANDIDATES).filter((albumId) => !rejected.has(albumId))
-      .map((albumId) => weigh(context, context.index.albums.get(albumId)!, dayItems, facts, {}, false));
-    const best = rankCandidates(weighed, () => true, 1).candidates[0];
-    if (best && best.score >= DAY_MATCH_P && supportedBy(best.evidence)) out.push({ day, albumId: best.albumId, score: best.score, files: dayItems.length });
+    const weighed = SHELVES.flatMap((shelf) =>
+      nearInTime(context, (albumId) => shelves.get(albumId) === shelf, [day], NEAR_DAYS, TIME_CANDIDATES).filter((albumId) => !rejected.has(albumId))
+        .map((albumId) => weigh(context, context.index.albums.get(albumId)!, shelf, dayItems, facts, {}, false))
+    );
+    const { candidates, hidden } = rankCandidates(weighed, 1);
+    const likely = (each: StagingMatchCandidate) => each.score >= DAY_MATCH_P && supportedBy(each.evidence);
+    const matchOf = (each: StagingMatchCandidate): StagingDayMatch => ({
+      day,
+      albumId: each.albumId,
+      score: each.score,
+      files: dayItems.length,
+      ...(each.writable ? {} : { viewOnly: true as const }),
+    });
+    out.days.push(...candidates.filter(likely).slice(0, 1).map(matchOf));
+    out.hidden.push(...hidden.filter(likely).map(matchOf));
   }
   return out;
 };
@@ -928,11 +1058,35 @@ export const liveRejects = async (vfs: Vfs, access: Access, user: string, catego
 /** The kinds that are lanes; of them only a dated Everyday lane is matched, a day at a time. */
 const LANES: readonly (GroupKind | undefined)[] = ['loose', 'clutter', 'undated'];
 
-/** The matches of one group from its weighing. */
-const matchesOf = (group: GroupRead, weighing: Weighing, writable: (albumId: string) => boolean, now: string): StagingMatches => {
-  const { candidates, newAlbum } = rankCandidates(weighing.weighed, writable);
-  const best = candidates[0];
-  const verdict = best ? verdictOf(best.score, best.margin) : { proposal: 'new' as const, confidence: 'low' as MatchConfidence };
+/** Whether `access` reads every library album, hidden ones too, as the system's own work does. */
+export const readsEveryAlbum = (access: Access): boolean => isAdmin(access) && access.seesHidden === true;
+
+/**
+ * A key of the albums a group of `meta`'s could be offered for its days, each with the shelf it is
+ * on for `owner`: it changes when an album near them is made, shared, closed, hidden or shown. Near
+ * is within `TRIP_DAYS` of the span from the group's first to its last medium, a day wider each side
+ * so wall-clock days in any zone are inside; every album is, for a group with no dates, and for a seed,
+ * whose label finds albums of any day.
+ */
+export const offeredKey = (meta: Pick<AutoAlbumMeta, 'timeStart' | 'timeEnd' | 'seed'>, index: ProfileIndex, owner: Access): string => {
+  let near: Iterable<string> = index.albums.keys();
+  if (!meta.seed && meta.timeStart && meta.timeEnd) {
+    const from = addDays(meta.timeStart.slice(0, 10), -TRIP_DAYS - 1);
+    const to = addDays(meta.timeEnd.slice(0, 10), TRIP_DAYS + 1);
+    near = new Set([...index.byDay].flatMap(([day, albums]) => day >= from && day <= to ? albums : []));
+  }
+  const offered: string[] = [];
+  for (const id of near) {
+    const shelf = shelfOf({ root: ALBUMS_ROOT, owner, hiddenApart: true }, index.albums.get(id)!);
+    if (shelf) offered.push(`${id}:${shelf}`);
+  }
+  return memberKeyOf(offered);
+};
+
+/** The matches of one group from its weighing; with its hidden ones and its `offeredKey` when `offered` is given, by a reader of every album. */
+const matchesOf = (group: GroupRead, weighing: Weighing, offered: string | undefined, now: string): StagingMatches => {
+  const { candidates, hidden, newAlbum } = rankCandidates(weighing.weighed);
+  const verdict = verdictAmong(candidates);
   return {
     computedAt: now,
     memberKey: group.meta.memberKey,
@@ -942,6 +1096,7 @@ const matchesOf = (group: GroupRead, weighing: Weighing, writable: (albumId: str
     newAlbum,
     visual: weighing.visual,
     candidates,
+    ...(offered !== undefined ? { hidden: { candidates: hidden, offered } } : {}),
   };
 };
 
@@ -969,8 +1124,9 @@ const batchesOf = async (vfs: Vfs, access: Access, paths: string[]): Promise<str
  * Match the suggested groups `paths` and write what is found on each as `stagingMatches`: an
  * event, trip or seed against the library; a dated Everyday lane a day at a time;
  * clutter, undated and period lanes not at all. Albums are judged by what each group's owner may
- * read and file into, and the owner's live rejections are honoured. Groups are read and written a
- * batch at a time.
+ * read and file into, and the owner's live rejections are honoured. Only a reader of every album
+ * (`readsEveryAlbum`) weighs the owner's hidden ones: what anyone else's run writes is due another
+ * match by the system. Groups are read and written a batch at a time.
  */
 export const matchGroups = async (cmd: Command, paths: string[]): Promise<StagingMatchResult> => {
   const started = Date.now();
@@ -978,6 +1134,7 @@ export const matchGroups = async (cmd: Command, paths: string[]): Promise<Stagin
   const result: StagingMatchResult = { ok: true, matched: 0, skipped: [], durationMs: 0 };
   if (paths.length === 0) return result;
   const index = await profileIndex(vfs, cmd.access);
+  const complete = readsEveryAlbum(cmd.access);
   const owners = new Map<string, Access>();
   const rejects = new Map<string, StagingReject[]>();
   const locationIds: LocationIds = new Map();
@@ -992,12 +1149,9 @@ export const matchGroups = async (cmd: Command, paths: string[]): Promise<Stagin
       const key = `${group.user}/${group.category}`;
       if (!rejects.has(key)) rejects.set(key, await liveRejects(vfs, cmd.access, group.user, group.category));
     }
-    const contextOf = (group: GroupRead): MatchContext => ({ cmd, index, owner: owners.get(group.user)!, root: ALBUMS_ROOT });
+    const contextOf = (group: GroupRead): MatchContext => ({ cmd, index, owner: owners.get(group.user)!, hiddenApart: true, root: ALBUMS_ROOT });
+    const offeredTo = (group: GroupRead) => complete ? offeredKey(group.meta, index, owners.get(group.user)!) : undefined;
     const refusedOf = (group: GroupRead) => rejectsFor(group.memberIds, rejects.get(`${group.user}/${group.category}`) ?? []);
-    const writableIn = (group: GroupRead) => (albumId: string) => {
-      const album = index.albums.get(albumId);
-      return album !== undefined && verifyAccess(owners.get(group.user)!, album.props, 'w');
-    };
 
     const weighed: GroupRead[] = [];
     for (const group of groups) {
@@ -1006,7 +1160,8 @@ export const matchGroups = async (cmd: Command, paths: string[]): Promise<Stagin
         continue;
       }
       if (group.meta.kind === 'loose' && !group.meta.precision) {
-        const days = matchDays(contextOf(group), group.subject.items, refusedOf(group));
+        const { days, hidden } = matchDays(contextOf(group), group.subject.items, refusedOf(group));
+        const offered = offeredTo(group);
         writes.push({
           ref: group.path,
           attrs: {
@@ -1020,6 +1175,7 @@ export const matchGroups = async (cmd: Command, paths: string[]): Promise<Stagin
               visual: false,
               candidates: [],
               days,
+              ...(offered !== undefined ? { hidden: { candidates: [], days: hidden, offered } } : {}),
             } satisfies StagingMatches,
           },
         });
@@ -1038,7 +1194,7 @@ export const matchGroups = async (cmd: Command, paths: string[]): Promise<Stagin
         const group = mine.find((each) => each.path === subject.path)!;
         return refusedOf(group);
       });
-      for (const group of mine) writes.push({ ref: group.path, attrs: { [MATCHES_ATTR]: matchesOf(group, weighings.get(group.path)!, writableIn(group), now) } });
+      for (const group of mine) writes.push({ ref: group.path, attrs: { [MATCHES_ATTR]: matchesOf(group, weighings.get(group.path)!, offeredTo(group), now) } });
     }
     if (writes.length > 0) {
       const settled = await vfs.updateEach(cmd.access, writes);
@@ -1119,46 +1275,74 @@ export const groupsChangedSince = async (cmd: Command, user: string, category: s
  * Whether a group is due a match: it is one matching weighs (not clutter, an undated lane or a
  * period lane), and it has no matches for its members as they are now, or matches another model
  * made, or one of its candidates has a profile newer than its matches, or none any more (the album
- * is gone).
+ * is gone). For a reader of every album (`complete`, `readsEveryAlbum`), also one whose matches
+ * were made by someone who is not, or before hidden albums were weighed (archive 0.22.19 and
+ * older), and one with a candidate hidden or shown since. With the group's `owner`, also one with a
+ * candidate the owner may file into and could not, or no longer may. For both, also one with
+ * other albums on offer around its days than when it was matched (`offeredKey`): one shared with the owner, shown,
+ * hidden, closed or made since. The albums of a lane's days are looked at in the same way, but for
+ * their profiles.
  */
-export const matchDue = (attrs: GroupAttrs, index: ProfileIndex): boolean => {
+export const matchDue = (attrs: GroupAttrs, index: ProfileIndex, complete = false, owner?: Access): boolean => {
   const meta = attrs.autoAlbum;
   if (!meta || meta.kind === 'clutter' || meta.kind === 'undated' || (meta.kind === 'loose' && meta.precision)) return false;
   const matches = attrs.stagingMatches;
   if (!matches || matches.memberKey !== meta.memberKey || matches.model !== MATCH_MODEL) return true;
-  return matches.candidates.some((candidate) => {
-    const album = index.albums.get(candidate.albumId);
-    return !album || album.profile.computedAt > matches.computedAt;
-  });
+  if (complete && !matches.hidden) return true;
+  if (complete && owner && matches.hidden!.offered !== offeredKey(meta, index, owner)) return true;
+  const moved = (albumId: string, writable: boolean, hidden: boolean) => {
+    const album = index.albums.get(albumId);
+    return !album || (complete && (album.hidden === true) !== hidden) ||
+      (owner !== undefined && verifyAccess(hidden ? { ...owner, seesHidden: true } : owner, album.props, 'w') !== writable);
+  };
+  const due = ({ albumId, writable }: StagingMatchCandidate, hidden: boolean) =>
+    moved(albumId, writable, hidden) || index.albums.get(albumId)!.profile.computedAt > matches.computedAt;
+  const dayDue = (day: StagingDayMatch, hidden: boolean) => moved(day.albumId, !day.viewOnly, hidden);
+  if ((matches.days ?? []).some((day) => dayDue(day, false)) || (complete && (matches.hidden!.days ?? []).some((day) => dayDue(day, true)))) return true;
+  return matches.candidates.some((candidate) => due(candidate, false)) || (complete && matches.hidden!.candidates.some((candidate) => due(candidate, true)));
 };
 
 /**
  * Stored matches without the album `albumId`: its candidacy and its days gone, and the choice
  * among what is left, the rest in order with their probabilities shared out again, their margins
- * and the verdict taken again. What a rejection does to the group it is made on at once, with
- * nothing read again.
+ * and the verdict taken again. An album beside the choice, view only or hidden, leaves the others
+ * as they are. What a rejection does to the group it is made on at once, with nothing read again.
  */
 export const withoutAlbum = (matches: StagingMatches, albumId: string): StagingMatches => {
-  const gone = matches.candidates.find((candidate) => candidate.albumId === albumId)?.score ?? 0;
-  const share = (score: number) => gone < 1 ? round3(score / (1 - gone)) : score;
-  const kept = matches.candidates.filter((candidate) => candidate.albumId !== albumId).map((candidate) => ({ ...candidate, score: share(candidate.score) }));
-  const candidates = withMargins(kept);
-  const best = candidates[0];
-  const verdict = best ? verdictOf(best.score, best.margin) : { proposal: 'new' as const, confidence: 'low' as MatchConfidence };
+  const gone = matches.candidates.find((candidate) => candidate.albumId === albumId && candidate.writable)?.score ?? 0;
+  const share = (score: number) => gone < 1 ? Math.min(1, round3(score / (1 - gone))) : score;
+  const beside = (candidate: StagingMatchCandidate) => ({ ...candidate, score: gone < 1 ? round6(chanceOf(oddsOf(candidate.score) / (1 - gone))) : candidate.score });
+  const kept = matches.candidates.filter((candidate) => candidate.albumId !== albumId);
+  const candidates = [
+    ...withMargins(kept.filter((candidate) => candidate.writable).map((candidate) => ({ ...candidate, score: share(candidate.score) }))),
+    ...kept.filter((candidate) => !candidate.writable).map(beside),
+  ];
+  const { proposal, confidence } = verdictAmong(candidates);
+  const otherDays = (days: StagingDayMatch[]) => days.filter((day) => day.albumId !== albumId);
   return {
     ...matches,
-    proposal: verdict.proposal,
-    confidence: verdict.confidence,
-    newAlbum: Math.min(1, share(matches.newAlbum)),
+    proposal,
+    confidence,
+    newAlbum: gone < 1 ? Math.min(1, share(matches.newAlbum)) : 1,
     candidates,
-    ...(matches.days ? { days: matches.days.filter((day) => day.albumId !== albumId) } : {}),
+    ...(matches.days ? { days: otherDays(matches.days) } : {}),
+    ...(matches.hidden
+      ? {
+        hidden: {
+          ...matches.hidden,
+          candidates: matches.hidden.candidates.filter((candidate) => candidate.albumId !== albumId).map(beside),
+          ...(matches.hidden.days ? { days: otherDays(matches.hidden.days) } : {}),
+        },
+      }
+      : {}),
   };
 };
 
 /**
  * What a promote's journal entry keeps of the group it filed (`stagingMatchDecision`): the
  * matches it had when the person chose, while they were for its members as they were, and what
- * was chosen — the album's id, or `new`.
+ * was chosen — the album's id, or `new`. The candidates are the choice alone, without the albums
+ * only looked at and the hidden ones, so an album chosen may be none of them.
  */
 export const matchDecisionOf = (attrs: GroupAttrs, chosen: string): StagingMatchDecision | undefined => {
   const matches = attrs.stagingMatches;
@@ -1167,6 +1351,11 @@ export const matchDecisionOf = (attrs: GroupAttrs, chosen: string): StagingMatch
     computedAt: matches.computedAt,
     model: matches.model,
     chosen,
-    candidates: matches.candidates.map((candidate, rank) => ({ albumId: candidate.albumId, score: candidate.score, rank: rank + 1, evidence: candidate.evidence })),
+    candidates: matches.candidates.filter((candidate) => candidate.writable).map((candidate, rank) => ({
+      albumId: candidate.albumId,
+      score: candidate.score,
+      rank: rank + 1,
+      evidence: candidate.evidence,
+    })),
   };
 };

@@ -4,7 +4,8 @@
 # still lands in the audit trail, so every 15 minutes each category with anything waiting since
 # its last run, or a week since its last full build, is asked for a run (`--if-pending`), which
 # the pipeline makes; one holding no file and no group never is. Then the groups due a match are matched (`staging match --stale`): no
-# matches for their members as they are, or a candidate album's profile newer than them.
+# matches for their members as they are, or a candidate album's profile newer than them,
+# or other albums on offer around their days (one shared, hidden or shown).
 #
 # Hourly, each staging area there is is made whole (none is made here: an area is made where it is
 # first needed): a file copied loose into `files/` moves into the default category's `unsorted`

@@ -20,6 +20,9 @@ triggers:
     wants: archive
     skipIfAttr: speakersAt
 
+announces:
+  - media.speakers.detected
+
 steps:
   voiceprint-file:
     command: voiceprint-file $NODE_PATH

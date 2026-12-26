@@ -239,6 +239,33 @@ Deno.test({
       assert(result.groups >= 2);
     });
 
+    await t.step('an album renamed while --all runs keeps its stacks and the front chosen for one', async () => {
+      await album('before');
+      const [from, to] = [`${ALBUMS_ROOT}/before`, `${ALBUMS_ROOT}/After`];
+      const first = await photo(`${from}/1.jpg`, '2022-05-01T12:00:00Z', A);
+      const second = await photo(`${from}/2.jpg`, '2022-05-01T12:00:05Z', A);
+      await cmd.shouldSucceed(`album-stack refresh ${from} && album-stack front ${from} ${from}/2.jpg`);
+      // The sweep has read its index of the fingerprints when it asks for the albums.
+      const query = vfs.query;
+      let renamed = false;
+      vfs.query = (async (...args: Parameters<typeof query>) => {
+        if (!renamed && args[1].types?.includes('album')) {
+          renamed = true;
+          await vfs.rename(ADMIN_ACCESS, ALBUMS_ROOT, 'before', ALBUMS_ROOT, 'After');
+        }
+        return await query.apply(vfs, args);
+      }) as typeof query;
+      try {
+        await cmd.shouldSucceed('album-stack refresh --all');
+      } finally {
+        vfs.query = query;
+      }
+      assert(renamed);
+      const manifest = (await vfs.get(ADMIN_ACCESS, to)).attrs.mediaStacks as AlbumMediaStacks;
+      assertEquals(manifest.groups, [{ frontId: second.id, memberIds: [first.id, second.id] }]);
+      await cmd.shouldSucceed(`rm -rf ${to}`);
+    });
+
     await t.step('an album that cannot be refreshed is reported, and the others are refreshed all the same', async () => {
       await cmd.shouldSucceed('user-create anna');
       const anna = (await vfs.get(ADMIN_ACCESS, '/home/anna')).props;

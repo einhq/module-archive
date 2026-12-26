@@ -75,7 +75,7 @@ const photos = (count: number) => `${count.toLocaleString()} ${count === 1 ? 'ph
  * A group's two lines: its name, less the dates it ends with (`lib/group-title.ts`), with a pen on
  * hover that edits it in place, as E does; then when it was, how much it holds and what the
  * organizer says of it (a trip, still indexing, kept as yours). Where a decision on it failed, the
- * second line says why, with Retry. Copies and look-alikes are the Duplicates tab's, not its.
+ * second line says why, with Retry. Copies and look-alikes have tabs of their own.
  *
  * At its right end: its proposal as a button, what Enter does on it, when that is not a new album
  * (on a phone once it is expanded: closed, the section has it under its grid); Add to existing,

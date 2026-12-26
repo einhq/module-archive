@@ -105,7 +105,7 @@ export function FilesTab({ category, categories, defaultCategory, reloadToken, o
     onChanged();
   };
 
-  // The drawn tiles' copies and look-alikes, compared and resolved here; the files dropped leave the list.
+  // The drawn tiles' exact copies, compared and resolved here; the files dropped leave the list.
   const duplicates = useFileDuplicates(reload);
   const [comparing, setComparing] = useState<DuplicateSet | null>(null);
   const rereadDuplicates = duplicates.reread;
@@ -275,10 +275,6 @@ export function FilesTab({ category, categories, defaultCategory, reloadToken, o
         onResolve={(set, keep) => {
           setComparing(null);
           void setActions.resolve(set, keep);
-        }}
-        onSeparate={(set) => {
-          setComparing(null);
-          void setActions.keepApart(set);
         }}
       />
       {pending?.action === 'discard' && (

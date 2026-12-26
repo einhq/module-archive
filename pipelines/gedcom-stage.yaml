@@ -12,6 +12,9 @@ trigger:
   unless:
     mimetype: application/x-gedcom
 
+announces:
+  - staging.category.changed
+
 steps:
   stage:
     command: gedcom-stage $NODE_PATH

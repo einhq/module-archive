@@ -1,5 +1,5 @@
 /**
- * What a run of calls over many groups keeps and says (`hooks/useBulkRun.ts`): the journal entries
+ * What a run of calls over many groups keeps and says (`bulk-run.ts`): the journal entries
  * its answers name, which Undo all takes back; the groups an answer gives back unfiled; how far it
  * has come; and, for accepting proposals, the plan read first, by where each group would go. Pure,
  * so it is tested without a page.

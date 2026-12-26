@@ -7,7 +7,7 @@
  */
 
 import { assertEquals } from '@std/assert';
-import { type Command, STEP_EXIT_TEMPORARY } from '@ein/client';
+import { type Command, NodeNotFoundError, STEP_EXIT_TEMPORARY } from '@ein/client';
 import { startStubEms } from '@ems/testing';
 import { CROP_PADDING, CROP_QUALITY, MAX_CROP_DIMENSION } from '@archive/media/face-crop';
 import { MAX_RENDITION_TARGETS } from '@ems/client';
@@ -28,6 +28,9 @@ const fakeCommand = (url: string, synced: string[], updated: Record<string, unkn
       vfs: {
         stat: (_a: unknown, path: string) => Promise.resolve({ path: `/host${path}` }),
         get: () => Promise.resolve({ attrs: { sha256: SHA256 } }),
+        // No settings files.
+        open: () => Promise.reject(new NodeNotFoundError('stub')),
+        children: () => Promise.reject(new NodeNotFoundError('stub')),
         update: (_a: unknown, path: string, change: { attrs: unknown }) => {
           updated[path] = change.attrs;
           return Promise.resolve();

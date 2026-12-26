@@ -845,7 +845,7 @@ export type DuplicateFinding = {
 export type DuplicateDecision = { separate?: string[] };
 
 /**
- * `staging separate <file> <other>…`: the pairs recorded as not duplicates (`--undo`: no longer
+ * `staging separate <file> <other>…`: the pairs recorded as not the same picture (`--undo`: no longer
  * recorded so), each on both of its staged files, and the near findings decided again.
  */
 export type DuplicateSeparateResult = { ok: true; pairs: number; undone: boolean };
@@ -1112,6 +1112,30 @@ export type ContainerSubjects = {
   photographers: SubjectTally[];
   /** The container holds more than its listing reached; the counts are over what it did. */
   truncated: boolean;
+};
+
+/** `video-faces-repair`: the interlaced videos whose faces were detected by an EMS that may have seen one picture of them. */
+export type VideoFacesRepairAnswer = {
+  /** Interlaced videos whose faces have been detected. */
+  interlaced: number;
+  /** `media.faces.stale` facts written (or, without `--apply`, that would be), one per video to detect again. */
+  announced: number;
+  /** Videos with detected faces whose node does not say whether they are interlaced. */
+  unread: number;
+  /** Whether anything was written. */
+  applied: boolean;
+  /** The videos announced, with `-v`. */
+  paths?: string[];
+};
+
+/** `face-crops-scan`: the face crops whose bytes were lost, and the files it announced to have them cut again. */
+export type FaceCropsScanAnswer = {
+  /** Lost crops found, outside every trash. */
+  lost: number;
+  /** `media.faces.crops-lost` facts written (or, with `-n`, that would be), one per file. */
+  announced: number;
+  /** True when crops waited to be cut under `--if-idle`, and nothing was looked for. */
+  waiting: boolean;
 };
 
 /**

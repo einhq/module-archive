@@ -1,9 +1,9 @@
 {
   "name": "archive",
-  "version": "0.22.19",
+  "version": "0.22.20",
   "description": "The archive: people and their family tree, locations and the trips devices make, cameras, photos, videos and documents, and finding things among them",
   "license": "MIT",
-  "coreApi": "^0.16.40",
+  "coreApi": "^0.16.46",
   "exports": {
     "./labels/api": "./lib/labels/api.ts",
     "./location/api": "./lib/location/api.ts",
@@ -29,8 +29,8 @@
     "./weather/api": "./lib/weather/api.ts"
   },
   "dependencies": {
-    "ems": "^0.15.0",
-    "media": "^0.5.3"
+    "ems": "^0.15.7",
+    "media": "^0.5.6"
   },
   "optionalServices": {
     "nominatim": "Looks up the street addresses of pictures taken in one region on this machine, as fast as it answers; the public server takes four a minute."
@@ -281,7 +281,7 @@
         "key": "CFG_FACE_MIN_CREATE_CONFIDENCE",
         "scope": "system",
         "type": "number",
-        "default": "0.7",
+        "default": "0.95",
         "label": "Confidence to start a new person from a face",
         "description": "How sure the detector must be of a face that matches nobody before it starts a new, unnamed person. Less certain faces stay unknown.",
         "group": "Faces"

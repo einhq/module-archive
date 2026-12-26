@@ -156,7 +156,8 @@ says which:
 
 **Shots** count members a few seconds apart from one camera once. **The year's usual day** is the
 median of the shots of each photographed day of the category that year, rounded down to 1, 2, 3, 4,
-6, 8, 12, 16, 24, 32, 48 or 64. `mult` is 2 and `floor` 4. A planned event at least 80% of whose members a person dismissed is not a group.
+6, 8, 12, 16, 24, 32, 48 or 64. `mult` is 2 and `floor` 4. A planned event at least 80% of whose members a person dismissed is not a group,
+unless they joined or cut them later (Edits last).
 Everything else goes to its year's Everyday lane.
 
 ## Names and covers
@@ -186,18 +187,38 @@ A person's edits are journal entries ([staging.md](staging.md)), and those that 
 keep a constraint, `attrs.stagingEdit`, which the organizer applies on every run until the entry is
 undone (`staging undo` sets its `undoneAt`):
 
-| verb                         | at once                                     | from then on                                                                                 |
-| ---------------------------- | ------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `split <g> --at <file>`      | the file and those after it are a new group | `cut`: a boundary before the file                                                            |
-| `regroup <g> <file>…`        | the files move into `g`                     | `assign`: they go with `g`'s members                                                         |
-| `regroup --new <file>…`      | the files are a new group                   | `join` bounded both sides, when nothing else is dated between them; else the group is pinned |
-| `merge <keep> <other>…`      | the others' members move into `keep`        | `join`, when nothing else is dated between them; else `keep` is pinned                       |
-| `delete <g>` ("not a group") | its members go to their lanes               | `dismiss`: no group of mostly them is one                                                    |
-| `rename <g> <name>`          | its name, and `nameLocked`                  | the name stays; the members stay the organizer's                                             |
-| `pin <g> [--off]`            | `pinned`                                    | the group and its members are left alone                                                     |
+| verb                         | at once                                     | from then on                                                                             |
+| ---------------------------- | ------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `split <g> --at <file>`      | the file and those after it are a new group | `cut`: a boundary before the file                                                        |
+| `regroup <g> <file>…`        | the files move into `g`                     | `assign`: they go with `g`'s members                                                     |
+| `regroup --new <file>…`      | the files are a new group                   | `join` bounded both sides, when they are a run of the timeline; else the group is pinned |
+| `merge <keep> <other>…`      | the others' members move into `keep`        | `join`, when they are a run of the timeline; else `keep` is pinned                       |
+| `delete <g>` ("not a group") | its members go to their lanes               | `dismiss`: no group of mostly them is one                                                |
+| `rename <g> <name>`          | its name, and `nameLocked`                  | the name stays; the members stay the organizer's                                         |
+| `pin <g> [--off]`            | `pinned`                                    | the group and its members are left alone                                                 |
 
-A split of a seed pins both pieces. Edits refer to files by node id, so a file moved within the
-category keeps its edits; an edit whose files have all left does nothing. The constraints are read
+Of two edits about the same photos the later holds. The last cut or join about a boundary decides it;
+a `dismiss` says nothing about photos a later `join` covers, or a group a later `cut` parted; an
+`assign` lets go of the photos a later `join` covers or a later `dismiss` names. A dismissed seed stays
+none: a group made of its photos later is one of the timeline.
+
+Files are a run of the timeline when nothing else is dated between them and the organizer plans every
+one of them there: a join does not hold the photos of a folder whose name may make it a seed, screenshots and saved images, or
+photos without a day.
+
+A split of a seed, or of a group pinned or changed by hand, pins both pieces, as does one beside a photo moved in, or that parts a moved-in photo
+from the one it was put with. Edits refer to files by node id, so a file moved within the
+category keeps its edits.
+
+A `cut` and a `join` last when a photo they name leaves the category (filed, discarded, held by a pinned
+group). They record when their photos, and a few more of the same groups, were taken (`times`) and
+what they cut (`sides`); the checkpoint keeps when each was last seen (`editTimes`). A photo that left
+is where it was recorded, moved along when those still staged had their clock put right. An edit
+recorded by ids alone (archive 0.22.19 and older) is placed by the checkpoint, or by the photo where it
+is now. A group whose photos all came after an edit is not a person's by it, and a `join` with none of
+its photos left joins nothing. An `assign` or a `dismiss` whose files have all left does nothing.
+
+The constraints are read
 off the `staging_edit` index (`stagingJournal.inbox`, `.category`, `.at`, for entries with a
 `stagingEdit.op`).
 
@@ -375,8 +396,26 @@ least even odds for an album (`stagingMatches.days`); clutter, undated and perio
 weighed. A promote that makes a new album profiles it at once and weighs the category's groups
 around its days again (`rematchAround`); the organizer weighs the groups it writes, and those
 around the days whose profile changed since it last did (`groupsChangedSince`). What is
-weighed is what the one running it may read; the albums offered are those the owner may read,
-marked `writable` when they may file into them.
+weighed is what the one running it may read; the albums offered are those the owner may read by
+the mode and the access list, marked `writable` when they may file into them.
+
+Only the albums the owner may file into are the choice with a new album. Two other **shelves** are
+gathered and weighed beside it, and take no place or probability from it (but that an owner with few
+pictures of their own to compare has the looked-at albums' in the comparison too): albums the owner may
+only look at, stored after the others (where one is likely, a new album is less sure), and the owner's **hidden** albums (hidden themselves or by
+the folder they lie in), stored apart in `stagingMatches.hidden`. Each has the probability it would
+have as the only one to join the choice. `album list`, `album info` and `staging accept` read the matches as
+their reader sees them (`seenMatches`): a hidden album the reader sees joins the choice, whose
+probabilities, margins and verdict are worked out again, and for anyone else the group reads as if
+no hidden album fitted. A journal entry's summary says "an album" for one.
+
+Hidden albums are weighed only by the system's own runs, which read every album
+(`readsEveryAlbum`). Matches a person's run wrote have no `hidden`, nor do those of archive 0.22.19
+and older: `staging match --stale`, which the `staging-organizer` service runs every 15 minutes,
+makes them again. The same run takes up a change of access: a system match keeps a key of the albums
+its owner could be offered around the group's days (of any day, for a seed or a group with no dates), each with its shelf (`stagingMatches.hidden.offered`,
+`offeredKey`), and a group whose key is another now, since an album there was shared, closed, hidden,
+shown or made, by its own access, a folder's or the owner's groups, is matched again.
 
 **Not this album** (`staging reject <group> <album>`) is a journal entry (`stagingReject`) naming
 the album and the group's members by id. The album leaves that group's stored candidates at once,

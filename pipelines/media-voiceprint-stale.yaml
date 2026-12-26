@@ -15,6 +15,9 @@ triggers:
     skipIfAttr: undecodable
     priority: 10
 
+announces:
+  - media.speakers.detected
+
 steps:
   voiceprint-file:
     command: voiceprint-file -f $NODE_PATH

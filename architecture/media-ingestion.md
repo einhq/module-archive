@@ -152,7 +152,10 @@ waits for rather than by a shared DAG:
    step after detection, `regenerate-face-crops --missing --file`, cuts the ones left empty,
    waiting while EMS cannot. `regenerate-face-crops --missing` cuts the crops an interrupted
    write left without bytes, or never created, which on a multi-week crawl would otherwise stay
-   as placeholders for good; without `--missing` it
+   as placeholders for good. A crop whose bytes are gone from the volatile tier is empty and marked
+   `lostAt` by core's `volatile-check`; `face-crops-scan`, which the `media-heal` service runs each
+   round, announces its file as `media.faces.crops-lost`, on which `media-face-crops` runs the same
+   command. Without `--missing` it
    re-encodes crops that exceed `MAX_CROP_DIMENSION`, both in resumable pages over the whole
    corpus. Turning a picture (`file-set-orientation`) cuts every one of its crops again, from the
    remapped boxes. Rebuilding needs no detection — the box is stored on the region and a crop is
@@ -1187,7 +1190,9 @@ detection run here?" is the `facesAt` attr on the **file**, not the existence of
 directory the importer also writes, and one a photo or video with nobody in it never gets — and
 `facesBy` names the face models that ran: `media-scan` announces `faces.stale` for a file whose
 `facesBy` is not what EMS runs (`generations()` in `@ems/client`), which `media-faces-stale` detects again behind
-new media. Vectors of two recognisers are never searched side by side. Which old boxes are named is decided by the
+new media. A video's `facesEms` is the EMS release that read it: `video-faces-repair` finds the interlaced
+ones read by a release before 0.6.12, which may have seen one picture of them, and with `--apply` announces
+`faces.stale` for each. Nothing runs it by itself. Vectors of two recognisers are never searched side by side. Which old boxes are named is decided by the
 legacy `tags/<faceId> -> /people/<slug>` links and not by the box's detector
 (`resolveFaceTags` in `@importer/legacy`): a machine-drawn box a human named carries exactly as
 much identity as a hand-drawn one. Also `people/<slug>` softlinks
@@ -1269,7 +1274,9 @@ so recognition treats it as an anchor and `face-reset` clears it only with `--so
 person — self-reinforcing, since the next photo of that stranger joins the person the first
 one created. `cluster-faces --create-people` is the batch form for a backfill. All three
 refuse to put one person on two faces of the same image, and creation is gated on
-detection size/confidence so a crowd shot cannot mint forty people. Cluster creation is
+detection confidence (`CFG_FACE_MIN_CREATE_CONFIDENCE`, 0.95: the face itself, or one of the
+cluster's) and in `assign-faces` on its size, so a crowd shot cannot mint forty people and blurs
+or ornaments, which look alike to the recogniser, do not gather into one. Cluster creation is
 additionally fenced by mutual-kNN, a stricter `--cluster-threshold` for grouping than for
 voting, and `--max-cluster`, because clusters are single-link components: one weak edge
 chains two people together.
