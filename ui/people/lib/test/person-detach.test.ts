@@ -1,6 +1,6 @@
 import { ALBUMS_ROOT, PEOPLE_ROOT } from '@archive/paths';
 import { assertEquals, assertRejects } from '@std/assert';
-import { DETACH_CHUNK, detachFromPerson } from '../person-detach.ts';
+import { deleteFaces, DETACH_CHUNK, detachFromPerson } from '../person-detach.ts';
 
 /** Records what was run and answers as `person-detach` does: the person the faces went to, and any that stayed. */
 const fakeExec = (person: string | null = `${PEOPLE_ROOT}/unknown/new1`, name = 'Unknown new1', stayed: string[] = []) => {
@@ -64,4 +64,11 @@ Deno.test('detach faces: nothing to move runs nothing', async () => {
   const { commands, exec } = fakeExec();
   assertEquals(await detachFromPerson(exec, [], { kind: 'new-person' }), null);
   assertEquals(commands, []);
+});
+
+Deno.test('delete faces: every path goes to face-remove, in chunks', async () => {
+  const { commands, exec } = fakeExec();
+  await deleteFaces(exec, paths(DETACH_CHUNK + 1));
+  assertEquals(commands.length, 2);
+  assertEquals(commands[1], `face-remove '${ALBUMS_ROOT}/p${DETACH_CHUNK}.jpg/faces/face-0'`);
 });

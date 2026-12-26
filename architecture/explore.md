@@ -237,7 +237,10 @@ sheet, which is fetched once the video can play; with frames to show, a drag see
 A video with cuts (`media-details`' `chapters`) has its timeline drawn in chapters, a gap between
 each (a tick at each start when they are too many to draw apart), skip buttons to the previous and
 next chapter (on a phone in place of ±10 s), Shift+←/→, and PageUp/PageDown on the focused timeline;
-"previous" restarts the chapter after its first two seconds.
+"previous" restarts the chapter after its first two seconds. For who may change the file, **Edit
+chapters** adds a row of buttons (a cut at the playhead, the chapter's start 0.5 s earlier or later,
+or removed) and a lane of draggable marks at the cuts, each edit a `file-set-chapters`; a drag of a
+mark seeks as it goes, storyboard or not.
 Subtitles of the transcript are drawn over the picture by the
 player, with the speaker's name when the recording has more than one voice; off until the viewer turns
 them on (CC, `c`), then remembered. What the browser's controls offered besides stays: a speed menu
@@ -312,7 +315,8 @@ its top, with a button saying which it will do, over every face and every record
 heard in (`VoiceTile`: play, the recording's name and date on hover, open in the lightbox), each
 pickable; what is picked, faces and recordings together, is split off as someone new, moved to
 someone, or marked not a person from a bar at the foot (`EvidenceSelectionBar`, over
-`person-detach`). "Not a person" beside the name box says it of the whole cluster
+`person-detach`); picked faces that are not faces at all are deleted from it (`face-remove`).
+"Not a person" beside the name box says it of the whole cluster
 (`person-discard`): everything they hold is locked and the entry goes; the overview's selection bar
 does the same for the clusters ticked there, next to merging them. "Adjust group threshold", on the
 faces and on the voices each, re-clusters them against each other once (`subcluster-faces`,

@@ -6,7 +6,7 @@
 import { PEOPLE_ROOT } from '@archive/paths';
 import { MODE_HIDDEN } from '@ein/client';
 import { assignFacesForFile } from '@archive/media/face-assign';
-import { assertEquals } from '@std/assert';
+import { assertEquals, assertNotEquals } from '@std/assert';
 import { ADMIN_ACCESS } from '@ein/testing';
 import { createTestContext } from '@ein/testing';
 
@@ -525,6 +525,21 @@ Deno.test({
       assertEquals((await attrsOf(early)).personId !== doraId, true);
       await client.execJson(`person-detach --before-birth --to ${doraPath} ${early}`);
       assertEquals((await attrsOf(early)).personId, doraId);
+    });
+
+    await t.step('a face joins nobody through a face left with somebody who is gone', async () => {
+      const GONE = dir(5);
+      await makeImage('/img/gone-1.jpg');
+      const left = await addFace('/img/gone-1.jpg', 'face-0', near(GONE, 0));
+      await client.execJson<Summary>('assign-faces /img/gone-1.jpg');
+      const goneId = (await attrsOf(left)).personId!;
+      await vfs.unlink(ADMIN_ACCESS, (await vfs.resolveId(ADMIN_ACCESS, goneId))[0].vfsAbsPath, `${PEOPLE_ROOT}/unknown`, { recursive: true });
+
+      await makeImage('/img/gone-2.jpg');
+      const next = await addFace('/img/gone-2.jpg', 'face-0', near(GONE, 1));
+      const res = await client.execJson<Summary>('assign-faces /img/gone-2.jpg');
+      assertEquals([res.attached, res.created], [0, 1]);
+      assertNotEquals((await attrsOf(next)).personId, goneId);
     });
   } finally {
     await client.close();

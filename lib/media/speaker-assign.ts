@@ -52,7 +52,8 @@ import { type Command, NodeNotFoundError, withoutHidden } from '@ein/client';
 import { toText } from '@std/streams/to-text';
 import { isHiddenFile } from '@archive/media/face-assign';
 import { type FaceEdge, propagateLabels } from '@archive/media/face-cluster';
-import { createUnnamedPerson, NODE_TYPE_PERSON, releasePerson, voicesOf } from '@archive/people/person';
+import { withAssignLock } from '@archive/people/assign-lock';
+import { createUnnamedPerson, isPersonLeft, NODE_TYPE_PERSON, releasePerson, voicesOf } from '@archive/people/person';
 import type { RegionAttrs } from '@archive/media/regions';
 import { hasSetTurns, isHeld, type SpeakerAttrs, speakersPathOf, VOICE_EMBEDDING_TYPE, voiceTurnsOf } from '@archive/media/speakers';
 
@@ -129,18 +130,6 @@ type SpeakerAssignResult = {
   created: boolean;
   confidence: number;
   reason: SpeakerAssignReason;
-};
-
-/**
- * Process-wide lock around find → decide → create → write. Two new voices decided at once would
- * each mint a person; the pipeline's `exclusive: person-mint` — shared with faces, which mint
- * under /archive/people/unknown too — is the deployment-level backstop.
- */
-let queue: Promise<unknown> = Promise.resolve();
-const withLock = <T>(fn: () => Promise<T>): Promise<T> => {
-  const run = queue.then(fn, fn);
-  queue = run.then(() => {}, () => {});
-  return run;
 };
 
 const occ = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v !== 'null';
@@ -332,6 +321,8 @@ export const assignSpeakersForFile = async (
 
       if (winner) {
         if (taken.has(winner.personId)) return undecided('skipped-taken');
+        // The face seen speaking was read before the lock: whoever it is may have been merged or taken away since.
+        if (!(await isPersonLeft(vfs, winner.personId))) return undecided('skipped-no-match');
         // A person who holds no voice yet passes: that is the cold start the face is there for.
         const bar = asdUsed && winner.personId === seenPerson ? opts.asdPersonThreshold : opts.personThreshold;
         const likeness = await likenessToPerson(vfs, access, winner.personId, speakerId, vector);
@@ -384,7 +375,7 @@ export const assignSpeakersForFile = async (
 
     let result: SpeakerAssignResult;
     try {
-      result = await withLock(async (): Promise<SpeakerAssignResult> => {
+      result = await withAssignLock(async (): Promise<SpeakerAssignResult> => {
         const outcome = await decide();
         if (!held || opts.dryRun) return outcome;
         if (outcome.personId === null && afresh) await vfs.update(access, speakerPath, { attrs: UNDECIDED });

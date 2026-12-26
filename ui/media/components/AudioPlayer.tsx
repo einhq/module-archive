@@ -26,6 +26,7 @@ const WAVEFORM_SIZES = `(max-width: ${PLAYER_MAX_WIDTH}px) 100vw, ${PLAYER_MAX_W
 
 const AUDIO_SHORTCUTS = [
   { keys: 'Space', label: 'Play or pause' },
+  { keys: 'k', label: 'Play or pause' },
   { keys: 'j', label: `Back ${SKIP_SECONDS} seconds` },
   { keys: 'l', label: `Forward ${SKIP_SECONDS} seconds` },
   { keys: 'c', label: 'Subtitles on or off' },

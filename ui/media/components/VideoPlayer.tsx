@@ -16,7 +16,7 @@ import {
 import type { MediaDetails } from '@archive/media/api';
 import { useShortcutHelp } from '@ein/ui/hooks';
 import { bust, displayDims, fileUrl, formatClock, posterUrl, VIDEO_SOURCE_TYPE } from '@ein/ui/lib';
-import type { MediaItem } from '@ein/ui/signals';
+import { type MediaItem, notify } from '@ein/ui/signals';
 import { useContentRect } from '../hooks/useContentRect.ts';
 import { useMediaTransport } from '../hooks/useMediaTransport.ts';
 import { useNearbyCaptions, useNearbyPlayback } from '../hooks/useNearbyPlayback.ts';
@@ -41,6 +41,7 @@ import { chapterIndex, chapterLabel, chapterSeek, chapterSegments, nextChapterSt
 import { volumeIcon } from '../lib/player-settings.ts';
 import { previewLeft, previewSize, tileBackground } from '../lib/storyboard.ts';
 import { speakerColor, speakerLabel } from '../lib/vtt.ts';
+import { ChapterEditRow, ChapterMarks } from './ChapterEditor.tsx';
 import { Scrubber } from './Scrubber.tsx';
 import { VolumeSlider } from './VolumeSlider.tsx';
 import './video-player.css';
@@ -61,6 +62,7 @@ const PREVIEW_PX = { desktop: 160, compact: 128 };
 
 const VIDEO_SHORTCUTS = [
   { keys: 'Space', label: 'Play or pause' },
+  { keys: 'k', label: 'Play or pause' },
   { keys: 'j', label: `Back ${SKIP_SECONDS} seconds` },
   { keys: 'l', label: `Forward ${SKIP_SECONDS} seconds` },
   { keys: 'shift+←', label: 'Previous chapter, when the video has chapters' },
@@ -108,6 +110,8 @@ type VideoPlayerProps = {
   storyboard?: NonNullable<MediaDetails['storyboard']> & { url: string };
   /** Where the video's chapters start, the first at 0: its cuts. */
   chapters?: number[];
+  /** Sets cuts by hand: removes the one at `remove`, adds one at `add`. Absent for who may not. */
+  onEditChapters?: (edit: { add?: number; remove?: number }) => Promise<void>;
   /**
    * A phone's layout: the transport over the middle of the picture, larger targets, no mute, and
    * no fullscreen button but to leave one: the lightbox's bar has it (`fullscreenToggle`).
@@ -162,6 +166,7 @@ export function VideoPlayer({
   transcript,
   storyboard,
   chapters,
+  onEditChapters,
   compact,
   fullscreenToggle,
   inFullscreen = false,
@@ -243,7 +248,10 @@ export function VideoPlayer({
     poke('mouse');
     return () => globalThis.clearTimeout(idleTimerRef.current);
   }, [poke]);
-  const visible = failure === null && chromeVisible({ paused: !playing, scrubbing: transport.scrubbing, hovered, focused, menuOpen }, active, slideshow);
+  // Editing the chapters holds the controls, as an open menu does.
+  const [editingChapters, setEditingChapters] = useState(false);
+  const editing = editingChapters && onEditChapters !== undefined && !slideshow;
+  const visible = failure === null && chromeVisible({ paused: !playing, scrubbing: transport.scrubbing, hovered, focused, menuOpen: menuOpen || editing }, active, slideshow);
 
   // A clicked button keeps the focus; only a keyboard user's focus (`:focus-visible`) holds the
   // controls, on the bar or on a phone's centre buttons.
@@ -279,7 +287,8 @@ export function VideoPlayer({
   const barShown = failure === null && !slideshow && (visible || placement === 'below');
   const barOverPicture = barShown && placement === 'overlay' ? barHeight : 0;
   const centre: CSSProperties = { left: picture.left + picture.width / 2, top: picture.top + picture.height / 2, transform: 'translate(-50%, -50%)' };
-  const centreShown = compact && visible && failure === null && !slideshow;
+  // While the chapters are edited the bar is tall enough to reach them, and takes over play.
+  const centreShown = compact && !editing && visible && failure === null && !slideshow;
   const subtitlePx = subtitleFontPx(fitted);
   const belowSubtitles = subtitleBottom(picture, box.height, barOverPicture, slideshow ? coveredBottom : 0);
   const subtitlesAt = centreShown ? subtitleClearOfCentre(belowSubtitles, picture, box.height, subtitlePx, CENTRE_HALF_PX) : belowSubtitles;
@@ -412,6 +421,22 @@ export function VideoPlayer({
   // A tape's hundreds of chapters cannot each be a piece of the timeline on a phone: then a tick at each start.
   const timelineWidth = Math.max(0, box.width - (compact ? 48 : 24));
   const segmented = starts !== undefined && segmentsFit(starts, duration, timelineWidth);
+
+  const [savingChapters, setSavingChapters] = useState(false);
+  /** Writes an edit, then goes to `goTo`, so the chapter just set is the one the buttons act on. */
+  const editChapters = async (edit: { add?: number; remove?: number }, goTo?: number) => {
+    if (!onEditChapters) return;
+    setSavingChapters(true);
+    try {
+      await onEditChapters(edit);
+      if (goTo !== undefined) transport.seek(chapterSeek(goTo));
+    } catch (err) {
+      notify({ color: 'red', message: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setSavingChapters(false);
+    }
+  };
+  const moveChapter = (from: number, to: number) => void editChapters({ remove: from, add: to }, to);
 
   // --- keys
   useShortcutHelp('Video', VIDEO_SHORTCUTS);
@@ -574,7 +599,7 @@ export function VideoPlayer({
         </ActionIcon>
       )}
 
-      {compact && failure === null && !slideshow && (
+      {compact && !editing && failure === null && !slideshow && (
         <Group
           data-video-controls
           className='mrx-video-centre'
@@ -636,7 +661,30 @@ export function VideoPlayer({
           transition: zoom.animate ? `opacity var(--mrx-dur-base) var(--mrx-ease), ${ZOOM_ANIMATION}` : undefined,
         }}
       >
+        {editing && (
+          <ChapterEditRow
+            starts={starts ?? [0]}
+            duration={duration}
+            position={position}
+            busy={savingChapters}
+            compact={compact}
+            onAdd={() => void editChapters({ add: videoElRef.current?.currentTime ?? position })}
+            onMove={moveChapter}
+            onRemove={(start) => void editChapters({ remove: start })}
+            onDone={() => setEditingChapters(false)}
+          />
+        )}
         <Box ref={scrubberRef} style={{ position: 'relative' }}>
+          {editing && starts && (
+            <ChapterMarks
+              starts={starts}
+              transport={transport}
+              busy={savingChapters}
+              onPoint={onPoint}
+              onJump={(start) => transport.seek(chapterSeek(start))}
+              onMove={moveChapter}
+            />
+          )}
           <Scrubber
             transport={transport}
             chapters={starts}
@@ -712,6 +760,11 @@ export function VideoPlayer({
               {canSetVolume && <VolumeSlider volume={volume} muted={muted} onChange={changeVolume} />}
             </>
           )}
+          {compact && editing && (
+            <ActionIcon variant='subtle' color='gray' size={buttonSize} onClick={toggle} aria-label={playLabel}>
+              <TablerIcon name={playIcon} size={iconSize} color='white' />
+            </ActionIcon>
+          )}
           {
             /* Monospace and tabular figures, so the digits do not jitter as it counts. */
           }
@@ -724,6 +777,13 @@ export function VideoPlayer({
             </Text>
           )}
           <Box style={{ flex: 1 }} />
+          {onEditChapters && !compact && (
+            <Tooltip label={editing ? 'Done editing chapters' : 'Edit chapters'} withArrow>
+              <ActionIcon variant='subtle' color='gray' size={buttonSize} onClick={() => setEditingChapters(!editing)} aria-label='Edit chapters' aria-pressed={editing}>
+                <TablerIcon name='bookmark-edit' size={iconSize} color='white' />
+              </ActionIcon>
+            </Tooltip>
+          )}
           {transcript && (
             <Tooltip label={`Subtitles: ${transcriptLabel(transcript.language)} (c)`} withArrow>
               <ActionIcon
@@ -739,7 +799,7 @@ export function VideoPlayer({
             </Tooltip>
           )}
           {compact
-            ? pip.supported && (
+            ? (pip.supported || onEditChapters) && (
               <PlayerMenu
                 onChange={setMenuOpen}
                 target={
@@ -748,9 +808,16 @@ export function VideoPlayer({
                   </ActionIcon>
                 }
               >
-                <Menu.Item leftSection={<TablerIcon name={pip.active ? 'picture-in-picture-off' : 'picture-in-picture'} size={18} />} disabled={!ready} onClick={pip.toggle}>
-                  {pip.active ? 'Leave picture-in-picture' : 'Picture-in-picture'}
-                </Menu.Item>
+                {pip.supported && (
+                  <Menu.Item leftSection={<TablerIcon name={pip.active ? 'picture-in-picture-off' : 'picture-in-picture'} size={18} />} disabled={!ready} onClick={pip.toggle}>
+                    {pip.active ? 'Leave picture-in-picture' : 'Picture-in-picture'}
+                  </Menu.Item>
+                )}
+                {onEditChapters && (
+                  <Menu.Item leftSection={<TablerIcon name='bookmark-edit' size={18} />} onClick={() => setEditingChapters(!editing)}>
+                    {editing ? 'Done editing chapters' : 'Edit chapters'}
+                  </Menu.Item>
+                )}
               </PlayerMenu>
             )
             : pip.supported && (

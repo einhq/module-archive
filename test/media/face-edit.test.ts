@@ -6,7 +6,7 @@ const testCtx = createTestContext({ modules: ['archive'] });
 
 type Box = { x: number; y: number; width: number; height: number };
 type Added = { faceId: string; facePath: string; personId: string; personPath: string };
-type Removed = { personRemoved: boolean; representativeChanged: boolean };
+type Removed = { ok: boolean; removed: { facePath: string }[]; removedPeople: string[]; failed: { facePath: string }[] };
 
 Deno.test({
   name: 'face editing updates boxes and removes only empty unnamed people',
@@ -62,8 +62,7 @@ Deno.test({
       });
 
       const result = await client.execJson<Removed>(`face-remove ${first.facePath}`);
-      assertEquals(result.personRemoved, false);
-      assertEquals(result.representativeChanged, true);
+      assertEquals(result.removedPeople, []);
       assertEquals(await vfs.exists(ADMIN_ACCESS, first.personPath), true);
       assertEquals(
         (await vfs.get<{ representativeFaceId?: string }>(ADMIN_ACCESS, first.personPath)).attrs.representativeFaceId,
@@ -73,8 +72,25 @@ Deno.test({
 
     await t.step('removes the unnamed person with its last face', async () => {
       const result = await client.execJson<Removed>('face-remove /img/photo.jpg/regions/manual-extra');
-      assertEquals(result.personRemoved, true);
+      assertEquals(result.removedPeople, [first.personPath]);
       assertEquals(await vfs.exists(ADMIN_ACCESS, first.personPath), false);
+    });
+
+    await t.step('removes several faces at once, and refuses the bad path among them', async () => {
+      const added = await client.execJson<Added>('face-add /img/photo.jpg --box 0.1,0.2,0.3,0.4 --no-crop');
+      await vfs.create(ADMIN_ACCESS, 'media-region', '/img/photo.jpg/regions', 'manual-second', {
+        attrs: { personId: added.personId, faceBox: { x: 0.6, y: 0.2, width: 0.2, height: 0.3 } },
+      });
+      const second = '/img/photo.jpg/regions/manual-second';
+      await cmd.shouldFailWith(`face-remove ${added.facePath} /img/photo.jpg/regions/missing`, 'missing: not a region');
+      assertEquals(await vfs.exists(ADMIN_ACCESS, added.facePath), false);
+      assertEquals(await vfs.exists(ADMIN_ACCESS, added.personPath), true);
+
+      const third = await client.execJson<Added>('face-add /img/photo.jpg --box 0.1,0.2,0.3,0.4 --no-crop');
+      const result = await client.execJson<Removed>(`face-remove ${second} ${third.facePath}`);
+      assertEquals(result.ok, true);
+      assertEquals(result.removed.map((face) => face.facePath), [second, third.facePath]);
+      assertEquals(result.removedPeople, [added.personPath, third.personPath]);
     });
 
     await t.step('never removes a named person', async () => {
@@ -90,8 +106,7 @@ Deno.test({
       await vfs.update(ADMIN_ACCESS, `${PEOPLE_ROOT}/anna`, { attrs: { representativeFaceId: face.id } });
 
       const result = await client.execJson<Removed>('face-remove /img/photo.jpg/regions/manual-named');
-      assertEquals(result.personRemoved, false);
-      assertEquals(result.representativeChanged, true);
+      assertEquals(result.removedPeople, []);
       assertEquals(await vfs.exists(ADMIN_ACCESS, `${PEOPLE_ROOT}/anna`), true);
       assertEquals((await vfs.get<{ representativeFaceId?: string }>(ADMIN_ACCESS, `${PEOPLE_ROOT}/anna`)).attrs.representativeFaceId, undefined);
     });

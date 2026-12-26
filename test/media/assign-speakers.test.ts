@@ -557,6 +557,24 @@ Deno.test({
       assertEquals(results, []);
       assertEquals((await unknownPeople()).length, before);
     });
+
+    await t.step('a voice waiting while the person of its face is taken away is not given them', async () => {
+      const briefId = await newPerson('brief');
+      await makeRecording('/rec/brief.mp4');
+      const path = await addSpeaker('/rec/brief.mp4', 's0', alone(5), { talkSeconds: 4 });
+      await vfs.update(ADMIN_ACCESS, path, { attrs: { asdPersonId: briefId, asdScore: 0.95 } });
+      const { findSimilar } = vfs;
+      vfs.findSimilar = async (...args) => {
+        await vfs.unlink(ADMIN_ACCESS, `${PEOPLE_ROOT}/brief`, PEOPLE_ROOT, { recursive: true });
+        return await findSimilar.apply(vfs, args);
+      };
+      try {
+        assertEquals((await client.execJson<Summary>('assign-speakers /rec/brief.mp4')).attached, 0);
+      } finally {
+        vfs.findSimilar = findSimilar;
+      }
+      assertEquals((await attrsOf(path)).personId, undefined);
+    });
   } finally {
     await client.close();
     await testCtx.teardown();

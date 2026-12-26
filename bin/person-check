@@ -1,60 +1,155 @@
 #!ts
+/**
+ * person-check — look for what does not add up among the people of a folder.
+ *
+ * The people, what their folders hold and the faces of those with a birth date are each read for many
+ * at a time, and a tie is judged by what was read; the files somebody's faces are on are looked up per
+ * person, and what lies outside the folder one by one. A signal stops it between two reads, before
+ * anything is reported, or between two lines of the report.
+ */
 import { PEOPLE_ROOT } from '@archive/paths';
 import type { CmdReturn, Command } from '@ein/client';
 import { basename, resolve } from '@std/path';
-import { CHILDREN_DIR, comparableDate, makeCtx, PARENTS_DIR, PARTNERS_DIR, readRelationDir, type RelationAttrs, wouldCreateCycle } from '@archive/people/genealogy';
-import { holdingsByPerson, isUnnamed, type PersonAttrs, type PersonNodeAttrs, regionsOf, UNKNOWN_ROOT } from '@archive/people/person';
+import {
+  CHILDREN_DIR,
+  comparableDate,
+  makeCtx,
+  PARENTS_DIR,
+  PARTNERS_DIR,
+  type RelationAttrs,
+  relationEntries,
+  type RelationEntry,
+  wouldCreateCycle,
+} from '@archive/people/genealogy';
+import { holdingsByPerson, isUnnamed, type PersonNodeAttrs, UNKNOWN_ROOT } from '@archive/people/person';
 import { facesBeforeBirth } from '@archive/people/before-birth';
 import { EVENTS_DIR, LIFE_ATTRS } from '@archive/people/events';
-import { HOMES_DIR, MOVED_IN_ATTR, MOVED_OUT_ATTR, readResidences } from '@archive/people/residence';
+import { HOMES_DIR, MOVED_IN_ATTR, MOVED_OUT_ATTR } from '@archive/people/residence';
+import { REGION_TYPE } from '@archive/media/regions';
 
 type Issue = { person: string; kind: string; detail: string };
+type Person = { id: string; path: string; attrs: PersonNodeAttrs };
+/** What lies in one of a person's folders: an event, or the link of a tie or a home. */
+type Held = { name: string; node: { props: { softlink?: string }; attrs: Record<string, unknown> & RelationAttrs } };
 
-async function peerLinkOf(cmd: Command, linkPath: string): Promise<string | undefined> {
-  try {
-    const node = await cmd.sys.vfs.get<RelationAttrs>(cmd.access, linkPath, { follow: false });
-    return node.attrs.relation?.peerLink;
-  } catch {
-    return undefined;
+const QUERY_LIMIT = 500000;
+/** People or folders per read, and people judged before a signal is let in. */
+const BATCH = 1000;
+/** Faces per read, roughly: people are read together until they hold this many. */
+const FACES_PER_READ = 20000;
+const FOLDERS: ReadonlySet<string> = new Set([EVENTS_DIR, PARENTS_DIR, CHILDREN_DIR, PARTNERS_DIR, HOMES_DIR]);
+
+const INTERRUPTED = 130;
+
+/** What the folders of `people` hold, by the folder's path. One that is empty or cannot be read is absent. */
+const readFolders = async (cmd: Command, people: { path: string; folders: { id: string; name: string }[] }[]): Promise<Map<string, Held[]>> => {
+  const { vfs } = cmd.sys;
+  const pathOf = new Map<string, string>();
+  for (const { path, folders } of people) for (const { id, name } of folders) if (FOLDERS.has(name)) pathOf.set(id, `${path}/${name}`);
+
+  // Nearly every folder of an unidentified person is empty, which its links alone tell.
+  const ids = [...pathOf.keys()];
+  const filled: string[] = [];
+  for (let at = 0; at < ids.length && !cmd.interrupted; at += BATCH) {
+    for (const [id, links] of await vfs.getChildLinksByIds(cmd.access, ids.slice(at, at + BATCH))) if (links.length > 0) filled.push(pathOf.get(id)!);
   }
-}
+
+  const held = new Map<string, Held[]>();
+  for (let at = 0; at < filled.length && !cmd.interrupted; at += BATCH) {
+    const paths = filled.slice(at, at + BATCH);
+    const listings = await vfs.childrenMany<Held['node']['attrs']>(cmd.access, paths, { follow: false });
+    for (const [i, listing] of listings.entries()) if (listing.status === 'fulfilled') held.set(paths[i], listing.value);
+  }
+  return held;
+};
+
+/** The faces and tags of `people` on files taken before they were born, by person. */
+const readFacesBeforeBirth = async (cmd: Command, people: Person[], holdings: ReadonlyMap<string, number>): Promise<Map<string, string[]>> => {
+  const { vfs } = cmd.sys;
+  const before = new Map<string, string[]>();
+  for (let at = 0; at < people.length && !cmd.interrupted;) {
+    const together: Person[] = [];
+    for (let faces = 0; at < people.length && together.length < BATCH && faces < FACES_PER_READ; at++) {
+      together.push(people[at]);
+      faces += holdings.get(people[at].id) ?? 0;
+    }
+    const regions = await vfs.query(cmd.access, {
+      types: [REGION_TYPE],
+      where: [{ ref: 'personId', op: 'in', value: together.map((person) => person.id) }],
+      limit: QUERY_LIMIT,
+    });
+    const facesOf = Map.groupBy(
+      regions.map((region) => ({ path: region.absPath, attrs: region.node.attrs as { personId?: string; fileId?: unknown } })),
+      (face) => face.attrs.personId,
+    );
+    for (const { id, path, attrs } of together) {
+      if (cmd.interrupted) break;
+      const faces = await facesBeforeBirth(vfs, cmd.access, attrs, facesOf.get(id) ?? []);
+      if (faces.length > 0) before.set(path, faces.map((face) => face.path));
+    }
+  }
+  return before;
+};
 
 const personCheck = async (cmd: Command): CmdReturn => {
   const rest = cmd.args.filter((a) => !a.startsWith('-'));
   const root = rest[0] ? resolve(cmd.cwd, rest[0]) : PEOPLE_ROOT;
   const json = cmd.args.includes('--json') || cmd.json;
-  const ctx = makeCtx(cmd.sys.vfs, cmd.access);
+  const { vfs } = cmd.sys;
   const issues: Issue[] = [];
 
-  let persons: string[] = [];
-  try {
-    const children = await cmd.sys.vfs.children(cmd.access, root);
-    persons = children.filter((c) => c.node.type === 'person').map((c) => `${root}/${c.name}`);
-  } catch {
-    persons = [];
-  }
+  const listed = await vfs.children<PersonNodeAttrs>(cmd.access, root, { types: ['person'], childLinks: true }).catch(() => []);
+  const persons = new Map(listed.map(({ name, node }): [string, Person] => [`${root}/${name}`, { id: node.id, path: `${root}/${name}`, attrs: node.attrs }]));
+  if (cmd.interrupted) return INTERRUPTED;
+  const folders = await readFolders(cmd, listed.map((child) => ({ path: `${root}/${child.name}`, folders: child.children ?? [] })));
+  if (cmd.interrupted) return INTERRUPTED;
 
-  for (const person of persons) {
-    const self = await cmd.sys.vfs.get<PersonAttrs>(cmd.access, person).catch(() => undefined);
-    const born = self?.attrs.born ?? undefined;
-    const died = self?.attrs.died ?? undefined;
+  const relationsOf = (person: string, dir: string): RelationEntry[] => relationEntries(`${person}/${dir}`, folders.get(`${person}/${dir}`) ?? []);
+  const linkAt = new Map<string, Held>();
+  for (const [path, held] of folders) for (const link of held) linkAt.set(`${path}/${link.name}`, link);
+  const ctx = { ...makeCtx(vfs, cmd.access), parentsRead: new Map([...persons.keys()].map((person) => [person, relationsOf(person, PARENTS_DIR)])) };
+
+  const bornOf = async (person: string): Promise<string | undefined> =>
+    (persons.get(person)?.attrs ?? (await vfs.get<PersonNodeAttrs>(cmd.access, person).catch(() => undefined))?.attrs)?.born ?? undefined;
+  /** The peer the link at `path` names, or false when there is no such link. */
+  const peerLinkOf = async (path: string): Promise<string | undefined | false> => {
+    const read = linkAt.get(path);
+    if (read) return read.node.attrs.relation?.peerLink;
+    if (!(await vfs.exists(cmd.access, path, { follow: false }))) return false;
+    return await vfs.get<RelationAttrs>(cmd.access, path, { follow: false }).then((node) => node.attrs.relation?.peerLink, () => undefined);
+  };
+
+  const unnamed = await vfs.query(cmd.access, {
+    types: ['person'],
+    where: [{ ref: 'unnamed', op: 'exists' }],
+    limit: QUERY_LIMIT,
+  });
+  const withBirth = [...persons.values()].filter((person) => person.attrs.born);
+  if (cmd.interrupted) return INTERRUPTED;
+  const holdings = unnamed.length > 0 || withBirth.length > 0 ? await holdingsByPerson(cmd) : new Map<string, number>();
+  // A face on a photo taken before the person was born is somebody else (ein/core#1587).
+  const beforeBirth = await readFacesBeforeBirth(cmd, withBirth.filter((person) => holdings.has(person.id)), holdings);
+
+  let judged = 0;
+  for (const { path: person, attrs: self } of persons.values()) {
+    // What is judged from memory never lets a signal in by itself.
+    if (++judged % BATCH === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+    if (cmd.interrupted) return INTERRUPTED;
+    const born = self.born ?? undefined;
+    const died = self.died ?? undefined;
     if (born && died && comparableDate(died) < comparableDate(born)) {
       issues.push({ person, kind: 'dates', detail: `died ${died} before born ${born}` });
     }
 
-    // A face on a photo taken before the person was born is somebody else (ein/core#1587).
-    if (self && born) {
-      const faces = (await regionsOf(cmd.sys.vfs, cmd.access, self.id)).map((face) => ({ path: face.absPath, attrs: face.node.attrs as { fileId?: unknown } }));
-      for (const face of await facesBeforeBirth(cmd.sys.vfs, cmd.access, self.attrs, faces)) {
-        issues.push({ person, kind: 'face-before-birth', detail: `${face.path} was taken before born ${born}` });
-      }
+    for (const face of beforeBirth.get(person) ?? []) {
+      issues.push({ person, kind: 'face-before-birth', detail: `${face} was taken before born ${born}` });
     }
 
     // The timeline orders births and deaths on `born` / `died` and leaves birth and
     // death events out, so a dated one whose date is not on the person is invisible
     // there (ein/core#290). A date that refines the attr (`1815` →
     // `1815-03-04`) agrees with it.
-    for (const event of await cmd.sys.vfs.children(cmd.access, `${person}/${EVENTS_DIR}`).catch(() => [])) {
+    for (const event of folders.get(`${person}/${EVENTS_DIR}`) ?? []) {
       const attrs = event.node.attrs as { eventType?: string; date?: string };
       const lifeAttr = attrs.eventType ? LIFE_ATTRS[attrs.eventType] : undefined;
       if (!lifeAttr || !attrs.date) continue;
@@ -67,21 +162,22 @@ const personCheck = async (cmd: Command): CmdReturn => {
     }
 
     for (const dir of [PARENTS_DIR, CHILDREN_DIR, PARTNERS_DIR]) {
-      for (const entry of await readRelationDir(cmd.sys.vfs, cmd.access, person, dir)) {
-        if (!entry.target || !(await cmd.sys.vfs.exists(cmd.access, entry.target))) {
+      for (const entry of relationsOf(person, dir)) {
+        if (!entry.target || !(persons.has(entry.target) || await vfs.exists(cmd.access, entry.target))) {
           issues.push({ person, kind: 'dangling', detail: `${dir}/${entry.name} -> ${entry.target || '?'} (missing)` });
           continue;
         }
-        const peer = await peerLinkOf(cmd, entry.linkPath);
-        if (!peer || !(await cmd.sys.vfs.exists(cmd.access, peer, { follow: false }))) {
+        const peer = await peerLinkOf(entry.linkPath);
+        const back = peer ? await peerLinkOf(peer) : false;
+        if (back === false) {
           issues.push({ person, kind: 'reciprocity', detail: `${dir}/${entry.name} peer link missing` });
-        } else if ((await peerLinkOf(cmd, peer)) !== entry.linkPath) {
+        } else if (back !== entry.linkPath) {
           issues.push({ person, kind: 'reciprocity', detail: `${dir}/${entry.name} peer does not point back` });
         }
         if (dir === PARENTS_DIR && born) {
-          const parent = await cmd.sys.vfs.get<PersonAttrs>(cmd.access, entry.target).catch(() => undefined);
-          if (parent?.attrs.born && !(comparableDate(parent.attrs.born) < comparableDate(born))) {
-            issues.push({ person, kind: 'dates', detail: `parent ${basename(entry.target)} born ${parent.attrs.born} not before child born ${born}` });
+          const parentBorn = await bornOf(entry.target);
+          if (parentBorn && !(comparableDate(parentBorn) < comparableDate(born))) {
+            issues.push({ person, kind: 'dates', detail: `parent ${basename(entry.target)} born ${parentBorn} not before child born ${born}` });
           }
         }
         if (dir === PARTNERS_DIR && entry.from && entry.to && comparableDate(entry.to) < comparableDate(entry.from)) {
@@ -92,13 +188,11 @@ const personCheck = async (cmd: Command): CmdReturn => {
     // Residence carries its span twice — on `relation` and, so the timeline can
     // index it, as two flat attrs. Only person-set-home writes them, and it
     // writes both together; a disagreement means something else edited the link.
-    for (const home of await readResidences(cmd.sys.vfs, cmd.access, person)) {
+    for (const home of relationsOf(person, HOMES_DIR)) {
       if (home.from && home.to && comparableDate(home.to) < comparableDate(home.from)) {
         issues.push({ person, kind: 'dates', detail: `left ${basename(home.target)} ${home.to} before moving in ${home.from}` });
       }
-      const link = await cmd.sys.vfs.get(cmd.access, home.linkPath, { follow: false }).catch(() => undefined);
-      if (!link) continue;
-      const attrs = link.attrs as Record<string, unknown>;
+      const { attrs } = linkAt.get(home.linkPath)!.node;
       for (const [attr, value] of [[MOVED_IN_ATTR, home.from], [MOVED_OUT_ATTR, home.to]] as const) {
         if ((attrs[attr] as string | undefined) !== value) {
           issues.push({ person, kind: 'home-date-drift', detail: `${HOMES_DIR}/${home.name} ${attr}=${attrs[attr] ?? '-'} but relation says ${value ?? '-'}` });
@@ -106,7 +200,7 @@ const personCheck = async (cmd: Command): CmdReturn => {
       }
     }
 
-    for (const { path } of (await readRelationDir(cmd.sys.vfs, cmd.access, person, PARENTS_DIR)).map((e) => ({ path: e.target }))) {
+    for (const { target: path } of relationsOf(person, PARENTS_DIR)) {
       if (path && await wouldCreateCycle(ctx, person, path)) {
         issues.push({ person, kind: 'cycle', detail: `parent ${basename(path)} is also a descendant` });
       }
@@ -117,44 +211,37 @@ const personCheck = async (cmd: Command): CmdReturn => {
   // therefore invisible to the walk above. Only their own integrity is checked:
   // an unnamed person with no faces left is dead weight, and the marker and the
   // location must agree or the unidentified view and the people list disagree.
-  const unnamed = await cmd.sys.vfs.query(cmd.access, {
-    types: ['person'],
-    where: [{ ref: 'unnamed', op: 'exists' }],
-    limit: 500000,
-  });
   let unnamedFaces = 0;
-  if (unnamed.length > 0) {
-    const counts = await holdingsByPerson(cmd);
-
-    for (const p of unnamed) {
-      const faces = counts.get(p.id) ?? 0;
-      unnamedFaces += faces;
-      if (faces === 0) {
-        issues.push({ person: p.absPath, kind: 'unnamed-orphan', detail: 'unnamed person with no faces, tags or voices' });
-      }
-      if (!p.absPath.startsWith(`${UNKNOWN_ROOT}/`)) {
-        issues.push({ person: p.absPath, kind: 'unnamed-misplaced', detail: `marked unnamed but not under ${UNKNOWN_ROOT}` });
-      }
+  for (const p of unnamed) {
+    const faces = holdings.get(p.id) ?? 0;
+    unnamedFaces += faces;
+    if (faces === 0) {
+      issues.push({ person: p.absPath, kind: 'unnamed-orphan', detail: 'unnamed person with no faces, tags or voices' });
+    }
+    if (!p.absPath.startsWith(`${UNKNOWN_ROOT}/`)) {
+      issues.push({ person: p.absPath, kind: 'unnamed-misplaced', detail: `marked unnamed but not under ${UNKNOWN_ROOT}` });
     }
   }
   // A person parked under UNKNOWN_ROOT without the marker is invisible to
   // both the unidentified view and the people list.
-  for (const c of await cmd.sys.vfs.children(cmd.access, UNKNOWN_ROOT).catch(() => [])) {
-    if (c.node.type !== 'person') continue;
-    if (!isUnnamed(c.node.attrs as PersonNodeAttrs)) {
-      issues.push({ person: `${UNKNOWN_ROOT}/${c.name}`, kind: 'unnamed-named', detail: 'named person still under unknown/' });
-    }
+  const parked = root === UNKNOWN_ROOT ? listed : await vfs.children<PersonNodeAttrs>(cmd.access, UNKNOWN_ROOT, { types: ['person'], attrs: ['unnamed'] }).catch(() => []);
+  for (const { name, node } of parked) {
+    if (!isUnnamed(node.attrs)) issues.push({ person: `${UNKNOWN_ROOT}/${name}`, kind: 'unnamed-named', detail: 'named person still under unknown/' });
   }
+  if (cmd.interrupted) return INTERRUPTED;
 
   if (json) {
     await cmd.writeLn(JSON.stringify(issues));
   } else if (issues.length === 0) {
     await cmd.writeLn(
-      `person check: ${persons.length} person(s), no issues` +
+      `person check: ${persons.size} person(s), no issues` +
         (unnamed.length > 0 ? ` (plus ${unnamed.length} unidentified covering ${unnamedFaces} faces)` : ''),
     );
   } else {
-    for (const i of issues) await cmd.writeLn(`${i.kind}: ${basename(i.person)}: ${i.detail}`);
+    for (const i of issues) {
+      if (cmd.interrupted) return INTERRUPTED;
+      await cmd.writeLn(`${i.kind}: ${basename(i.person)}: ${i.detail}`);
+    }
     await cmd.writeLn(`${issues.length} issue(s)`);
   }
   return issues.length === 0 ? 0 : 1;

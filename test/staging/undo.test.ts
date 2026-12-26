@@ -9,6 +9,7 @@ import { ALBUMS_ROOT } from '@archive/paths';
 import type { AlbumAddResult } from '@archive/media/api';
 import type { StagingDiscardResult, StagingJournalPage, StagingPromoteResult, StagingUndoResult } from '@archive/staging/api';
 import { type AutoAlbumMeta, isUserEdited, memberKeyOf } from '@archive/staging/auto-album';
+import { isHiddenMode } from '@ein/client';
 import { assertEquals } from '@std/assert';
 import { ADMIN_ACCESS, createTestContext, type ShellClient, testCommands } from '@ein/testing';
 import { type Listed, listing, makeGroup, readMembers, stagePhotos } from './decisions-fixture.ts';
@@ -98,6 +99,26 @@ Deno.test({ name: 'staging undo', sanitizeResources: false, sanitizeOps: false }
       assertEquals([result.moved, (await listing(vfs, `${ALBUMS_ROOT}/summer`)).length], [5, 5]);
       await undo([result.journal!]);
       assertEquals(await state(), before);
+    });
+
+    await t.step('files filed into a hidden album are hidden there, and back in the inbox they show as before, with what they hold', async () => {
+      await cmd.shouldSucceed('hidden on --password=admin');
+      await vfs.create(ADMIN_ACCESS, 'directory', pier[0], 'thumbnails', { props: owner });
+      const before = await state();
+      const modes = async (at: string) => [(await vfs.get(ADMIN_ACCESS, at)).props.mode, (await vfs.get(ADMIN_ACCESS, `${at}/thumbnails`)).props.mode];
+      const pierId = (await vfs.get(ADMIN_ACCESS, pier[0])).id;
+      const shown = await modes(pier[0]);
+      await cmd.shouldSucceed(`access-set ${ALBUMS_ROOT}/summer --hide`);
+      const result = await client.execJson<StagingPromoteResult>(`staging promote 2019-06-15 --into ${ALBUMS_ROOT}/summer`);
+      const [filed] = (await vfs.resolveIdPaths(ADMIN_ACCESS, [pierId])).get(pierId)!;
+      assertEquals((await modes(filed)).map(isHiddenMode), [true, true]);
+      await undo([result.journal!]);
+      const [photo, held] = await modes(pier[0]);
+      assertEquals([photo, isHiddenMode(held)], [shown[0], false]);
+      await cmd.shouldSucceed(`access-set ${ALBUMS_ROOT}/summer --unhide`);
+      assertEquals(await state(), before);
+      await vfs.unlink(ADMIN_ACCESS, `${pier[0]}/thumbnails`, pier[0]);
+      await cmd.shouldSucceed('hidden off');
     });
 
     await t.step('an album given another name since, and its slug with it, is undone all the same', async () => {

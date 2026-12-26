@@ -35,6 +35,7 @@ import type { FaceDoubtView } from '@archive/people/api';
 import { moveNamed, slugOf, uniqueSlug } from '@archive/rename';
 import { CROP_PADDING, MAX_CROP_DIMENSION } from '@archive/media/face-crop';
 import { FACE_EMBEDDING_NAME, REGION_TYPE } from '@archive/media/regions';
+import { withAssignLock } from '@archive/people/assign-lock';
 import { facesBeforeBirth } from '@archive/people/before-birth';
 import { readStoryboards } from '@media/storyboard';
 import type { Storyboard } from '@media/api';
@@ -70,6 +71,23 @@ type UnnamedAttrs = {
 };
 
 export type PersonNodeAttrs = PersonAttrs & UnnamedAttrs;
+
+/** The placeholder name of an unnamed person, from the slug they are created with. */
+const placeholderName = (slug: string): string => `Unknown ${slug.slice(-6).toUpperCase()}`;
+
+/** The attrs an unnamed person is created with. */
+const UNNAMED_ATTRS: ReadonlySet<string> = new Set(['name', 'unnamed', 'origin', 'createdBy', 'representativeFaceId', 'createdAt'] satisfies (keyof PersonNodeAttrs)[]);
+
+/**
+ * Whether somebody wrote something on the unnamed person at `path`: an attr they were not created
+ * with, or a name that is not their placeholder, which `person-update` gives without moving them.
+ */
+export const isWrittenOn = (path: string, attrs: PersonNodeAttrs): boolean =>
+  attrs.name !== placeholderName(basename(path)) || Object.keys(attrs).some((key) => !UNNAMED_ATTRS.has(key));
+
+/** Whether the person is still there, hidden ones too: ids of people outlive those merged or taken away. */
+export const isPersonLeft = async (vfs: Vfs, personId: string): Promise<boolean> =>
+  (await vfs.getNodesByIds(ADMIN_ACCESS, [personId])).get(personId)?.type === NODE_TYPE_PERSON;
 
 /** True while nobody has named this person. */
 export const isUnnamed = (attrs: PersonNodeAttrs | undefined): boolean => attrs?.unnamed === true;
@@ -114,9 +132,8 @@ export const createUnnamedPerson = async (
 ): Promise<UnnamedPerson> => {
   await ensureUnknownRoot(vfs, access);
 
-  const id = ulid();
-  const slug = id.toLowerCase();
-  const name = `Unknown ${id.slice(-6)}`;
+  const slug = ulid().toLowerCase();
+  const name = placeholderName(slug);
   const path = `${UNKNOWN_ROOT}/${slug}`;
 
   const attrs: PersonNodeAttrs = {
@@ -517,7 +534,15 @@ type NamedPerson = { id: string; path: string; slug: string };
  * Give an unnamed person a name and move them into `/people`. A person who has a name keeps it here:
  * `person-rename` changes their slug, and `person-update` their name.
  */
-export const namePerson = async (
+export const namePerson = (
+  vfs: Vfs,
+  access: Access,
+  personPath: string,
+  fields: NameFields,
+  slugOverride?: string,
+): Promise<NamedPerson> => withAssignLock(() => nameUnderLock(vfs, access, personPath, fields, slugOverride));
+
+const nameUnderLock = async (
   vfs: Vfs,
   access: Access,
   personPath: string,
@@ -612,12 +637,23 @@ export type MergeReport = {
  * would leave the other pointing at a person who no longer exists. Every other
  * softlink to the source is re-pointed at the destination.
  */
-export const mergePersons = async (
+export const mergePersons = (
   vfs: Vfs,
   access: Access,
   srcPath: string,
   dstPath: string,
   opts: MergeOptions = {},
+): Promise<MergeReport> => {
+  const merge = () => mergeUnderLock(vfs, access, srcPath, dstPath, opts);
+  return opts.dryRun ? merge() : withAssignLock(merge);
+};
+
+const mergeUnderLock = async (
+  vfs: Vfs,
+  access: Access,
+  srcPath: string,
+  dstPath: string,
+  opts: MergeOptions,
 ): Promise<MergeReport> => {
   const dryRun = !!opts.dryRun;
 

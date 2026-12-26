@@ -5,7 +5,7 @@ import { byNameMatch, namesHaveWords, nameWords } from '@archive/people/name-mat
 import type { PersonEntry } from '../hooks/usePeople.ts';
 import type { PersonFace } from '../hooks/usePersonFaces.ts';
 import type { PersonVoice } from '../hooks/usePersonVoices.ts';
-import { type DetachDestination, detachFromPerson } from '../lib/person-detach.ts';
+import { deleteFaces, type DetachDestination, detachFromPerson } from '../lib/person-detach.ts';
 import { noticeBeforeBirth } from '../lib/before-birth.ts';
 import type { AppliedFaceChange } from '../lib/face-change.ts';
 import { regionCount } from '../lib/face-crop.ts';
@@ -14,7 +14,7 @@ import { execCommand } from '@ein/ui/signals';
 import { Dialog, DialogActions, TablerIcon } from '@ein/ui/components';
 
 /** The destination being confirmed; null when no dialog is up. */
-type Pending = DetachDestination['kind'] | null;
+type Pending = DetachDestination['kind'] | 'delete' | null;
 
 /** A move that went through: the faces as a face change can reconcile them, and the recordings. */
 export type EvidenceChange = AppliedFaceChange & { removedVoices: PersonVoice[] };
@@ -57,6 +57,8 @@ const pickedCount = (faces: PersonFace[], voices: PersonVoice[]): string => {
  * so the next recognition pass does not put them back. Faces and voices alike: the command takes
  * any detection that carries a person. With everything picked, "Not a person" is said of the person
  * themselves, and the other two are naming them or adding them to someone.
+ *
+ * Faces that are not faces at all can also be deleted (`face-remove`), as the viewer's bin does.
  */
 export function EvidenceSelectionBar({ faces, voices, total, named, onClear, onDetached, onDiscard, onDialog }: Props) {
   const [pending, setPending] = useState<Pending>(null);
@@ -92,8 +94,25 @@ export function EvidenceSelectionBar({ faces, voices, total, named, onClear, onD
     setTarget(null);
   };
 
+  const remove = async () => {
+    close();
+    setError(null);
+    setBusy(true);
+    try {
+      await deleteFaces(execCommand, faces.map((face) => face.facePath));
+      onClear();
+      onDetached({ removedFaces: faces, removedVoices: [], created: [] });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      onDetached(null);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const apply = async () => {
     if (!pending) return;
+    if (pending === 'delete') return await remove();
     const destination: DetachDestination = pending === 'person'
       ? { kind: 'person', path: target ?? '' }
       : pending === 'unassign'
@@ -141,6 +160,14 @@ export function EvidenceSelectionBar({ faces, voices, total, named, onClear, onD
       title: `${count}: not a person?`,
       body: 'They lose their identity and are locked, so recognition leaves them alone from now on. Nothing is deleted — this only says who they are not.',
     },
+    delete: {
+      title: `Delete ${count}?`,
+      body: `For what is not a face at all: ${faces.length === 1 ? 'its box is' : 'their boxes are'} deleted from the ${
+        faces.length === 1 ? 'photo' : 'photos'
+      }, which cannot be undone. ${faces.length === 1 ? 'The photo itself is' : 'The photos themselves are'} untouched.${
+        emptiesPerson ? ' The unidentified person goes too, with nothing left.' : ''
+      }`,
+    },
   };
 
   return (
@@ -178,6 +205,17 @@ export function EvidenceSelectionBar({ faces, voices, total, named, onClear, onD
             >
               Not a person
             </Button>
+            <Button
+              size='xs'
+              variant='light'
+              color='red'
+              leftSection={<TablerIcon name='trash' size={14} />}
+              title={voices.length > 0 ? 'Only faces can be deleted: unpick the recordings' : undefined}
+              onClick={() => setPending('delete')}
+              disabled={busy || voices.length > 0}
+            >
+              Not a face, delete
+            </Button>
             <Button size='xs' variant='subtle' color='gray' leftSection={<TablerIcon name='x' size={14} />} onClick={onClear} disabled={busy}>
               Clear
             </Button>
@@ -195,7 +233,7 @@ export function EvidenceSelectionBar({ faces, voices, total, named, onClear, onD
         opened={pending !== null}
         onClose={close}
         title={pending ? confirm[pending].title : ''}
-        icon={pending === 'unassign' ? 'user-x' : pending === 'person' ? 'arrow-right' : 'cut'}
+        icon={pending === 'delete' ? 'trash' : pending === 'unassign' ? 'user-x' : pending === 'person' ? 'arrow-right' : 'cut'}
         pattern='person'
         size='md'
         floating
@@ -219,8 +257,8 @@ export function EvidenceSelectionBar({ faces, voices, total, named, onClear, onD
         )}
         <DialogActions>
           <Button variant='default' onClick={close}>Cancel</Button>
-          <Button onClick={apply} disabled={pending === 'person' && !target}>
-            {pending === 'unassign' ? 'Unassign and lock' : pending === 'person' ? 'Move' : 'Split off'}
+          <Button color={pending === 'delete' ? 'red' : undefined} onClick={apply} disabled={pending === 'person' && !target}>
+            {pending === 'delete' ? 'Delete' : pending === 'unassign' ? 'Unassign and lock' : pending === 'person' ? 'Move' : 'Split off'}
           </Button>
         </DialogActions>
       </Dialog>

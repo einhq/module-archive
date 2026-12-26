@@ -1174,8 +1174,8 @@ it; on a video it takes `--at`, the second of the frame the box was drawn on, wh
 region's `atSeconds`, with an appearance of half a second either side and the crop cut from that
 frame. `face-set-box` updates stored geometry, regenerates its crop and, on a detection, deletes the
 embedding: the vector described the box the detector drew, so a moved face keeps its person and
-stops voting. `face-remove` recursively deletes one region and deletes its person only when
-that person is still unnamed and has neither another region nor a voice; if other regions remain,
+stops voting. `face-remove <face...>` recursively deletes regions and deletes a person they leave
+only when that person is still unnamed and has neither another region nor a voice; if other regions remain,
 a removed representative advances to one of them. `face-merge <face> --into <face>` makes two
 regions of one file that are the same face, such as an import's box and a detection too unlike it to
 be matched, one: the `--into` region stays with its box, vector and crop, and takes the other's
@@ -1280,6 +1280,15 @@ or ornaments, which look alike to the recogniser, do not gather into one. Cluste
 additionally fenced by mutual-kNN, a stricter `--cluster-threshold` for grouping than for
 voting, and `--max-cluster`, because clusters are single-link components: one weak edge
 chains two people together.
+
+`person-prune`, an administrator's, takes away the unidentified people that gate would not let start:
+those whose every region is below `CFG_FACE_MIN_CREATE_CONFIDENCE` and was placed by recognition.
+Their faces lose the person and are not locked, so they may still join somebody. Whoever has a voice,
+a face somebody placed, anything written on or linked to them, or a face the caller cannot reach (in
+a trash, or hidden) stays, and is counted by the reason. It only says who would go unless
+`--apply` is given. It reads everyone once, then works in batches under
+`withAssignLock` (`@archive/people/assign-lock`), which deciding a face or voice, naming and merging
+hold too, and looks at each person again before removing them; one that changed gets its faces back.
 
 **Nobody before their birth.** A person born after a photo was taken gets no vote on its faces
 in `assign-faces`, and `cluster-faces` drops such an assignment (`@archive/people/before-birth`,

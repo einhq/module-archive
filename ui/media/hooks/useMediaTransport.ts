@@ -39,7 +39,8 @@ export type MediaTransport = {
   toggle: () => void;
   seek: (seconds: number) => void;
   skip: (delta: number) => void;
-  startScrub: (seconds: number) => void;
+  /** `live` seeks as the drag goes, whatever `seekOnRelease` says: for a drag that places something on a frame. */
+  startScrub: (seconds: number, live?: boolean) => void;
   moveScrub: (seconds: number) => void;
   endScrub: () => void;
   /** A callback ref for the timeline, whose `--progress` (0–1) this keeps on the playhead. */
@@ -78,7 +79,7 @@ export function useMediaTransport(elRef: RefObject<HTMLMediaElement | null>, opt
   const optionsRef = useRef(options);
   optionsRef.current = options;
   const progressElRef = useRef<HTMLElement | null>(null);
-  const scrubRef = useRef<{ resume: boolean } | null>(null);
+  const scrubRef = useRef<{ resume: boolean; live: boolean } | null>(null);
   // The latest drag position not yet asked of the element, because a seek is still running or
   // because the drag seeks only where it ends.
   const pendingSeekRef = useRef<number | null>(null);
@@ -147,14 +148,14 @@ export function useMediaTransport(elRef: RefObject<HTMLMediaElement | null>, opt
     const bounded = clampTime(seconds, lengthOf(elRef.current));
     setPosition(bounded);
     paint(bounded);
-    if (optionsRef.current.seekOnRelease) pendingSeekRef.current = bounded;
+    if (optionsRef.current.seekOnRelease && !scrubRef.current?.live) pendingSeekRef.current = bounded;
     else requestSeek(bounded);
   }, [elRef, lengthOf, paint, requestSeek]);
 
-  const startScrub = useCallback((seconds: number) => {
+  const startScrub = useCallback((seconds: number, live = false) => {
     const el = elRef.current;
     if (!el) return;
-    const scrub = { resume: !el.paused };
+    const scrub = { resume: !el.paused, live };
     scrubRef.current = scrub;
     if (!el.paused) el.pause();
     setScrubbing(scrub);

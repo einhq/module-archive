@@ -29,7 +29,8 @@ import { type Command, NodeAccessDeniedError, NodeNotFoundError, withoutHidden }
 import { toText } from '@std/streams/to-text';
 import { type FaceEdge, propagateLabels } from '@archive/media/face-cluster';
 import { type Dims, displayDims, toPixels } from '@media/orientation';
-import { createUnnamedPerson, isUnnamed, type PersonNodeAttrs, releasePerson } from '@archive/people/person';
+import { withAssignLock } from '@archive/people/assign-lock';
+import { createUnnamedPerson, isPersonLeft, isUnnamed, type PersonNodeAttrs, releasePerson } from '@archive/people/person';
 import { type TakenAttrs, unbornAt } from '@archive/people/before-birth';
 import {
   FACE_EMBEDDING_TYPE,
@@ -144,24 +145,6 @@ type AssignResult = {
   reason: AssignReason;
 };
 
-/**
- * Process-wide lock around the find → decide → create → write sequence.
- *
- * Without it, two faces of the same new person processed concurrently both see
- * "no match" and each mint a person. Today the only caller runs on a
- * concurrency-1 queue worker, but that is a deployment detail that is expected
- * to change, and inline pipeline steps are already parallel. `#!ts` bins are
- * imported into the one Deno process and an aliased lib resolves to a single
- * module, so this really is process-wide.
- */
-let queue: Promise<unknown> = Promise.resolve();
-const withLock = <T>(fn: () => Promise<T>): Promise<T> => {
-  const run = queue.then(fn, fn);
-  // Keep the chain alive regardless of this call's outcome.
-  queue = run.then(() => {}, () => {});
-  return run;
-};
-
 const occ = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v !== 'null';
 
 const nowIso = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z');
@@ -241,7 +224,8 @@ const voteForPerson = async (
       barred: barred.size > 0 ? new Map([[faceId, barred]]) : undefined,
     });
     const winner = assignments.find((a) => a.faceId === faceId);
-    if (!winner) return undefined;
+    // Faces left with somebody who is gone give nobody to join.
+    if (!winner || !(await isPersonLeft(vfs, winner.personId))) return undefined;
     // Someone with a name has faces a person decided, and a face that is theirs lies near one of
     // them: one only near faces recognition gave them, dark or blurred ones alike, is not (EIN-2108).
     if (opts.namedOnly || !vouched.has(winner.personId)) {
@@ -505,7 +489,7 @@ export const assignFacesForFile = async (
     };
 
     try {
-      results.push(await withLock(decide));
+      results.push(await withAssignLock(decide));
     } catch (error) {
       if (await vanished(vfs, access, facePath, embeddingId, error)) continue;
       throw error;

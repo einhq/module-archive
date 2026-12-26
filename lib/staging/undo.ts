@@ -14,7 +14,7 @@ import type { GroupSnapshot, StagingUndoPlan } from '@archive/staging/api';
 import type { ShareLink, TrashRestoreResult } from '@ein/api';
 import { recordPaths } from '@archive/staging/duplicates';
 import type { Command } from '@ein/client';
-import { isAdmin, resolveDefaultOwnership, shq, verifyAccess } from '@ein/client';
+import { isAdmin, isHiddenMode, MODE_HIDDEN, resolveDefaultOwnership, shq, verifyAccess } from '@ein/client';
 import { basename, dirname } from '@std/path';
 import { type AutoAlbumMeta, COVER_LINK_NAME, freeLinkName, isMemberKey, linkSpec, memberKeyOf, toggleMembers } from '@archive/staging/auto-album';
 import { withAlbumLock } from '@archive/media/album-lock';
@@ -186,7 +186,20 @@ export const undoFiled = async (cmd: Command, plan: Extract<StagingUndoPlan, { k
   const moved = back.filter((_, i) => settled[i].status === 'fulfilled');
   stayed.push(...back.filter((_, i) => settled[i].status === 'rejected').map((move) => move.to));
   if (moved.length > 0) {
-    await vfs.updateEach(cmd.access, moved.map((move) => ({ ref: move.from, props: { mode: move.mode, gid: move.gid, acl: move.acl ?? [] } })));
+    // One filed into a hidden album was hidden there with what it holds. Its owner or an administrator
+    // shows it again; another's stays hidden, which is its owner's to change, and gets the rest back.
+    const nodes = new Map(back.flatMap((move, i) => {
+      const outcome = settled[i];
+      return outcome.status === 'fulfilled' ? [[move.id, outcome.value.node] as const] : [];
+    }));
+    const hid = moved.filter((move) => !isHiddenMode(move.mode) && isHiddenMode(nodes.get(move.id)!.props.mode));
+    const mine = hid.filter((move) => isAdmin(cmd.access) || nodes.get(move.id)!.props.uid === cmd.access.uid);
+    if (mine.length > 0) await cmd.execute(`access-set ${mine.map((move) => shq(move.from)).join(' ')} --unhide`);
+    const others = new Set(hid.filter((move) => !mine.includes(move)).map((move) => move.id));
+    await vfs.updateEach(
+      cmd.access,
+      moved.map((move) => ({ ref: move.from, props: { mode: move.mode | (others.has(move.id) ? MODE_HIDDEN : 0), gid: move.gid, acl: move.acl ?? [] } })),
+    );
   }
   for (const move of moved) now.set(move.id, move.from);
 

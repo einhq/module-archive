@@ -209,6 +209,32 @@ Deno.test({
       const res = await client.execJson<Summary>('cluster-faces --create-people');
       assertEquals([res.created, res.clusterTagged], [1, 3]);
     });
+
+    await t.step('a hidden person is given their faces all the same', async () => {
+      const path = (await vfs.resolveId(ADMIN_ACCESS, personId))[0].vfsAbsPath;
+      const fresh = await seedFace('veiled', near(DIR_A, 8));
+      await client.exec(`access-set ${path} --hide --no-recursive`);
+      assertEquals((await client.execJson<Summary>('cluster-faces')).written, 1);
+      assertEquals((await attrsOf(fresh)).personId, personId);
+    });
+
+    await t.step('a person taken away while the graph is read is given no face', async () => {
+      const fresh = await seedFace('gone', near(DIR_A, 9));
+      const path = (await vfs.resolveId(ADMIN_ACCESS, personId))[0].vfsAbsPath;
+      const { findAllPairs } = vfs;
+      vfs.findAllPairs = async (...args) => {
+        const pairs = await findAllPairs.apply(vfs, args);
+        await vfs.unlink(ADMIN_ACCESS, path, `${PEOPLE_ROOT}/unknown`, { recursive: true });
+        return pairs;
+      };
+      try {
+        const res = await client.execJson<Summary>('cluster-faces');
+        assertEquals(res.written, 0);
+      } finally {
+        vfs.findAllPairs = findAllPairs;
+      }
+      assertEquals((await attrsOf(fresh)).personId ?? null, null);
+    });
   } finally {
     await client.close();
     await testCtx.teardown();

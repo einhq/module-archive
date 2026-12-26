@@ -184,7 +184,8 @@ function Groups<T>({ grouping, loadingLabel, noun, ungrouped, keyOf, selection, 
 /**
  * One unidentified person, all of them: who they are at the top, then every face and every
  * recording they are heard in, each one pickable, and what to do with the picked ones at the foot —
- * split them off as someone new, move them to someone, or say they are not a person.
+ * split them off as someone new, move them to someone, say they are not a person, or delete what is
+ * not a face.
  *
  * The overview shows four glimpses, which is a preview and not evidence — recognition can fuse two
  * people on a single weak edge, and four thumbnails will never show it. So the evidence is all here,
@@ -317,6 +318,12 @@ export function UnknownPersonModal({ person, named, onClose, onName, onMerge, on
     const removedFaces = change.removedFaces.map((face) => face.facePath);
     const removedVoices = change.removedVoices.map((voice) => voice.voicePath);
     const removed = new Set(removedFaces);
+    // Their last face deleted, the person is gone too.
+    if (removed.size + removedVoices.length >= faceCount + voiceCount) {
+      onFacesChanged?.(null);
+      close();
+      return;
+    }
     removeFaces(removedFaces);
     removeVoices(removedVoices);
     selection.remove([...removedFaces, ...removedVoices]);

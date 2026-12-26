@@ -155,6 +155,23 @@ export type DiscardResult = {
   dryRun: boolean;
 };
 
+/**
+ * `person-prune`: of the `unnamed` people, how many were removed for having no face of
+ * `minConfidence`, and how many `faces` that left without a person; how many would be, unless
+ * `applied`. `kept` counts those with only such faces that stay: one somebody `placed`, a `voice`,
+ * something written on or linked to them (`described`), a face the caller cannot reach
+ * (`unreached`), in a trash or hidden, or who `changed` during the run.
+ */
+export type PruneResult = {
+  minConfidence: number;
+  unnamed: number;
+  removed: number;
+  faces: number;
+  kept: { placed: number; voice: number; described: number; unreached: number; changed: number };
+  failed: { person: string; error: string }[];
+  applied: boolean;
+};
+
 /** One way of reaching a person — an address, a phone number, a handle. */
 export type PersonContact = { type: string; data: string };
 

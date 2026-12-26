@@ -64,6 +64,13 @@ export async function detachFromPerson(exec: Exec, paths: string[], destination:
   return target;
 }
 
+/** Not a face at all: delete the regions themselves (`face-remove`), and with their last one an unidentified person. */
+export async function deleteFaces(exec: Exec, paths: string[]): Promise<void> {
+  for (let i = 0; i < paths.length; i += DETACH_CHUNK) {
+    await exec(`face-remove ${paths.slice(i, i + DETACH_CHUNK).map(shq).join(' ')}`);
+  }
+}
+
 /** Where `person-detach --rematch` placed one face; `person` is null when it stayed unassigned. */
 export type RematchedFace = {
   facePath: string;

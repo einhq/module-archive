@@ -1,0 +1,349 @@
+#!ts
+/**
+ * person-prune — take away the unidentified people no face is sure enough to have started.
+ *
+ * A face starts an unidentified person only when the detector is at least
+ * CFG_FACE_MIN_CREATE_CONFIDENCE sure of it. This takes away the ones whose every face is below that:
+ * blurs, hands, ornaments and bystanders, which go on collecting faces like theirs. Their faces stay
+ * where they are, without a person and not locked, so they may still join somebody; `person-discard`
+ * is for what is no person at all.
+ *
+ * Kept: anyone with a name, with a voice, with a face or box somebody placed, with anything somebody
+ * wrote on or linked to them, and with a face the caller cannot reach, in a trash or hidden, which
+ * would be left pointing at a person who is gone.
+ *
+ * Says what it would do unless `--apply` is given.
+ *
+ * Everyone is read once and decided on that. They are then taken in batches under the lock faces are
+ * assigned and people named and merged under, and looked at once more between their faces being let go
+ * and their removal: one that changed since is given them back and stays. A run that was stopped is
+ * run again; one killed in the middle of a batch leaves people without faces, which
+ * `person-fixup --delete-orphans` removes.
+ */
+import type { AttrCondition, CmdReturn, Command } from '@ein/client';
+import { ADMIN_ACCESS, collectUnknownFlags, NodeNotFoundError, parseArgs, reportUnknownFlags } from '@ein/client';
+import { dirname } from '@std/path';
+import { DEFAULT_ASSIGN_OPTIONS } from '@archive/media/face-assign';
+import { MACHINE_SOURCES, REGION_TYPE, type RegionAttrs } from '@archive/media/regions';
+import { withAssignLock } from '@archive/people/assign-lock';
+import { EVENTS_DIR } from '@archive/people/events';
+import { isPersonLeft, isUnnamed, isWrittenOn, moveSeenSpeaking, type PersonNodeAttrs, UNKNOWN_ROOT } from '@archive/people/person';
+import type { PruneResult } from '@archive/people/api';
+
+const QUERY_LIMIT = 500000;
+/** What a batch costs in reads hardly grows with its size, and recognition waits for a batch at most. */
+const BATCH = 500;
+const PROGRESS_EVERY = 5000;
+
+/** Why a write under the lock is refused: somebody or something decided otherwise since everyone was read. */
+class Changed extends Error {}
+
+type Kept = keyof PruneResult['kept'];
+type Person = { id: string; path: string };
+type Face = { path: string; attrs: RegionAttrs };
+
+/** What a person holds: all their regions, those below the limit, those of them recognition placed, and their voices. */
+type Holdings = { regions: number; unsure: number; automatic: number; voices: number };
+
+/** A face that is gone, its file detected again say, is a change too. */
+const isChanged = (error: unknown): boolean => error instanceof Changed || error instanceof NodeNotFoundError;
+
+const personPrune = async (cmd: Command): CmdReturn => {
+  const unknown: string[] = [];
+  const flags = parseArgs(cmd.args, {
+    boolean: ['apply', 'verbose'],
+    alias: { v: 'verbose' },
+    unknown: collectUnknownFlags(unknown),
+  });
+  if (await reportUnknownFlags(cmd, unknown)) return 1;
+  // Taken for a limit on who goes, an argument passed over would take everyone.
+  if (flags._.length > 0) {
+    await cmd.writeError(`person-prune: takes no argument, was given '${flags._[0]}'\n`);
+    return 1;
+  }
+
+  const setConfidence = parseFloat(cmd.env.CFG_FACE_MIN_CREATE_CONFIDENCE ?? '');
+  const minConfidence = Number.isFinite(setConfidence) ? setConfidence : DEFAULT_ASSIGN_OPTIONS.minCreateConfidence;
+  if (!(minConfidence > 0 && minConfidence <= 1)) {
+    await cmd.writeError(`person-prune: CFG_FACE_MIN_CREATE_CONFIDENCE is ${minConfidence}, not a number above 0 and at most 1\n`);
+    return 1;
+  }
+
+  const { vfs } = cmd.sys;
+  const access = cmd.access;
+  const apply = !!flags.apply;
+  const verbose = !!flags.verbose && !cmd.json;
+
+  // Conditions compare as text, which orders decimals between 0 and 1 as numbers do. A region
+  // without a confidence is not below the limit.
+  const unsure: AttrCondition[] = [{ ref: 'confidence', op: 'lt', value: String(minConfidence) }];
+  const automatic: AttrCondition[] = [
+    ...unsure,
+    { ref: 'personSource', op: 'in', value: [...MACHINE_SOURCES] },
+    { ref: 'assignLocked', op: 'ne', value: true },
+  ];
+
+  /**
+   * The holdings of everyone, or of `ids`. Counted with administrative access, so that what the
+   * caller does not see, hidden or in a trash, counts too.
+   */
+  const holdings = async (ids?: string[]): Promise<Map<string, Holdings>> => {
+    const held = new Map<string, Holdings>();
+    const whose: AttrCondition = ids ? { ref: 'personId', op: 'in', value: ids } : { ref: 'personId', op: 'exists' };
+    const regions = await vfs.aggregate(ADMIN_ACCESS, { types: [REGION_TYPE], where: [whose], group: [{ ref: 'personId' }], counts: { unsure, automatic } });
+    for (const { key, count, counts } of regions) held.set(key[0], { regions: count, unsure: counts?.unsure ?? 0, automatic: counts?.automatic ?? 0, voices: 0 });
+    const voices = await vfs.aggregate(ADMIN_ACCESS, {
+      types: ['embedding'],
+      where: [{ ref: 'embeddingType', op: 'eq', value: 'voice' }, whose],
+      group: [{ ref: 'personId' }],
+    });
+    for (const { key, count } of voices) held.set(key[0], { ...(held.get(key[0]) ?? { regions: 0, unsure: 0, automatic: 0 }), voices: count });
+    return held;
+  };
+  const allUnsure = (held: Holdings | undefined): held is Holdings => held !== undefined && held.regions > 0 && held.unsure === held.regions;
+
+  /** Those of `people` somebody wrote something on, put something under or linked to, and those with an events folder. */
+  const describedAmong = async (people: Person[]): Promise<{ described: Set<string>; eventsOf: Set<string> }> => {
+    const described = new Set<string>();
+    const nodes = await vfs.getNodesByIds<PersonNodeAttrs>(ADMIN_ACCESS, people.map((person) => person.id));
+    for (const { id, path } of people) {
+      const node = nodes.get(id);
+      if (node && isWrittenOn(path, node.attrs)) described.add(id);
+    }
+    const ownerOf = new Map<string, string>();
+    for (const [id, children] of await vfs.getChildLinksByIds(ADMIN_ACCESS, people.map((person) => person.id))) {
+      for (const child of children) {
+        if (child.name === EVENTS_DIR) ownerOf.set(child.id, id);
+        else described.add(id);
+      }
+    }
+    for (const [id, events] of await vfs.getChildLinksByIds(ADMIN_ACCESS, [...ownerOf.keys()])) if (events.length > 0) described.add(ownerOf.get(id)!);
+    // One filed somewhere else too would stay there, without a face.
+    for (const [id, parents] of await vfs.getParentLinksByIds(ADMIN_ACCESS, people.map((person) => person.id))) if (parents.length > 1) described.add(id);
+    const byPath = new Map(people.map((person) => [person.path, person.id]));
+    for (const link of await vfs.findLinks(ADMIN_ACCESS, [...byPath.keys()])) {
+      const id = byPath.get(link.target);
+      if (id) described.add(id);
+    }
+    return { described, eventsOf: new Set(ownerOf.values()) };
+  };
+
+  const result: PruneResult = {
+    minConfidence,
+    unnamed: 0,
+    removed: 0,
+    faces: 0,
+    kept: { placed: 0, voice: 0, described: 0, unreached: 0, changed: 0 },
+    failed: [],
+    applied: apply,
+  };
+  const keep = async (person: Person, why: Kept) => {
+    result.kept[why]++;
+    // Which person has a face out of reach would say who is in a hidden picture.
+    if (verbose && why !== 'unreached') await cmd.writeLn(`kept ${person.path} (${why})`);
+  };
+  const fail = (person: Person, error: unknown) => {
+    result.failed.push({ person: person.path, error: error instanceof Error ? error.message : String(error) });
+  };
+
+  /** Give a person who stays after all the faces they were let go of, but for one somebody decided on since. */
+  const giveBack = async (person: Person, faces: Iterable<Face>): Promise<void> => {
+    for (const { path, attrs } of faces) {
+      const [outcome] = await vfs.updateMany<RegionAttrs>(access, [path], {
+        follow: false,
+        attrs: {
+          personId: attrs.personId,
+          personSource: attrs.personSource,
+          personConfidence: attrs.personConfidence,
+          personAssignedAt: attrs.personAssignedAt,
+        },
+        guard: (node) => {
+          const { personId, assignLocked } = node.attrs as RegionAttrs;
+          if (personId || assignLocked) throw new Changed();
+        },
+      });
+      if (outcome.status === 'rejected' && !isChanged(outcome.reason)) fail(person, outcome.reason);
+    }
+  };
+
+  /** Let go of the faces of `people` and remove them: those `gone`, those `tidied` away by something else, and those who `changed` and stay. */
+  const remove = async (people: Person[], facesOf: ReadonlyMap<string, ReadonlyMap<string, Face>>): Promise<{ gone: Person[]; tidied: Person[]; changed: Person[] }> => {
+    const faces = people.flatMap((person) => [...facesOf.get(person.id)!].map(([id, face]) => ({ person, id, face })));
+    const personOf = new Map(faces.map(({ id, person }) => [id, person.id]));
+    const cleared = await vfs.updateMany<RegionAttrs>(access, faces.map(({ face }) => face.path), {
+      follow: false,
+      attrs: { personId: null, personSource: null, personConfidence: null, personAssignedAt: null },
+      guard: ({ id, attrs }) => {
+        const { personId, personSource, confidence, assignLocked } = attrs as RegionAttrs;
+        const letsGo = personId === personOf.get(id) && MACHINE_SOURCES.has(personSource ?? '') && !assignLocked && confidence !== undefined && confidence < minConfidence;
+        if (!letsGo) throw new Changed();
+      },
+    });
+    const letGo = new Map<string, Face[]>(people.map((person) => [person.id, []]));
+    const staying = new Map<string, unknown>();
+    for (const [i, outcome] of cleared.entries()) {
+      const { person, face } = faces[i];
+      if (outcome.status === 'fulfilled') letGo.get(person.id)!.push(face);
+      else staying.set(person.id, outcome.reason);
+    }
+
+    const gone: Person[] = [];
+    const changed: Person[] = [];
+    try {
+      // Not everything that gives somebody a face, a voice or a name takes the lock.
+      const nodes = await vfs.getNodesByIds<PersonNodeAttrs>(ADMIN_ACCESS, people.map((person) => person.id));
+      const held = await holdings(people.map((person) => person.id));
+      const { described, eventsOf } = await describedAmong(people);
+      for (const person of people) {
+        if (staying.has(person.id)) continue;
+        if (!isUnnamed(nodes.get(person.id)?.attrs) || held.has(person.id) || described.has(person.id)) staying.set(person.id, new Changed());
+      }
+
+      // The empty events folder first and nothing recursively, so that whoever is given something now is refused.
+      const leaving = people.filter((person) => !staying.has(person.id));
+      const folders = leaving.filter((person) => eventsOf.has(person.id));
+      const emptied = await vfs.unlinkMany(access, folders.map((person) => `${person.path}/${EVENTS_DIR}`));
+      for (const [i, outcome] of emptied.entries()) if (outcome.status === 'rejected') staying.set(folders[i].id, outcome.reason);
+      const last = leaving.filter((person) => !staying.has(person.id));
+      for (const [i, outcome] of (await vfs.unlinkMany(access, last.map((person) => person.path))).entries()) {
+        if (outcome.status === 'fulfilled') {
+          gone.push(last[i]);
+          continue;
+        }
+        staying.set(last[i].id, outcome.reason);
+        await vfs.ensure(access, 'directory', last[i].path, EVENTS_DIR).catch(() => {});
+      }
+    } catch (error) {
+      const went = new Set(gone);
+      for (const person of people) if (!went.has(person) && !staying.has(person.id)) staying.set(person.id, error);
+    }
+
+    const tidied: Person[] = [];
+    for (const person of people) {
+      if (!staying.has(person.id)) continue;
+      const why = staying.get(person.id);
+      try {
+        // Emptied of faces, or merged before their batch, they may be gone another way: nobody to give a face back to.
+        if (!(await isPersonLeft(vfs, person.id))) {
+          tidied.push(person);
+          continue;
+        }
+        await giveBack(person, letGo.get(person.id)!);
+      } catch (error) {
+        fail(person, error);
+        continue;
+      }
+      if (isChanged(why)) changed.push(person);
+      else fail(person, why);
+    }
+    return { gone, tidied, changed };
+  };
+
+  let voicesFailed = false;
+  /** Clear the lip-sync matches that name people who are gone. */
+  const forgetSeenSpeaking = async (people: Person[]): Promise<void> => {
+    if (people.length === 0) return;
+    try {
+      const seen = await vfs.aggregate(ADMIN_ACCESS, {
+        types: ['embedding'],
+        where: [{ ref: 'embeddingType', op: 'eq', value: 'voice' }, { ref: 'asdPersonId', op: 'in', value: people.map((person) => person.id) }],
+        group: [{ ref: 'asdPersonId' }],
+      });
+      for (const { key } of seen) await moveSeenSpeaking(vfs, access, key[0], null);
+    } catch (error) {
+      voicesFailed = true;
+      await cmd.writeError(`person-prune: voices seen speaking as somebody removed: ${error instanceof Error ? error.message : String(error)}\n`);
+    }
+  };
+
+  const unnamed = await vfs.query(access, { types: ['person'], where: [{ ref: 'unnamed', op: 'exists' }], limit: QUERY_LIMIT });
+  result.unnamed = unnamed.length;
+  const everyone = await holdings();
+  const candidates = unnamed
+    .filter((person) => isUnnamed(person.node.attrs as PersonNodeAttrs) && dirname(person.absPath) === UNKNOWN_ROOT && allUnsure(everyone.get(person.id)))
+    .map((person): Person => ({ id: person.id, path: person.absPath }));
+
+  const facesOf = new Map<string, Map<string, Face>>(candidates.map((person) => [person.id, new Map()]));
+  if (candidates.length > 0) {
+    const faces = await vfs.query(access, {
+      types: [REGION_TYPE],
+      where: [{ ref: 'personId', op: 'in', value: [...facesOf.keys()] }],
+      limit: QUERY_LIMIT,
+    });
+    // A face of a file in several albums is one face at several paths.
+    for (const { id, absPath, node } of faces) {
+      const attrs = node.attrs as RegionAttrs;
+      facesOf.get(attrs.personId ?? '')?.set(id, { path: absPath, attrs });
+    }
+  }
+  const { described } = await describedAmong(candidates);
+  const going: Person[] = [];
+  for (const person of candidates) {
+    const { regions, automatic, voices } = everyone.get(person.id)!;
+    if (voices > 0) await keep(person, 'voice');
+    else if (automatic < regions) await keep(person, 'placed');
+    else if (described.has(person.id)) await keep(person, 'described');
+    else if (facesOf.get(person.id)!.size < regions) await keep(person, 'unreached');
+    else going.push(person);
+  }
+
+  const count = async (people: Person[]) => {
+    for (const person of people) {
+      const faces = facesOf.get(person.id)!.size;
+      result.removed++;
+      result.faces += faces;
+      if (verbose) await cmd.writeLn(`${apply ? 'removed' : 'would remove'} ${person.path} (${faces} ${faces === 1 ? 'face' : 'faces'})`);
+    }
+  };
+  if (!apply) await count(going);
+  for (let at = 0; apply && at < going.length && !cmd.interrupted; at += BATCH) {
+    const { gone, tidied, changed } = await withAssignLock(() => remove(going.slice(at, at + BATCH), facesOf));
+    // Before anything is written out, which fails when nobody reads it any more.
+    await forgetSeenSpeaking([...gone, ...tidied]);
+    await count(gone);
+    for (const person of changed) await keep(person, 'changed');
+    const done = Math.min(at + BATCH, going.length);
+    if (!cmd.json && done % PROGRESS_EVERY === 0) await cmd.writeLn(`${done} of ${going.length} people looked at, ${result.removed} removed`);
+  }
+
+  if (cmd.json) await cmd.writeJSON(result satisfies PruneResult);
+  else {
+    for (const { person, error } of result.failed) await cmd.writeError(`person-prune: ${person}: ${error}\n`);
+    const { removed, faces, kept } = result;
+    await cmd.writeLn(
+      `${apply ? 'removed' : 'would remove'} ${removed} of ${result.unnamed} unidentified people with no face of confidence ${minConfidence}, ` +
+        `leaving ${faces} ${faces === 1 ? 'face' : 'faces'} without a person${apply ? '' : ' (nothing written: --apply writes)'}`,
+    );
+    const why: [number, string][] = [
+      [kept.placed, 'with a face somebody placed'],
+      [kept.voice, 'with a voice'],
+      [kept.described, 'with something written on or linked to them'],
+      [kept.unreached, 'with a face out of reach'],
+      [kept.changed, 'who changed meanwhile'],
+    ];
+    const reasons = why.filter(([count]) => count > 0).map(([count, reason]) => `${count} ${reason}`);
+    if (reasons.length > 0) await cmd.writeLn(`kept ${reasons.join(', ')}`);
+  }
+  if (cmd.interrupted) return 130;
+  return result.failed.length > 0 || voicesFailed ? 1 : 0;
+};
+
+personPrune.spec = {
+  name: 'person-prune',
+  effect: 'read' as const,
+  admin: true,
+  description: 'Take away the unidentified people whose every face the detector was too unsure of to start a person, and leave those faces without a person',
+  args: [],
+  flags: [
+    { name: 'apply', writes: true, type: 'bool' as const, description: 'take them away; without it the command only says who would go' },
+    { name: 'verbose', type: 'bool' as const, description: 'print each person who goes, or would go, and each one kept' },
+  ],
+  examples: [
+    'person-prune',
+    'person-prune --apply',
+  ],
+  returns:
+    'how many unidentified people went, or would go, and how many faces that leaves without a person, and how many with only such faces were kept: for a face somebody placed, a voice, something written on or linked to them, or a face out of reach (in a trash, say), or for having changed meanwhile; exits 1 when one could not be removed.',
+};
+
+export default personPrune;

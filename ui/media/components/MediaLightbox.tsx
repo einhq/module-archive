@@ -460,6 +460,7 @@ const LIGHTBOX_SHORTCUTS = [
   { keys: 't', label: 'Show or hide the text in the picture' },
   { keys: 's', label: 'Favourite or unfavourite' },
   { keys: '+', label: 'Zoom in' },
+  { keys: '=', label: 'Zoom in' },
   { keys: '-', label: 'Zoom out' },
   { keys: '0', label: 'Fit the picture' },
   { keys: 'Esc', label: 'Close' },
@@ -752,7 +753,7 @@ export function MediaLightbox() {
   // One `media-details` read for the whole lightbox: the sidebar and the face overlay draw
   // from the same response, and the overlay needs it whether the sidebar is open or not.
   const detailsResult = useMediaDetails(media?.path, albumMedia?.stackAlbumPath);
-  const { details, detailsPath, refetch, setOrientation, orienting, setText, setTranscript } = detailsResult;
+  const { details, detailsPath, refetch, setOrientation, orienting, setText, setTranscript, setChapters } = detailsResult;
   const canEdit = details?.ownership !== undefined && canWrite(details.ownership, access);
   // Only this file's details: straight after a swipe `details` still describes the previous one,
   // whose faces would be drawn over the new picture, and whose state would be taken for this one's,
@@ -804,6 +805,7 @@ export function MediaLightbox() {
   // whoever may write the file. One with no transcript yet gets its first lines there.
   const mayWriteSubtitles = withDetails && (media?.type === 'video' || media?.type === 'audio') && currentDetails !== null && !currentDetails.undecodable && canEdit;
   const [editingSubtitles, setEditingSubtitles] = useState(false);
+  const mayEditChapters = media?.type === 'video' && currentDetails !== null && !currentDetails.undecodable && canEdit;
   const saveSubtitles = useCallback(async (edit: TranscriptEdit) => {
     await setTranscript(edit);
     setEditingSubtitles(false);
@@ -3153,6 +3155,7 @@ export function MediaLightbox() {
                       ? { language: currentDetails.transcriptLanguage, speakers: currentDetails.speakers, clearedTurns: currentDetails.clearedTurns }
                       : undefined}
                     chapters={currentDetails?.chapters}
+                    onEditChapters={mayEditChapters ? setChapters : undefined}
                     // The sheet's hash is in its URL: one made again under the same name would be served
                     // from the cache for an hour, and read with the new one's geometry.
                     storyboard={currentDetails?.storyboard

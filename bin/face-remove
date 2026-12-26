@@ -1,5 +1,5 @@
 #!ts
-/** Remove one region and clean up its now-empty unnamed person. */
+/** Remove regions and clean up the unnamed people left holding nothing. */
 import type { CmdReturn, Command } from '@ein/client';
 import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
 import { dirname, resolve } from '@std/path';
@@ -13,43 +13,62 @@ const faceRemove = async (cmd: Command): CmdReturn => {
   const flags = parseArgs(cmd.args, { unknown: collectUnknownFlags(unknown) });
   if (await reportUnknownFlags(cmd, unknown)) return 1;
 
-  const facePath = flags._.length > 0 ? resolve(cmd.cwd, String(flags._[0])) : '';
-  if (!imageOfRegion(facePath)) {
-    await cmd.writeError('face-remove: expected a region path directly below an image regions directory\n');
+  const facePaths = flags._.map((arg) => resolve(cmd.cwd, String(arg)));
+  if (facePaths.length === 0) {
+    await cmd.writeError('face-remove: usage: face-remove <face...>\n');
     return 1;
   }
 
   const vfs = cmd.sys.vfs;
   const access = cmd.access;
-  const face = await vfs.get<FaceAttrs>(access, facePath, { follow: false }).catch(() => undefined);
-  if (!face || face.type !== REGION_TYPE) {
-    await cmd.writeError(`face-remove: ${facePath}: not a region\n`);
-    return 1;
+  const removed: { faceId: string; facePath: string; personId: string | null }[] = [];
+  const failed: { facePath: string; error: string }[] = [];
+  /** The ids of the faces each person lost, by that person's id. */
+  const left = new Map<string, Set<string>>();
+
+  for (const facePath of new Set(facePaths)) {
+    try {
+      if (!imageOfRegion(facePath)) throw new Error('expected a region path directly below an image regions directory');
+      const face = await vfs.get<FaceAttrs>(access, facePath, { follow: false }).catch(() => undefined);
+      if (!face || face.type !== REGION_TYPE) throw new Error('not a region');
+      await vfs.unlink(access, facePath, dirname(facePath), { recursive: true });
+      const personId = face.attrs.personId ?? null;
+      removed.push({ faceId: face.id, facePath, personId });
+      if (personId) left.set(personId, (left.get(personId) ?? new Set()).add(face.id));
+    } catch (error) {
+      failed.push({ facePath, error: error instanceof Error ? error.message : String(error) });
+    }
   }
 
-  await vfs.unlink(access, facePath, dirname(facePath), { recursive: true });
+  // Once per person, after all their faces are gone.
+  const removedPeople: string[] = [];
+  for (const [personId, gone] of left) {
+    const released = await releasePerson(vfs, access, personId, gone);
+    if (released.personRemoved && released.personPath) removedPeople.push(released.personPath);
+  }
 
-  const personId = face.attrs.personId;
-  const { personPath, personRemoved, representativeChanged } = personId
-    ? await releasePerson(vfs, access, personId, new Set([face.id]))
-    : { personPath: null, personRemoved: false, representativeChanged: false };
-
-  const result = { faceId: face.id, facePath, personId: personId ?? null, personPath, personRemoved, representativeChanged };
-  if (cmd.json) await cmd.writeJSON(result);
-  else await cmd.writeLn(`Removed ${facePath}${personRemoved ? ` and empty unnamed person ${personPath}` : ''}`);
-  return 0;
+  // On stderr with --json too: it is what the Web UI shows of a refusal.
+  for (const failure of failed) await cmd.writeError(`face-remove: ${failure.facePath}: ${failure.error}\n`);
+  const ok = failed.length === 0;
+  if (cmd.json) {
+    await cmd.writeJSON({ ok, removed, removedPeople, failed });
+    return ok ? 0 : 1;
+  }
+  for (const { facePath } of removed) await cmd.writeLn(`removed ${facePath}`);
+  for (const path of removedPeople) await cmd.writeLn(`removed empty unnamed person ${path}`);
+  return ok ? 0 : 1;
 };
 
 faceRemove.spec = {
   name: 'face-remove',
   effect: 'write' as const,
-  description: "Remove a face and its person when it was the person's only unidentified face",
-  args: [{ name: 'face', type: 'path' as const, description: 'VFS path to a region' }],
+  description: 'Remove faces, and the unidentified people left with none',
+  args: [{ name: 'face...', type: 'path' as const, description: 'regions, e.g. /albums/x.jpg/regions/face-0' }],
   flags: [],
   examples: [
     'face-remove /archive/albums/Exempelalbum_2019/files/IMG_0007.jpg/regions/face-1',
   ],
-  returns: 'nothing; the face is removed.',
+  returns: 'which faces were removed, the unidentified people removed with them, and the faces refused.',
 };
 
 export default faceRemove;

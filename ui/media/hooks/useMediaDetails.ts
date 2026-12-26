@@ -39,6 +39,8 @@ export type UseMediaDetailsResult = {
   loading: boolean;
   error: Error | null;
   refetch: () => Promise<void>;
+  /** Sets a video's cuts by hand: removes the one at `remove`, adds one at `add`, in seconds. */
+  setChapters: (edit: { add?: number; remove?: number }) => Promise<void>;
   addComment: (text: string) => Promise<void>;
   removeComment: (slug: string) => Promise<void>;
   /** Writes the hand-written description. Empty text clears it. */
@@ -232,6 +234,13 @@ export function useMediaDetails(path: string | undefined, albumPath?: string): U
     await fetchDetails();
   }, [path, fetchDetails]);
 
+  const setChapters = useCallback(async ({ add, remove }: { add?: number; remove?: number }) => {
+    if (!path) return;
+    const flags = [remove === undefined ? '' : ` --remove ${remove.toFixed(3)}`, add === undefined ? '' : ` --add ${add.toFixed(3)}`].join('');
+    await execCommand(`file-set-chapters ${shq(path)}${flags}`);
+    await fetchDetails();
+  }, [path, fetchDetails]);
+
   const setDescription = useCallback(async (text: string) => {
     if (!path) return;
     await execCommand(`file-set-description ${shq(path)} --text -`, { stdin: text });
@@ -247,6 +256,7 @@ export function useMediaDetails(path: string | undefined, albumPath?: string): U
     loading,
     error,
     refetch,
+    setChapters,
     addComment,
     removeComment,
     setDescription,

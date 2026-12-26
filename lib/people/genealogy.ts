@@ -184,19 +184,24 @@ export type RelationEntry = {
   to?: string;
 };
 
+type RelationChild = { name: string; node: { props: { softlink?: string }; attrs: RelationAttrs } };
+
+/** The relations the links listed in `dirPath` hold. */
+export const relationEntries = (dirPath: string, children: RelationChild[]): RelationEntry[] =>
+  children.map((c) => ({
+    name: c.name,
+    linkPath: `${dirPath}/${c.name}`,
+    target: c.node.props.softlink ?? '',
+    kind: c.node.attrs.relation?.kind,
+    from: c.node.attrs.relation?.from,
+    to: c.node.attrs.relation?.to,
+  }));
+
 /** Read one relation dir (parents/children/partners); [] if absent. */
 export const readRelationDir = async (vfs: Vfs, access: Access, person: string, dir: string): Promise<RelationEntry[]> => {
   const dirPath = `${person}/${dir}`;
   try {
-    const children = await vfs.children<RelationAttrs>(access, dirPath, { follow: false });
-    return children.map((c) => ({
-      name: c.name,
-      linkPath: `${dirPath}/${c.name}`,
-      target: c.node.props.softlink ?? '',
-      kind: c.node.attrs.relation?.kind,
-      from: c.node.attrs.relation?.from,
-      to: c.node.attrs.relation?.to,
-    }));
+    return relationEntries(dirPath, await vfs.children<RelationAttrs>(access, dirPath, { follow: false }));
   } catch {
     return [];
   }
@@ -204,11 +209,17 @@ export const readRelationDir = async (vfs: Vfs, access: Access, person: string, 
 
 // ---------- graph ----------
 
-export type Ctx = { vfs: Vfs; access: Access; genderCache: Map<string, PersonGender> };
+export type Ctx = {
+  vfs: Vfs;
+  access: Access;
+  genderCache: Map<string, PersonGender>;
+  /** The parents of people the caller has read already, by person; anyone else's are read when asked for. */
+  parentsRead?: ReadonlyMap<string, RelationEntry[]>;
+};
 export const makeCtx = (vfs: Vfs, access: Access): Ctx => ({ vfs, access, genderCache: new Map() });
 
 const targets = async (ctx: Ctx, person: string, dir: string): Promise<{ path: string; kind?: string }[]> => {
-  const entries = await readRelationDir(ctx.vfs, ctx.access, person, dir);
+  const entries = (dir === PARENTS_DIR ? ctx.parentsRead?.get(person) : undefined) ?? await readRelationDir(ctx.vfs, ctx.access, person, dir);
   return entries.filter((e) => e.target).map((e) => ({ path: e.target, kind: e.kind }));
 };
 export const getParents = (ctx: Ctx, p: string) => targets(ctx, p, PARENTS_DIR);
