@@ -8,8 +8,8 @@
  * to the trash as one batch, which `trash restore <batch>` brings back.
  */
 
-import type { Command, NodeProps } from '@ein/client';
-import { shq, verifyAccess } from '@ein/client';
+import type { Command, Node, NodeProps } from '@ein/client';
+import { ADMIN_ACCESS, commentAccess, isLinkUid, shq, verifyAccess, VISITOR_ATTRS_ATTR } from '@ein/client';
 import { COVER_LINK_NAME, isTrashPath } from '@ein/paths';
 import type { StarEntry, TrashEntry, TrashPutResult } from '@ein/api';
 import { basename, dirname } from '@std/path';
@@ -39,6 +39,12 @@ export const PEOPLE_DIR = 'people';
 
 /** `<file>/comments/<slug>`: a comment on the file, its author the node's owner. */
 export const COMMENTS_DIR = 'comments';
+
+/** What a comment's body is; it lies on the `db` tier. */
+const COMMENT_MIMETYPE = 'text/markdown';
+
+/** The attr of a node that keeps its own access whatever is given to what it is in. */
+const PINNED_ATTR = 'accessPinned';
 
 /** An imported album's lone child that holds its members. */
 const FILES_DIR = 'files';
@@ -337,18 +343,51 @@ const planPeople = (cmd: Command, keep: MergeFile, drops: MergeFile[]): Step[] =
   return steps;
 };
 
-/** The drops' comments, moved onto `keep` so each keeps its author and time; a taken slug gets a suffix. */
+/**
+ * The access of `comment` once it is in `folder`, the comments folder of `on`: what a comment its
+ * writer makes there has, no share link's entry among it where `on` keeps what is said of it from
+ * visitors, and its own hidden bit. A pinned one keeps its own access, less what a new one would not
+ * give everyone else or a link. Undefined for a file that is no comment, which keeps the access it has.
+ */
+const movedAccess = (comment: Node, on: Node, folder: Node): Partial<NodeProps> | undefined => {
+  const { uid, mode, tier } = comment.props;
+  const attrs = comment.attrs as Record<string, unknown>;
+  if (tier !== 'db' || attrs.mimetype !== COMMENT_MIMETYPE) return undefined;
+  const kept = ((on.attrs as Record<string, unknown>)[VISITOR_ATTRS_ATTR] ?? null) !== null;
+  const listOf = (props: NodeProps) => (props.acl ?? []).filter((entry) => !kept || !isLinkUid(entry.uid));
+  const made = commentAccess(uid, on.props, { ...folder.props, acl: listOf(folder.props) });
+  if (attrs[PINNED_ATTR] === true) return { mode: mode & (~0o007 | made.mode), acl: listOf(comment.props) };
+  return { gid: folder.props.gid, mode: (mode & ~0o777) | made.mode, acl: made.acl ?? [] };
+};
+
+/**
+ * The drops' comments, moved onto `keep` so each keeps its author and time; a taken slug gets a
+ * suffix. Each is given the access of a comment made there (`movedAccess`), as the administrator,
+ * since most are someone else's than the caller's.
+ */
 const planComments = (cmd: Command, keep: MergeFile, drops: MergeFile[]): Step[] => {
   const moving = drops.flatMap((drop) => drop.comments.names.map((name) => ({ from: `${drop.path}/${COMMENTS_DIR}/${name}`, name })));
   if (moving.length === 0) return [];
   return [{
     field: 'comments',
     apply: async () => {
+      const vfs = cmd.sys.vfs;
       const dir = `${keep.path}/${COMMENTS_DIR}`;
-      await cmd.sys.vfs.ensure(cmd.access, 'directory', keep.path, COMMENTS_DIR);
+      await vfs.ensure(cmd.access, 'directory', keep.path, COMMENTS_DIR);
       const used = new Set(keep.comments.names);
       const moves = moving.map(({ from, name }) => ({ from, to: `${dir}/${takeName(name, used)}` }));
-      const refused = (await cmd.sys.vfs.renameMany(cmd.access, moves, { failIfExists: true })).find((outcome) => outcome.status === 'rejected');
+      const moved = await vfs.renameMany(cmd.access, moves, { failIfExists: true });
+
+      // Those that did move are given their access also when another was refused or is gone.
+      const [on, folder] = await Promise.all([vfs.get(ADMIN_ACCESS, keep.path), vfs.get(ADMIN_ACCESS, dir)]);
+      const there = moves.filter((_, i) => moved[i].status === 'fulfilled').map(({ to }) => to);
+      const read = await Promise.allSettled(there.map((path) => vfs.get(ADMIN_ACCESS, path, { follow: false })));
+      const changes = read.flatMap((outcome, i) => {
+        const props = outcome.status === 'fulfilled' ? movedAccess(outcome.value, on, folder) : undefined;
+        return props ? [{ ref: there[i], follow: false, props }] : [];
+      });
+      const given = await vfs.updateEach(ADMIN_ACCESS, changes);
+      const refused = [...moved, ...read, ...given].find((outcome) => outcome.status === 'rejected');
       if (refused) throw refused.reason;
     },
   }];

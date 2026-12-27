@@ -113,6 +113,41 @@ Deno.test('group decisions: a run goes on as its stream leaves, and the next str
   assertEquals(last.length, 2);
 });
 
+/** What a command that exits non-zero fails with, as the kit's `ExecError`: its answer so far in `output`. */
+const failedWith = (answer: unknown) => Object.assign(new Error('a.jpg: not moved'), { output: JSON.stringify(answer) });
+
+Deno.test('group decisions: an album whose photos did not all move still gets the rest of its setup', async () => {
+  const { decisions, step } = setup();
+  const made: unknown[] = [];
+  const after = (answer: unknown) => {
+    made.push(answer);
+    return Promise.resolve(true);
+  };
+  const partial = { album: { path: '/archive/albums/A' } };
+  decisions.decide({ ...filing(A), after });
+  await step(failedWith(partial));
+  assertEquals([made, decisions.state().failures.get('a')?.message.includes('not moved')], [[partial], true]);
+
+  // A failure that made nothing has nothing to set up.
+  decisions.decide({ ...filing(B), after });
+  await step(new Error('refused'));
+  assertEquals([made.length, decisions.state().failures.has('b')], [1, true]);
+
+  let album: unknown;
+  let finished: unknown;
+  decisions.run({
+    ...run(C),
+    partly: (answer) => album = answer,
+    last: () => {
+      finished = album;
+      return Promise.resolve(true);
+    },
+  });
+  await step(failedWith(partial));
+  await step(true);
+  assertEquals(finished, partial);
+});
+
 Deno.test('group decisions: Z cancels a single decision still waiting when the stream is back', async () => {
   const { decisions, step, stream, pending, waiting } = setup();
   decisions.visit();

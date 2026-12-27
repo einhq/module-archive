@@ -8,7 +8,8 @@
  * unlisted and wants no `text`. A dry run changes nothing; a second run finds nothing to do; a lost
  * mark is reported
  * by `staging check` and put back by the layout alone; `--idle-minutes` leaves a file changed
- * within them where it is.
+ * within them where it is. Run by an administrator, it gives staged photos that are someone else's
+ * back to the area's owner.
  */
 import { ALBUMS_ROOT } from '@archive/paths';
 import type { StagingCheckAnswer, StagingInitAnswer } from '@archive/staging/api';
@@ -171,6 +172,7 @@ Deno.test({ name: 'staging init', sanitizeResources: false, sanitizeOps: false }
         recent: 0,
         groups: 0,
         relinked: 0,
+        givenBack: 0,
         failed: [],
       }]);
     });
@@ -231,6 +233,35 @@ Deno.test({ name: 'staging init', sanitizeResources: false, sanitizeOps: false }
       } finally {
         bertil.close();
       }
+    });
+
+    await t.step("an administrator's run gives back what is someone else's, and leaves what has a name elsewhere", async () => {
+      const batch = `${FILES}/inbox/returned`;
+      await cmd.shouldSucceed(
+        `mkdir -p ${batch}/deep && mknode -t file ${batch}/deep/a.jpg --as mimetype=image/jpeg && mknode -t file ${batch}/b.jpg --as mimetype=image/jpeg`,
+      );
+      await cmd.shouldSucceed(`mkdir ${batch}/deep/a.jpg/metadata && ln ${batch}/b.jpg ${ALBUMS_ROOT}/library/b.jpg`);
+      await cmd.shouldSucceed(`chmod -R 0770 ${batch}`);
+      const ownerOf = async (path: string) => {
+        const { uid, gid, mode } = (await vfs.get(ADMIN_ACCESS, path)).props;
+        return [uid, gid, mode & 0o777];
+      };
+      const theirs = [home.props.uid, home.props.gid, 0o700];
+      const library = await ownerOf(`${batch}/b.jpg`);
+
+      const dry = await client.execJson<StagingInitAnswer>('staging init --user anna --idle-minutes 60 --dry-run');
+      assertEquals(dry.users[0].givenBack, 4);
+      assertEquals((await ownerOf(`${batch}/deep/a.jpg`))[0], ADMIN_ACCESS.uid);
+      const laidOut = await client.execJson<StagingInitAnswer>('staging init --user anna --layout-only');
+      assertEquals(laidOut.users[0].givenBack, 0);
+
+      const run = await client.execJson<StagingInitAnswer>('staging init --user anna --idle-minutes 60');
+      assertEquals([run.ok, run.users[0].givenBack], [true, 3]);
+      for (const path of [batch, `${batch}/deep`, `${batch}/deep/a.jpg/metadata`]) assertEquals(await ownerOf(path), theirs);
+      assertEquals((await ownerOf(`${batch}/deep/a.jpg`)).slice(0, 2), theirs.slice(0, 2));
+      assertEquals(await ownerOf(`${batch}/b.jpg`), library);
+      const again = await client.execJson<StagingInitAnswer>('staging init --user anna --idle-minutes 60');
+      assertEquals(again.users[0].givenBack, 0);
     });
 
     await t.step('--all acts on the staging areas there are, and makes none for an account without one', async () => {

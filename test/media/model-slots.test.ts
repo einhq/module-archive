@@ -8,7 +8,7 @@ import { assertEquals } from '@std/assert';
 import { parse as parseYaml } from '@std/yaml';
 
 type PipelineFile = {
-  steps: Record<string, { kind: string; requires?: Record<string, number> }>;
+  steps: Record<string, { kind: string; priority?: number; exclusive?: string; requires?: Record<string, number> }>;
 };
 
 const moduleRoot = new URL('../../', import.meta.url);
@@ -57,4 +57,22 @@ Deno.test('every kind a CPU-bound step queues under is one the media worker is o
     }
   }
   assertEquals(named.includes('interpret') && named.includes('dedupe'), true);
+});
+
+Deno.test('every step that may start a person queues under one kind, at one priority', async () => {
+  // They wait for one key, and the media worker takes turns between kinds: of two kinds, one's old
+  // files could go before the other's new ones.
+  const steps: Record<string, [string, number | undefined]> = {};
+  for await (const entry of Deno.readDir(new URL('pipelines/', moduleRoot))) {
+    if (!entry.name.endsWith('.yaml')) continue;
+    const definition = parseYaml(await Deno.readTextFile(new URL(`pipelines/${entry.name}`, moduleRoot))) as PipelineFile;
+    for (const step of Object.values(definition.steps)) {
+      if (step.exclusive === 'person-mint') steps[entry.name] = [step.kind, step.priority];
+    }
+  }
+  assertEquals(steps, {
+    'media-face-assign.yaml': ['person-assign', 40],
+    'media-speaker-assign.yaml': ['person-assign', 40],
+    'media-speaker-faces.yaml': ['person-assign', 40],
+  });
 });

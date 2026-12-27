@@ -1,31 +1,37 @@
 name: media-face-assign
-description: Attach a detected face to a person
+description: Attach the faces found in a file to people
 
-# One instance per face. Assignment itself works on the whole file, because a
-# person cannot be two faces in one photo — but keying on the face means a face
-# detected later still gets its own trigger, and a failure retries one face
-# rather than re-running detection.
+# Once per file, when its faces are found: `detect-faces` writes `facesAt` last, and that is the
+# fact. A run decides every face of the file that has nobody, since a person cannot be two faces in
+# one photo, and searches the archive for each, so a run per face would search for the undecided ones
+# again each time. Again when a file is no longer hidden and a face of it waited for that
+# (`awaitsUnhide`).
 #
-# Pure database work (a kNN over every known face). It used to run inside
-# detect-faces, holding a model slot for work that never calls EMS.
+# The faces of a file detected again come in the bulk lane, and so do those of a bulk folder: they
+# wait behind every new file's, and behind new recordings' voices.
 #
-# `exclusive` is load-bearing: two faces of the same new person assigned at the
-# same time would each mint a person. Nothing but the worker's concurrency
-# prevented that before, and only by accident.
-trigger:
-  on: media.face.detected
-  wants: archive
-  skipIfAttr: personId
+# Pure database work (a kNN over every known face), so it holds no model slot.
+#
+# `exclusive` is load-bearing: two faces of the same new person assigned at the same time would
+# each mint a person. Voices share the key and the kind (`media-speaker-assign`).
+triggers:
+  - on: media.faces.completed
+    wants: archive
+    unless:
+      faceCount: '0'
+  - on: media.faces.unhidden
+    wants: archive
 
 announces:
   - media.speakers.face-changed
 
 steps:
   assign:
+    # The fact's `filePath`, not its subject: a trigger queued by 0.22.21 or older is about one face.
     command: assign-faces $EVENT_FILE_PATH
     description: kNN vote against known faces, minting an unnamed person if needed
     pool: media
-    kind: face-assign
+    kind: person-assign
     priority: 40
     exclusive: person-mint
     requires:
@@ -38,5 +44,8 @@ steps:
     dependsOn: [assign]
 
 options:
+  # Faces found again while a run is under way are decided by one further run; nothing the steps
+  # write announces either fact.
+  coalesce: rerun
   maxAttempts: 2
   priority: 5

@@ -4,12 +4,12 @@
  *
  * Searches each unassigned face against the whole face-embedding space: a clear
  * match to a face that already belongs to someone reuses that person, otherwise
- * a new unnamed person is minted under /archive/people/unknown. `detect-faces` calls
- * this after it writes its faces, so recognition keeps up with the crawl
+ * a new unnamed person is minted under /archive/people/unknown. The `media-face-assign`
+ * pipeline runs it once a file's faces are found, so recognition keeps up with the crawl
  * instead of waiting for a batch pass.
  *
- * Standalone rather than a pipeline step so it can be re-run on one image, and
- * so a failure here never fails detection. The decision logic lives in
+ * Apart from `detect-faces` so it can be re-run on one image, and so a failure here never fails
+ * detection. The decision logic lives in
  * @media/face-assign, shared with nothing else but kept out of the bin so it is
  * unit-testable and holds the process-wide lock.
  */

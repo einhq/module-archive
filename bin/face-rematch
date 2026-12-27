@@ -51,6 +51,7 @@ const faceRematch = async (cmd: Command): CmdReturn => {
   const options: Partial<AssignOptions> = { create: false, namedOnly: true, dryRun: !apply };
   let faces = 0, joined = 0, failed = 0, done = 0;
   for (const file of files) {
+    if (cmd.interrupted) break;
     try {
       for (const result of await assignFacesForFile(vfs, cmd.access, file, options)) {
         faces++;
@@ -65,14 +66,15 @@ const faceRematch = async (cmd: Command): CmdReturn => {
     if (++done % PROGRESS_EVERY === 0 && !cmd.json) await cmd.writeLn(`${done} of ${files.length} files, ${joined} faces, last ${file}`);
   }
 
-  const summary = { files: files.length, faces, joined, failed, applied: apply };
+  const summary = { files: done, faces, joined, failed, applied: apply };
   if (cmd.json) await cmd.writeJSON(summary);
   else {
     await cmd.writeLn(
-      `${joined} of ${faces} faces on ${files.length} files ${apply ? 'joined' : 'would join'} a named person` +
+      `${joined} of ${faces} faces on ${done} files ${apply ? 'joined' : 'would join'} a named person` +
         (failed ? `, ${failed} files failed` : '') + (apply ? '' : ' (nothing written: --apply writes)'),
     );
   }
+  if (cmd.interrupted) return 130;
   return failed ? 1 : 0;
 };
 

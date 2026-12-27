@@ -278,6 +278,24 @@ Deno.test({
       assertEquals((await attrsOf(later)).personId, vera.id);
     });
 
+    await t.step('a face whose first search finds nobody is searched for wider', async () => {
+      await makeImage('/img/missed.jpg');
+      const missed = await addFace('/img/missed.jpg', 'face-0', near(ANNA, 9));
+      const { findSimilar } = vfs;
+      let first: number | undefined;
+      vfs.findSimilar = async (...args) => {
+        const limit = args[3] ?? 0;
+        first ??= limit;
+        return limit > first ? await findSimilar.apply(vfs, args) : [];
+      };
+      try {
+        await client.execJson<Summary>('assign-faces /img/missed.jpg');
+      } finally {
+        vfs.findSimilar = findSimilar;
+      }
+      assertEquals((await attrsOf(missed)).personId, annaId);
+    });
+
     await t.step('face-rematch puts faces back on named people and leaves every other face as it is', async () => {
       const vera = await vfs.get(ADMIN_ACCESS, `${PEOPLE_ROOT}/vera`);
       const VERA = Array.from({ length: DIM }, (_, i) => (i % 8 < 4 ? 1 : -1));

@@ -32,8 +32,7 @@ async function* allPeople(cmd: Command): AsyncGenerator<string> {
 /**
  * The people an image's regions are assigned to.
  *
- * Every region, not only the face whose fact started the run: `assign-faces` places a whole
- * image at once, so the instances for its other faces are skipped on their `personId` guard.
+ * Every region: `assign-faces` places a whole image at once.
  */
 const peopleInFile = async (cmd: Command, filePath: string): Promise<string[]> => {
   let faces;

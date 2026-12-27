@@ -15,8 +15,8 @@
  */
 
 import { FINGERPRINTED_AT_ATTR } from '@media/fingerprints';
-import { FACE_EMBEDDING_TYPE, FACE_MODEL, REGION_TYPE } from '@archive/media/regions';
-import { VOICE_EMBEDDING_TYPE, VOICES_BY_ATTR } from '@archive/media/speakers';
+import { FACE_EMBEDDING_TYPE, FACE_MODEL, FACES_AGAIN_ATTR, MACHINE_SOURCES, REGION_TYPE } from '@archive/media/regions';
+import { VOICE_EMBEDDING_TYPE, VOICES_AGAIN_ATTR, VOICES_BY_ATTR } from '@archive/media/speakers';
 import { RENDITION_FACTS, TEXT_FACTS } from '@media/facts';
 import { RESTORABLE } from '@media/damage';
 import { weatherOwed } from '@archive/weather/photo';
@@ -72,22 +72,28 @@ export const MEDIA_EVENTS = {
    * (`@archive/weather/photo`). The reconciler's gap. Subject is the position node.
    */
   weatherOwed: 'media.weather.owed',
-  /** One face. Subject is the face node, so assignment is a per-face unit. */
+  /** One face found. Subject is the face's region. Nothing here waits for it: it is for automations and pipelines of an installation's own. */
   faceDetected: 'media.face.detected',
   /**
    * Face detection has finished for an image, including a zero-face result, or for a video, on
-   * the write that finished it. A video's `data.speakersAt` says whether its voices are there yet.
+   * the write that finished it: every face is there, so who each is gets decided for the file as
+   * a whole. A video's `data.speakersAt` says whether its voices are there yet. In the bulk lane
+   * when the file's faces were detected before (`FACES_AGAIN_ATTR`).
    */
   facesCompleted: 'media.faces.completed',
+  /** Faces of a file waited for it to be no longer hidden, and its mode changed. Subject is the file. */
+  facesUnhidden: 'media.faces.unhidden',
   /**
    * A recording's voices are written (`speakersAt` on the file), or one of them waited for the
    * recording to be no longer hidden and its mode changed. Subject is the file: who each voice is
-   * gets decided once per recording, not once per turn.
+   * gets decided once per recording, not once per turn. In the bulk lane when its voices were
+   * found before (`VOICES_AGAIN_ATTR`).
    */
   speakersDetected: 'media.speakers.detected',
   /**
    * A face region of a video with voices changed person: a voice seen speaking with it may be
-   * someone else now. Subject is the video, whose voices are decided together.
+   * someone else now. Subject is the video, whose voices are decided together. In the bulk lane
+   * when recognition gave the person to a face of a video detected again.
    */
   speakersFaceChanged: 'media.speakers.face-changed',
   /**
@@ -226,6 +232,9 @@ const nameOf = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
 const str = (value: unknown): string | undefined => (typeof value === 'string' && value ? value : undefined);
 const num = (value: unknown): number | undefined => (typeof value === 'number' ? value : undefined);
 
+/** The lane of a fact about something found again in an old file, which nobody waits for: behind what new files start. */
+const laneWhen = (again: boolean): Pick<DomainEvent, 'lane'> => (again ? { lane: 'bulk' } : {});
+
 /** `media.speakers.detected` for the recording at `filePath`. */
 const speakersFact = (filePath: string, file: NodeSnapshot, now: number): Omit<DomainEvent, 'id'> => ({
   type: MEDIA_EVENTS.speakersDetected,
@@ -242,7 +251,7 @@ const speakersFact = (filePath: string, file: NodeSnapshot, now: number): Omit<D
  */
 function deriveSpeakersDetected(event: VfsEventInput, file: NodeSnapshot, now: number): Omit<DomainEvent, 'id'>[] {
   if (!str(file.attrs.speakersAt) || event.type !== 'updated' || !(event.changedAttrs ?? []).includes('speakersAt')) return [];
-  return [speakersFact(event.path, file, now)];
+  return [{ ...speakersFact(event.path, file, now), ...laneWhen(file.attrs[VOICES_AGAIN_ATTR] === true) }];
 }
 
 /**
@@ -271,7 +280,9 @@ function deriveFacesCompleted(
     nodeId: file.id,
     time: now,
     source: MEDIA_EVENT_SOURCE,
+    ...laneWhen(file.attrs[FACES_AGAIN_ATTR] === true),
     data: {
+      filePath: event.path,
       mimetype,
       facesAt,
       faceCount: num(file.attrs.faceCount) ?? 0,
@@ -301,12 +312,15 @@ async function deriveForRegion(event: VfsEventInput, ctx: RuleContext, now: numb
   const file = await ctx.getNode(filePath);
   const mimetype = str(file?.attrs.mimetype) ?? '';
   if (!file || !mimetype.startsWith('video/') || !str(file.attrs.speakersAt)) return [];
+  // A person's correction is waited for, whenever the face was found.
+  const again = file.attrs[FACES_AGAIN_ATTR] === true && MACHINE_SOURCES.has(str((await ctx.getNode(event.path))?.attrs.personSource) ?? '');
   return [{
     type: MEDIA_EVENTS.speakersFaceChanged,
     subject: filePath,
     nodeId: file.id,
     time: now,
     source: MEDIA_EVENT_SOURCE,
+    ...laneWhen(again),
     data: { mimetype, regionPath: event.path },
   }];
 }
@@ -487,15 +501,24 @@ const faceFact = (regionPath: string, region: NodeSnapshot, now: number): Omit<D
 
 /**
  * The faces and voices of a file whose mode changed that wait for it to be no longer hidden before
- * they start a person (`awaitsUnhide`), announced as just found: each face, and the recording once
- * for its voices. One still hidden is left waiting by `assign-faces` and `assign-speakers`.
+ * they start a person (`awaitsUnhide`), announced once for the file's faces and once for its
+ * voices. One still hidden is left waiting by `assign-faces` and `assign-speakers`.
  */
 async function deriveAwaitingUnhide(event: VfsEventInput, file: NodeSnapshot, ctx: RuleContext, now: number): Promise<Omit<DomainEvent, 'id'>[]> {
   if (event.type !== 'updated' || !(event.changedProps ?? []).includes('mode')) return [];
   if (!num(file.attrs.faceCount) && !str(file.attrs.speakersAt)) return [];
   const waiting = ((await ctx.awaitingUnhideIn?.(event.path)) ?? []).filter(({ node }) => !str(node.attrs.personId));
   return [
-    ...waiting.filter(({ node }) => node.type === REGION_TYPE).map(({ path, node }) => faceFact(path, node, now)),
+    ...(waiting.some(({ node }) => node.type === REGION_TYPE)
+      ? [{
+        type: MEDIA_EVENTS.facesUnhidden,
+        subject: event.path,
+        nodeId: file.id,
+        time: now,
+        source: MEDIA_EVENT_SOURCE,
+        data: { filePath: event.path, mimetype: str(file.attrs.mimetype) ?? '' },
+      }]
+      : []),
     ...(waiting.some(({ node }) => node.attrs.embeddingType === VOICE_EMBEDDING_TYPE) ? [speakersFact(event.path, file, now)] : []),
   ];
 }
@@ -513,9 +536,7 @@ async function deriveForEmbedding(
   const embeddingType = str(node.attrs.embeddingType) ?? '';
   const parent = parentOf(path);
 
-  // <file>/regions/face-N/embedding — one event per face, so assignment is independently
-  // retryable and never re-runs detection for the whole file. The fact is about the region:
-  // that is where the person is written, so `skipIfAttr: personId` has to read it there.
+  // <file>/regions/face-N/embedding — one event per face, about its region, where the person is written.
   if (embeddingType === FACE_EMBEDDING_TYPE && nameOf(path) === 'embedding' && nameOf(parentOf(parent)) === 'regions') {
     const region = await ctx.getNode(parent);
     if (!region) return [];
@@ -727,7 +748,11 @@ export async function deriveEvents(
       if (!file) return arrival;
       // A file the media module announces to be read — new, or new bytes — says nothing yet of its
       // old faces or voices: nothing downstream acts on the prior source while it is read again.
-      if ((await fileFacts(event.path, ctx, now, file)).length > 0) return arrival;
+      // Only a detection that finished just now is announced, since nothing says so again later.
+      if ((await fileFacts(event.path, ctx, now, file)).length > 0) {
+        const detected = event.type === 'updated' && (event.changedAttrs ?? []).includes('facesAt');
+        return [...arrival, ...(detected ? deriveFacesCompleted(event, file, now) : [])];
+      }
 
       // A capture time that moved under an indexed member — a retime, or a
       // re-resolve — moves the member inside every album holding it. Decided on

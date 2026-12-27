@@ -1,4 +1,4 @@
-import { journalOf, leftOf, progressLine } from './bulk.ts';
+import { journalOf, leftOf, partialAnswer, progressLine } from './bulk.ts';
 import type { DecisionTask } from './duplicate-decisions.ts';
 import { type Chunk, type GroupRef, undoCommands } from './selection-command.ts';
 
@@ -12,6 +12,8 @@ export type BulkSpec = {
   chunks: Chunk[];
   /** The calls that follow from the first one's answer (the album a new-album run made), counted in `total` already. */
   then?: (answer: unknown) => Chunk[];
+  /** Told what a call that failed part-way had answered: the album it made is there for `last`. */
+  partly?: (answer: unknown) => void;
   /**
    * Done once every other call is over, the run stopped or not, unless it was undone: what is left
    * to set on the album it made. Answers whether the run can still be undone. Never throws.
@@ -166,6 +168,8 @@ export function createBulkRuns(host: BulkHost): (spec: BulkSpec) => BulkHandle {
           queue.dismiss(id);
           failures++;
           firstError ||= error.message;
+          const partial = partialAnswer(error);
+          if (partial) spec.partly?.(partial);
           host.show(names(chunk));
           host.reread([...chunk.groups, ...chunk.touched].map((group) => group.path));
           settle();

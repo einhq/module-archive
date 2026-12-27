@@ -25,8 +25,9 @@ import { applyAccessPreference, readSettings, resolveDefaultOwnership, shq, veri
 import { basename, dirname, resolve } from '@std/path';
 import { AUTO_ORIGIN, type AutoAlbumMeta, COVER_LINK_NAME } from '@archive/staging/auto-album';
 import { CATEGORY_ATTR, parseCategorySettings } from '@archive/staging/category';
-import { applyFiling, discardStagedMany, fileStagedMany, filesWord, planFiling } from '@archive/staging/file';
+import { applyFiling, assertMovable, discardStagedMany, fileStagedMany, filesWord, planFiling } from '@archive/staging/file';
 import { leaveSuggestedAlbums, suggestionsOf } from '@archive/staging/membership';
+import { recordFiled } from '@archive/staging/ownership';
 import { createJournalEntry, finishJournalEntry, journalTitle } from '@archive/staging/journal';
 import { categoryPath, isStagingGroup, parseStagedPath, stagedPlace } from '@archive/staging/paths';
 import { atLeast, type Proposal, proposalInputOf, proposeDestination } from '@archive/staging/proposal';
@@ -273,6 +274,7 @@ export const promoteGroups = async (cmd: Command, paths: string[], options: Prom
     }
 
     if (options.into === undefined) {
+      await recordFiled(cmd, albumId!, filed.filed.map((file) => idOf.get(file.path)!));
       const ownership = await resolveDefaultOwnership(cmd, cmd.access);
       const settings = await readSettings(cmd, cmd.access);
       const preference = options.access === 'private' || options.access === 'unshared' ? 'private' : settings.CFG_USER_DEFAULT_ACCESS;
@@ -433,6 +435,8 @@ export const acceptGroups = async (
   }
   if (dryRun) return result;
 
+  // For every group before the first is filed, so a refusal leaves none filed without its answer.
+  await assertMovable(cmd.sys.vfs, cmd.access, [...new Set(decide.flatMap(({ group }) => group.links.map((link) => link.target)))]);
   for (const { group, proposal } of decide) {
     if (proposal.action === 'parts') {
       result.journal.push(...await fileMatchedDays(cmd, group, refs));

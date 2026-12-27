@@ -18,7 +18,7 @@ Deno.test({ name: "the archive's kinds reach the media pool's workers", sanitize
     // The archive's kinds first, the media module's after them, reading among them.
     assertEquals(cpu.kinds.slice(0, 2), ['unzip', 'interpret']);
     assertEquals([cpu.kinds.includes('ingest'), cpu.reserve.includes('ingest')], [true, false]);
-    assertEquals(['stills', 'transcode', 'face-assign'].every((kind) => cpu.reserve.includes(kind)), true);
+    assertEquals(['stills', 'transcode', 'person-assign'].every((kind) => cpu.reserve.includes(kind)), true);
 
     const models = await client.execJson<PoolKinds>('media-pool-kinds models');
     assertEquals(models.kinds, ['faces', 'diarize', 'damage', 'shots', 'embed-picture', 'ocr', 'embed-text', 'transcribe', 'restore']);

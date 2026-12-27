@@ -51,6 +51,12 @@ export const FACE_EMBEDDING_TYPE = 'face_transface';
 /** File attr of a video: the EMS release that answered when its faces were detected (`apiAtLeast` in `@ems/client`). */
 export const FACES_EMS_ATTR = 'facesEms';
 
+/**
+ * File attr, true when the last detection found the faces of a file that had been through one
+ * before (`detect-faces -f`). Who they are is then decided behind the faces of new files.
+ */
+export const FACES_AGAIN_ATTR = 'facesAgain';
+
 /** The first EMS release sure to read an interlaced video whole; one before it may have seen a single picture throughout. */
 export const EMS_READS_INTERLACED = '0.6.12';
 

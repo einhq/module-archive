@@ -13,14 +13,19 @@
  *    before categories) into the default category's groups. A name taken there gets `-2`, `-3`, … before its extension. With `idleMs`,
  *    a loose file of `files/` changed more recently than that stays where it is (`recent`), since
  *    a copy still being written by path would break if it moved.
+ * 4. Run by an administrator, and unless only the layout is asked for, the staged files and folders
+ *    that are someone else's are given back to the home's owner, private (`giveBack`): undoing a new
+ *    album left its photos with the library's default owner through 0.22.21, and their owner could
+ *    not file them again.
  *
  * On an area already whole it reads and writes nothing else. With `dryRun` it writes nothing and
  * answers what it would do.
  */
 import type { StagingInitUser } from '@archive/staging/api';
 import type { Command } from '@ein/client';
-import { PROCESSING_ATTR, UNLISTED_ATTR } from '@ein/client';
+import { isAdmin, PROCESSING_ATTR, UNLISTED_ATTR } from '@ein/client';
 import { CATEGORY_ATTR, newCategorySettings, readCategories } from '@archive/staging/category';
+import { giveBack, othersIn } from '@archive/staging/ownership';
 import { DEFAULT_CATEGORY, STAGING_DIRS, STAGING_MODE, STAGING_PROCESSING, stagingRoots } from '@archive/staging/paths';
 
 type Vfs = Command['sys']['vfs'];
@@ -73,7 +78,7 @@ export const initStaging = async (vfs: Vfs, access: Access, user: string, option
   const looseBatch = options.looseBatch ?? DEFAULT_LOOSE_BATCH;
   if (!looseBatch || looseBatch === '.' || looseBatch === '..' || looseBatch.includes('/')) throw new Error(`invalid loose batch '${looseBatch}'`);
   const dryRun = options.dryRun === true;
-  const answer: StagingInitUser = { user, created: [], repaired: [], adopted: [], moved: 0, movedTo: null, recent: 0, groups: 0, relinked: 0, failed: [] };
+  const answer: StagingInitUser = { user, created: [], repaired: [], adopted: [], moved: 0, movedTo: null, recent: 0, groups: 0, relinked: 0, givenBack: 0, failed: [] };
 
   const home = await vfs.get(access, roots.homePath);
   const owner = { uid: home.props.uid, gid: home.props.gid, mode: STAGING_MODE };
@@ -116,6 +121,16 @@ export const initStaging = async (vfs: Vfs, access: Access, user: string, option
   for (const name of new Set([DEFAULT_CATEGORY, ...categories.map((category) => category.name)])) await ensureDir(roots.albumsPath, name);
 
   if (options.layoutOnly) return answer;
+
+  if (isAdmin(access)) {
+    const others = await othersIn(vfs, access, roots.filesPath, owner);
+    if (dryRun) answer.givenBack = others.length;
+    else {
+      const { given, failed } = await giveBack(vfs, access, owner, others);
+      answer.givenBack = given.length;
+      answer.failed.push(...failed);
+    }
+  }
 
   const inboxPath = `${roots.filesPath}/${DEFAULT_CATEGORY}`;
   const moves: { from: string; to: string; kind: 'moved' | 'groups' }[] = [];

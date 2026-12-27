@@ -3,6 +3,15 @@
 export const MEDIA_STACKS_ATTR = 'mediaStacks';
 export const MEDIA_STACKS_VERSION = 1 as const;
 
+/** The folder in a stack's front that holds a folder of links for each album stacking it, named by the album's id. */
+export const STACK_DIR = 'stack';
+
+/** What marks an album's folder of links in `STACK_DIR` as made by `album-stack`. */
+export type StackMarker = { mediaStack?: { version?: number; albumId?: string } };
+
+/** Whether `attrs` mark a folder as the links of the stack in the album `albumId`. */
+export const isStackOf = (attrs: StackMarker, albumId: string): boolean => attrs.mediaStack?.version === MEDIA_STACKS_VERSION && attrs.mediaStack.albumId === albumId;
+
 export type MediaStackGroup = {
   /** Stable file-node id selected as the album tile and lightbox entry. */
   frontId: string;

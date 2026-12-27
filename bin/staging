@@ -299,7 +299,7 @@ const staging = async (cmd: Command): CmdReturn => {
           await cmd.writeLn(
             `${result.user}: ${result.created.length} created, ${result.repaired.length} repaired, ${result.adopted.length} adopted, ` +
               `${result.moved} moved${result.movedTo ? ` to ${result.movedTo}` : ''}${result.recent ? ` (${result.recent} too recent)` : ''}, ${result.groups} groups, ` +
-              `${result.relinked} relinked${dryRun ? ' (dry run, nothing written)' : ''}`,
+              `${result.relinked} relinked, ${result.givenBack} given back${dryRun ? ' (dry run, nothing written)' : ''}`,
           );
         }
       }

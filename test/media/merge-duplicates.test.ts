@@ -9,6 +9,7 @@ import { ALBUMS_ROOT, PEOPLE_ROOT } from '@archive/paths';
 import { assert, assertEquals } from '@std/assert';
 import { join } from '@std/path';
 import { ADMIN_ACCESS, createTestContext, testCommands } from '@ein/testing';
+import { MODE_HIDDEN } from '@ein/client';
 import type { CommentEntry, StarEntry, TrashEntry, TrashRestoreResult } from '@ein/api';
 import type { AlbumAddResult, MergeDuplicatesResult } from '@archive/media/api';
 import type { RegionAttrs } from '@archive/media/regions';
@@ -174,6 +175,72 @@ Deno.test({ name: 'merge-duplicates', sanitizeResources: false, sanitizeOps: fal
 
       const comments = await client.execJson<CommentEntry[]>(`comment list ${LAKE}/faces.jpg`);
       assertEquals(comments.map((entry) => [entry.body, entry.author]), [['Taken from the jetty', 'admin']]);
+    });
+
+    await t.step('a comment takes the access of the kept file, whoever wrote it and whatever its copy had', async () => {
+      const comments = (name: string) => `${LAKE}/${name}/comments`;
+      const LINK = 2_000_000_001;
+      for (const [name, gid] of [['skippers', 4100], ['rowers', 4200]] as const) await cmd.shouldSucceed(`group-create ${name} --gid ${gid}`);
+      for (const [name, uid] of [['owner', 3200], ['writer', 3300]] as const) await cmd.shouldSucceed(`user-create ${name} --uid ${uid}`);
+      const open = { uid: 3300, gid: 4100, mode: 0o775, acl: [{ uid: LINK, mode: 0o4 }] };
+      const closed = { uid: 3200, gid: 4200, mode: 0o770, acl: [{ gid: 4300, mode: 0o4 }] };
+      // The comments folder has the access of its photo, and each comment is `writer`'s.
+      const photo = async (name: string, props: typeof open | typeof closed, attrs: Record<string, unknown>[] = [{}]) => {
+        await file(`${LAKE}/${name}`);
+        await vfs.update(ADMIN_ACCESS, `${LAKE}/${name}`, { props });
+        await vfs.ensure(ADMIN_ACCESS, 'directory', `${LAKE}/${name}`, 'comments', { props });
+        for (const [i, extra] of attrs.entries()) {
+          await vfs.create(ADMIN_ACCESS, 'file', comments(name), `${name}-${i}`, {
+            props: { uid: 3300, gid: props.gid, mode: props === open ? 0o664 : 0o660, acl: props.acl, tier: 'db' },
+            attrs: { mimetype: 'text/markdown', ...extra },
+          });
+        }
+      };
+      const accessOf = async (path: string) => {
+        const { uid, gid, mode, acl } = (await vfs.get(ADMIN_ACCESS, path)).props;
+        return { uid, gid, mode, acl: acl ?? [] };
+      };
+
+      // Onto a closed photo: its group, list and owner, and nothing left of the open one's.
+      await photo('closed.jpg', closed, []);
+      await photo('open-copy.jpg', open, [{}, { accessPinned: true }]);
+      await cmd.shouldSucceed(`merge-duplicates ${LAKE}/closed.jpg ${LAKE}/open-copy.jpg`);
+      const shut = await accessOf(`${comments('closed.jpg')}/open-copy.jpg-0`);
+      assertEquals([shut.uid, shut.gid, shut.mode], [3300, 4200, 0o660]);
+      assertEquals(shut.acl.map((entry) => [entry.uid ?? null, entry.gid ?? null]).sort(), [[3200, null], [null, 4300]].sort());
+      // A pinned one keeps its own, closed to everyone else.
+      assertEquals(await accessOf(`${comments('closed.jpg')}/open-copy.jpg-1`), { uid: 3300, gid: 4100, mode: 0o660, acl: open.acl });
+
+      // Onto an open one: whoever reads the photo, by a link too, reads the comment. A hidden one stays hidden.
+      await photo('open.jpg', open, []);
+      await photo('closed-copy.jpg', closed, [{}, {}]);
+      const hidden = `${comments('closed-copy.jpg')}/closed-copy.jpg-1`;
+      await vfs.update(ADMIN_ACCESS, hidden, { props: { mode: 0o660 | MODE_HIDDEN } });
+      await vfs.update(ADMIN_ACCESS, `${LAKE}/open.jpg`, { props: { acl: open.acl } });
+      const seeing = await testCtx.server.createShellClient();
+      try {
+        await testCommands(seeing).shouldSucceed(`hidden on --password=admin && merge-duplicates ${LAKE}/open.jpg ${LAKE}/closed-copy.jpg`);
+      } finally {
+        seeing.close();
+      }
+      const shown = { uid: 3300, gid: 4100, mode: 0o664, acl: open.acl };
+      assertEquals(await accessOf(`${comments('open.jpg')}/closed-copy.jpg-0`), shown);
+      assertEquals(await accessOf(`${comments('open.jpg')}/closed-copy.jpg-1`), { ...shown, mode: 0o664 | MODE_HIDDEN });
+
+      // On a file that keeps what is said of it from visitors, no link opens a comment.
+      await photo('paper.jpg', open, []);
+      await vfs.update(ADMIN_ACCESS, `${LAKE}/paper.jpg`, { attrs: { visitorAttrs: ['mimetype'] } });
+      await photo('paper-copy.jpg', open, [{}, { accessPinned: true }]);
+      await cmd.shouldSucceed(`merge-duplicates ${LAKE}/paper.jpg ${LAKE}/paper-copy.jpg`);
+      assertEquals((await accessOf(`${comments('paper.jpg')}/paper-copy.jpg-0`)).acl, []);
+      assertEquals((await accessOf(`${comments('paper.jpg')}/paper-copy.jpg-1`)).acl, []);
+
+      // A file someone keeps among the comments is none, and keeps its access.
+      await photo('open-too.jpg', open, []);
+      await photo('with-file.jpg', closed, [{ mimetype: 'application/pdf' }]);
+      const own = await accessOf(`${comments('with-file.jpg')}/with-file.jpg-0`);
+      await cmd.shouldSucceed(`merge-duplicates ${LAKE}/open-too.jpg ${LAKE}/with-file.jpg`);
+      assertEquals(await accessOf(`${comments('open-too.jpg')}/with-file.jpg-0`), own);
     });
 
     await t.step('a box whose crop has no bytes, marked lost or not, gets an empty one that is marked lost', async () => {

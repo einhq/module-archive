@@ -128,6 +128,7 @@
     "@archive/staging/near-candidates": "./lib/staging/near-candidates.ts",
     "@archive/staging/nodes-at": "./lib/staging/nodes-at.ts",
     "@archive/staging/organizer": "./lib/staging/organizer.ts",
+    "@archive/staging/ownership": "./lib/staging/ownership.ts",
     "@archive/staging/paths": "./lib/staging/paths.ts",
     "@archive/staging/phone": "./lib/staging/phone.ts",
     "@archive/staging/proposal": "./lib/staging/proposal.ts",

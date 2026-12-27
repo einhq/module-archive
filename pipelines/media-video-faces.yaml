@@ -13,7 +13,6 @@ trigger:
   skipIfAttr: facesAt
 
 announces:
-  - media.face.detected
   - media.faces.completed
   - staging.category.changed
 

@@ -1,9 +1,9 @@
 {
   "name": "archive",
-  "version": "0.22.21",
+  "version": "0.22.22",
   "description": "The archive: people and their family tree, locations and the trips devices make, cameras, photos, videos and documents, and finding things among them",
   "license": "MIT",
-  "coreApi": "^0.16.46",
+  "coreApi": "^0.16.57",
   "exports": {
     "./labels/api": "./lib/labels/api.ts",
     "./location/api": "./lib/location/api.ts",
@@ -143,6 +143,7 @@
     "@archive/staging/near-candidates": "./lib/staging/near-candidates.ts",
     "@archive/staging/nodes-at": "./lib/staging/nodes-at.ts",
     "@archive/staging/organizer": "./lib/staging/organizer.ts",
+    "@archive/staging/ownership": "./lib/staging/ownership.ts",
     "@archive/staging/phone": "./lib/staging/phone.ts",
     "@archive/staging/reject": "./lib/staging/reject.ts",
     "@archive/staging/rows": "./lib/staging/rows.ts",
@@ -521,6 +522,31 @@
     "/archive/cameras",
     "/archive/albums",
     "/archive/sources"
+  ],
+  "repairs": [
+    {
+      "id": "video-faces",
+      "description": "Has interlaced videos an older media service found no faces in looked through again",
+      "command": "video-faces-repair --apply",
+      "after": ["media/deinterlace"]
+    },
+    {
+      "id": "face-rematch",
+      "description": "Puts faces archive up to 0.22.21 left without a name back on the people they are",
+      "command": "face-rematch --apply"
+    },
+    {
+      "id": "person-prune",
+      "description": "Takes away the unidentified people that archive up to 0.22.19 started from a blurred face",
+      "command": "person-prune --apply",
+      "after": ["archive/face-rematch"]
+    },
+    {
+      "id": "stack-folders",
+      "description": "Gives the stack folders that archive up to 0.22.21 made as the administrator's the owner and access of the photo they are in",
+      "command": "album-stack-repair --apply",
+      "everyDays": 7
+    }
   ],
   "indexes": [
     {

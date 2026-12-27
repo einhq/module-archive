@@ -51,6 +51,7 @@ import {
   spokenTurns,
   turnAttrs,
   VOICE_EMBEDDING_TYPE,
+  VOICES_AGAIN_ATTR,
   VOICES_BY_ATTR,
   type VoiceTurns,
   voiceTurnsOf,
@@ -299,9 +300,14 @@ const voiceprintFile = async (cmd: Command): CmdReturn => {
 
   // `speakersAt` last: it is what announces the voices (media.speakers.detected), so they are
   // all written by then. `voicesBy` beside it names the models, which `media-scan` compares with
-  // what EMS runs now.
+  // what EMS runs now; `voicesAgain` puts deciding who they are behind new recordings' voices.
   await cmd.sys.vfs.update(cmd.access, inputPath, {
-    attrs: { speakersAt: detectedAt, speakerCount: count, [VOICES_BY_ATTR]: result.model },
+    attrs: {
+      speakersAt: detectedAt,
+      speakerCount: count,
+      [VOICES_BY_ATTR]: result.model,
+      [VOICES_AGAIN_ATTR]: typeof fileAttrs.speakersAt === 'string' ? true : null,
+    },
   });
 
   if (verbose) {

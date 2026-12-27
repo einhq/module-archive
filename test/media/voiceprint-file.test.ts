@@ -75,6 +75,7 @@ Deno.test({
       const file = await attrsOf(audio);
       assertEquals(file.speakerCount, 2);
       assertEquals(typeof file.speakersAt, 'string');
+      assertEquals(file.voicesAgain ?? null, null, 'found for the first time');
       // The models the voices were found with, as EMS named them.
       assertEquals(file.voicesBy, 'diar_sortformer_4spk-v1+titanet');
     });
@@ -103,6 +104,7 @@ Deno.test({
         { id: 'speaker_1', turns: [[0, 6], [10, 14]], talkSeconds: 10, vector: ANNA },
       ];
       assertEquals((await run(`-f ${audio}`)).success, true);
+      assertEquals((await attrsOf(audio)).voicesAgain, true);
       const s0 = await attrsOf(`${dir}/s0`);
       assertEquals([s0.personId, s0.personSource, s0.assignLocked], ['p-edvin', 'manual', true]);
       // Anna's voice did not inherit it. (Whether recognition has since given her a person is the

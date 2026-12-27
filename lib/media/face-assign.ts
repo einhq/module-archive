@@ -188,8 +188,6 @@ const voteForPerson = async (
   for (const width of SEARCH_WIDTHS) {
     const last = width === SEARCH_WIDTHS.at(-1);
     const found = await vfs.findSimilar(withoutHidden(access), FACE_EMBEDDING_TYPE, vector, Math.max(opts.k, width), opts.voteThreshold);
-    // Fewer than asked for: every face within the threshold is among them.
-    const all = last || found.length < width;
     const matches = found.filter((m) => m.id !== faceId);
     const regionOf = await regionsOfEmbeddings(vfs, access, matches.map((m) => m.id));
     const regionIds = [...new Set(regionOf.values())];
@@ -211,7 +209,9 @@ const voteForPerson = async (
       if (byMachine) voterWeight.set(m.id, opts.autoVoteWeight);
       edges.push({ a: m.id, b: faceId, sim: m.similarity });
     }
-    if (!all && labeled.size < opts.k) continue;
+    // A short answer is no sign that there are no more: the index is approximate, and what `access`
+    // does not see is left out of it. The wider search also walks more of the index.
+    if (!last && labeled.size < opts.k) continue;
 
     const refused = new Set([...(rejected ?? []), ...await unbornAt(vfs, access, taken, [...new Set(labeled.values())])]);
     const { assignments } = propagateLabels(edges, labeled, {
@@ -233,7 +233,7 @@ const voteForPerson = async (
       if (isUnnamed(person?.attrs)) {
         if (opts.namedOnly) return undefined;
       } else if (person && !vouched.has(winner.personId)) {
-        if (all) return undefined;
+        if (last) return undefined;
         continue;
       }
     }
@@ -252,7 +252,7 @@ export const matchFace = async (vfs: Vfs, access: Access, vector: number[]): Pro
 /**
  * Whether a face being decided is no longer the one read: a redo of the file's faces
  * (`detect-faces -f`) removed its region, kept the region as a tag, or gave it a new embedding.
- * The redo announces what it writes — a new embedding is a new `media.face.detected` — so a face
+ * The redo announces the file again once it is done (`media.faces.completed`), so a face
  * that went is skipped as one that was never there (ein/core#987).
  */
 const vanished = async (vfs: Vfs, access: Access, facePath: string, embeddingId: string, error: unknown): Promise<boolean> =>

@@ -103,6 +103,28 @@ Deno.test('rule: a file whose bytes changed says nothing of its old faces while 
   });
 
   assertEquals(await deriveEvents(event('file', IMG, 'updated'), ctx, 100), []);
+  // A detection that finishes meanwhile is one: nothing would say so again.
+  const finished = await deriveEvents({ ...event('file', IMG, 'updated'), changedAttrs: ['facesAt', 'faceCount'] }, ctx, 100);
+  assertEquals(finished.map((fact) => fact.type), [MEDIA_EVENTS.facesCompleted]);
+});
+
+Deno.test('rule: faces and voices found again in an old file are in the bulk lane, what a person says of a face is not', async () => {
+  const REGION = `${VID}/regions/face-0`;
+  const lanes = async (attrs: Record<string, unknown>, changed: string, personSource?: string) => {
+    const nodes = indexedVideo();
+    Object.assign(nodes[VID].attrs, { facesAt: 'now', faceCount: 1, speakersAt: 'now', ...attrs });
+    nodes[REGION] = { id: 'r0', type: 'media-region', attrs: { personId: 'p1', personSource } };
+    const input = personSource ? event('media-region', REGION, 'updated') : event('file', VID, 'updated');
+    return (await deriveEvents({ ...input, changedAttrs: [changed] }, tree(nodes), 100)).map((fact) => [fact.type, fact.lane]);
+  };
+
+  assertEquals(await lanes({}, 'facesAt'), [[MEDIA_EVENTS.facesCompleted, undefined]]);
+  assertEquals(await lanes({ facesAgain: true }, 'facesAt'), [[MEDIA_EVENTS.facesCompleted, 'bulk']]);
+  assertEquals(await lanes({}, 'speakersAt'), [[MEDIA_EVENTS.speakersDetected, undefined]]);
+  assertEquals(await lanes({ voicesAgain: true }, 'speakersAt'), [[MEDIA_EVENTS.speakersDetected, 'bulk']]);
+  assertEquals(await lanes({}, 'personId', 'auto'), [[MEDIA_EVENTS.speakersFaceChanged, undefined]]);
+  assertEquals(await lanes({ facesAgain: true }, 'personId', 'auto'), [[MEDIA_EVENTS.speakersFaceChanged, 'bulk']]);
+  assertEquals(await lanes({ facesAgain: true }, 'personId', 'manual'), [[MEDIA_EVENTS.speakersFaceChanged, undefined]]);
 });
 
 Deno.test("rule: the archive's reading of a file's metadata is a fact, on the write that finished it", async () => {
@@ -174,7 +196,7 @@ Deno.test('rule: a mode change announces the faces waiting for their file to be 
   });
 
   const facts = await deriveEvents({ ...event('file', IMG, 'updated'), changedAttrs: [], changedProps: ['mode'] }, ctx, 100);
-  assertEquals(facts.map((fact) => [fact.type, fact.subject, fact.nodeId, fact.data?.filePath]), [[MEDIA_EVENTS.faceDetected, `${IMG}/regions/face-0`, 'rg0', IMG]]);
+  assertEquals(facts.map((fact) => [fact.type, fact.subject, fact.nodeId, fact.data?.filePath]), [[MEDIA_EVENTS.facesUnhidden, IMG, 'f1', IMG]]);
 
   // Any other change of the file asks for none.
   await deriveEvents({ ...event('file', IMG, 'updated'), changedAttrs: [], changedProps: ['gid'] }, ctx, 100);
@@ -201,8 +223,7 @@ Deno.test('rule: each face is its own fact', async () => {
 
   assertEquals(facts.length, 1);
   assertEquals(facts[0].type, MEDIA_EVENTS.faceDetected);
-  // Subject is the region, so assignment retries one face rather than re-detecting, and the
-  // `skipIfAttr: personId` guard reads the region, where the person is written.
+  // Subject is the region, where the person is written.
   assertEquals(facts[0].subject, `${IMG}/regions/face-0`);
   assertEquals(facts[0].nodeId, 'rg0');
   assertEquals(facts[0].data?.filePath, IMG);
@@ -261,7 +282,7 @@ Deno.test("rule: a video's faces complete on the write that finished detection, 
   const facts = completed(await deriveEvents(updated(['facesAt', 'faceCount']), tree(nodes), 100));
   assertEquals(facts.length, 1);
   assertEquals(facts[0].subject, VID);
-  assertEquals(facts[0].data, { mimetype: 'video/mp4', facesAt: '2026-10-11T08:00:00Z', faceCount: 2, speakersAt: '2026-10-10T08:00:00Z' });
+  assertEquals(facts[0].data, { filePath: VID, mimetype: 'video/mp4', facesAt: '2026-10-11T08:00:00Z', faceCount: 2, speakersAt: '2026-10-10T08:00:00Z' });
 
   // Any later write to the video is not another completion.
   assertEquals(completed(await deriveEvents(updated(['description']), tree(nodes), 100)), []);

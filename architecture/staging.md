@@ -33,7 +33,9 @@ account nobody used holds nothing and goes when the account is disabled. `stagin
 area whole and is idempotent: the
 directories, the default category, a category's settings for any other directory under
 `files/`, and with every link following (`renameMany`) a loose entry of `files/` into the
-default category's loose batch, and a loose group of `albums/` into `albums/inbox/`.
+default category's loose batch, and a loose group of `albums/` into `albums/inbox/`. Run by an
+administrator, as the service does hourly, it also gives staged files and folders that are someone
+else's back to the area's owner ([`lib/staging/ownership.ts`](../lib/staging/ownership.ts)).
 `staging status` reads an area without writing: one aggregate within each category counts its
 originals (media, other files, those not indexed yet by the file's `indexedAt`, the undated,
 bytes), two queries within it list what waits there (`waiting`: the GPX files waiting for a
@@ -94,11 +96,21 @@ indexed keyset query (`staging_journal`, on inbox, category and time) and never 
 resolves each file by id, moves back the ones still where the decision put them (with
 `renameMany`, so links follow back), restores trash batches, gives the groups their
 links back with their member keys XOR-ed right — never pinned — and makes a group the
-decision emptied again under its slug; then it sets `undoneAt`.
+decision emptied again under its slug; then it sets `undoneAt`. A new album gave its files to the
+library's default owner, so the server gives those back to the staging area's owner, with what is
+stored under them (`giveBack`): they could not file them again otherwise. When the default access
+lets who made the album only look at it, the server first gives them the album and its files
+(`takeBack`), and the undo runs with their own authority. The plan is a file they may write, so a
+record of the server's decides: before the album is given away the promote writes who made it and the
+ids of the files filed (`recordFiled`) to `/var/lib/archive/filed/<album id>`, the administrator's
+alone. An album that is not as they made it, with a file added, moved, renamed, hidden or closed to
+them, is the library's: the undo is refused with nothing changed. The record goes with
+the undo, and is what one cut off goes on from; a later promote drops those whose album is gone.
 
 Filing goes through [`lib/staging/file.ts`](../lib/staging/file.ts)
 (`planFiling`, `applyFiling`, `fileStagedMany`): an album directory the caller cannot
-write into is refused before anything changes, the files take its access
+write into, or a file they may not move (`assertMovable`), is refused before anything changes, so no
+empty album is left behind; the files take its access
 (`access-set --reference`) and leave their category's groups (`leaveSuggestedAlbums`, which
 deletes a group left empty and gives one that lost its cover another), then one
 `renameMany` moves them, each under its own name or the first free `name (2).ext`, and
@@ -107,7 +119,8 @@ with it — in the same transactions. A promote with `--name` renames the first 
 node into the library as the album, so it keeps its id; its member links are then
 removed, its auto-origin metadata cleared, and the default access (or, with
 `--access private`, the owner alone) applied recursively, respecting access-pinned
-descendants. A move keeps the node id and therefore all metadata and derivative
+descendants. When some files fail to move all the same, the Create album dialog still gives the album its access
+and details, from the answer the failed command had written (`partialAnswer`). A move keeps the node id and therefore all metadata and derivative
 descendants. `discardStagedMany` takes files out of the groups the same way, then puts
 them into trash batches of at most 2,000 whose ids it chose beforehand. `staging move`
 moves staged entries to another category, out of their old category's groups first.

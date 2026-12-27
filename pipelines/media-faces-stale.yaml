@@ -25,7 +25,6 @@ triggers:
     priority: 10
 
 announces:
-  - media.face.detected
   - media.faces.completed
   - staging.category.changed
 

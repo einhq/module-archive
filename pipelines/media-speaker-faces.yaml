@@ -31,7 +31,7 @@ steps:
     description: Decide the voices that are undecided, or that the face seen speaking now disagrees with
     dependsOn: [see]
     pool: media
-    kind: speaker-assign
+    kind: person-assign
     priority: 40
     # The key `media-speaker-assign` and faces share: see there.
     exclusive: person-mint

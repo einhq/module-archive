@@ -22,6 +22,7 @@ import type { StagingAlbumRef } from '@archive/staging/api';
 import { leavesStaging } from '@archive/staging';
 import { isStagedPath } from '@archive/staging/paths';
 import { fileStagedMany, freeName } from '@archive/staging/file';
+import { recordFiled } from '@archive/staging/ownership';
 import { takenNames } from '@archive/sources';
 import { idsAt } from '@archive/staging/nodes-at';
 import { AUTO_ORIGIN, type AutoAlbumMeta } from '@archive/staging/auto-album';
@@ -134,12 +135,22 @@ const albumSetSeries = async (cmd: Command, path: string, key: SeriesKey, value:
 /** What `--access` takes: as the owner's new albums are (`default`), theirs alone, shared, or everyone's. */
 const ACCESS_CHOICES = ['default', 'private', 'shared', 'everyone'] as const;
 
+/** A new album, its creator's until it is handed over. */
+type NewAlbum = {
+  id: string;
+  path: string;
+  /** Give the album, and nothing in it, to the owner the creator's new albums have. */
+  handOver: () => Promise<void>;
+};
+
 /**
- * Make an album at `path` titled `name` (its slug by default), owned and shared as the creator's
- * new albums are, or as `access` asks. The configured owner and group may be ones the creator could
- * not give it themselves; the server applies them. A private album keeps its creator as owner.
+ * Make an album at `path` titled `name` (its slug by default), shared as the creator's new albums
+ * are, or as `access` asks. The configured owner and group may be ones the creator could not give it
+ * themselves; the server applies them. It has its group and sharing at once, for what is put in it to
+ * be shared alike, but is the creator's until it is handed over, as the default owner's group may only
+ * be let look at it. A private album stays its creator's.
  */
-const createAlbum = async (cmd: Command, path: string, name: string | undefined, access: string | undefined, description?: string): Promise<void> => {
+const createAlbum = async (cmd: Command, path: string, name: string | undefined, access: string | undefined, description?: string): Promise<NewAlbum> => {
   if (access !== undefined && !(ACCESS_CHOICES as readonly string[]).includes(access)) throw new Error(`--access is one of ${ACCESS_CHOICES.join(', ')}`);
   // `name` always gets written, defaulting to the slug. The importer and the occasion builder
   // both set one, so this was the only way to end up with a nameless album — and search orders
@@ -155,46 +166,93 @@ const createAlbum = async (cmd: Command, path: string, name: string | undefined,
   const preference = access === undefined || access === 'default' ? (await readSettings(cmd, cmd.access)).CFG_USER_DEFAULT_ACCESS : access;
   const mode = applyAccessPreference(ownership.mode, preference);
 
-  await cmd.sys.vfs.create(cmd.access, NODE_TYPE_ALBUM, dirname(path), basename(path), {
+  const { id } = await cmd.sys.vfs.create(cmd.access, NODE_TYPE_ALBUM, dirname(path), basename(path), {
     props: { gid: cmd.access.gid, mode },
     attrs,
   });
-  // A private album stays its creator's, as created: the default owner would take it from them.
-  if (preference === 'private') return;
+  if (preference === 'private') return { id, path, handOver: () => Promise.resolve() };
+
+  const { vfs } = cmd.sys;
+  /** Give the album to `uid` as the server, and only while it is what is at `path`. */
+  const giveTo = async (uid: number): Promise<void> => {
+    const guard = (node: Node) => {
+      if (node.id !== id) throw new Error(`${path} is not the album that was made`);
+    };
+    const [outcome] = await vfs.updateMany({ ...cmd.access, admin: true }, [path], { follow: false, props: { uid }, guard });
+    if (outcome.status === 'rejected') throw outcome.reason;
+  };
   const result = await cmd.execute(`access-set ${shq(path)} --default-owner --no-recursive${preference === 'everyone' ? ' -m g:users:rx' : ''}`);
-  if (result.code !== 0) throw new Error(result.stderr.trim() || 'failed to apply the default owner');
+  if (result.code !== 0) {
+    await vfs.unlink(cmd.access, path, dirname(path), { follow: false }).catch(() => undefined);
+    throw new Error(result.stderr.trim() || 'failed to apply the default owner');
+  }
+  const given = await vfs.get({ ...cmd.access, admin: true }, path, { follow: false });
+  if (given.id !== id) throw new Error(`${path} is not the album that was made`);
+  const owner = given.props.uid;
+  if (owner === cmd.access.uid) return { id, path, handOver: () => Promise.resolve() };
+  await giveTo(cmd.access.uid);
+  return { id, path, handOver: () => giveTo(owner) };
+};
+
+/**
+ * Run `fill`, which puts in the new album `made` what it is made for, then hand the album over after
+ * `before`, which is told its id. One with nothing at all in it is deleted instead, and its result says none was
+ * created. One filled in part is handed over all the same, before the error is thrown.
+ */
+const filling = async <T extends { created?: boolean }>(cmd: Command, made: NewAlbum, fill: () => Promise<T>, before?: (album: string) => Promise<void>): Promise<T> => {
+  const { vfs } = cmd.sys;
+  /** Answers whether the album stays. */
+  const settle = async (): Promise<boolean> => {
+    if ((await vfs.childCount(cmd.access, made.path, { all: true })) === 0) {
+      await vfs.unlink(cmd.access, made.path, dirname(made.path), { follow: false });
+      return false;
+    }
+    await before?.(made.id);
+    await made.handOver();
+    return true;
+  };
+  let result: T;
+  try {
+    result = await fill();
+  } catch (error) {
+    // What went wrong first is what the caller is told.
+    await settle().catch(() => undefined);
+    throw error;
+  }
+  if (!(await settle())) delete result.created;
+  return result;
 };
 
 /** `album create`: the album at `path`, or without one at the free slug its name gives it in the library. */
 const albumCreate = async (cmd: Command, at: string | undefined, flags: Record<string, unknown>): Promise<number> => {
   const path = at ?? await freePathFor(cmd.sys.vfs, cmd.access, 'album', flags.name as string, 'Album');
-  await createAlbum(cmd, path, flags.name as string | undefined, flags.access as string | undefined, flags.description as string | undefined);
+  const made = await createAlbum(cmd, path, flags.name as string | undefined, flags.access as string | undefined, flags.description as string | undefined);
   if (flags.cover) await setCover(cmd, path, resolve(cmd.cwd, flags.cover as string));
+  await made.handOver();
   if (cmd.json) await cmd.writeJSON({ path } satisfies AlbumCreateAnswer);
   else await cmd.writeLn(`Created album ${path}`);
   return 0;
 };
 
 /**
- * The album at `path` that files go to, and whether it was made for them: with `--create` it is when it
- * is not there. An album at `path` that is called something else than `--name` only has the slug of
+ * The album at `path` that files go to, with `made` when it was made for them: with `--create` it is when
+ * it is not there, and is then to be filled and handed over (`filling`). An album at `path` that is called something else than `--name` only has the slug of
  * that name, so the new one gets the next free number.
  */
-const albumFor = async (cmd: Command, path: string, flags: Record<string, unknown>): Promise<{ path: string; created: boolean }> => {
+const albumFor = async (cmd: Command, path: string, flags: Record<string, unknown>): Promise<{ path: string; made?: NewAlbum }> => {
   const { vfs } = cmd.sys;
   const name = flags.name as string | undefined;
   if (!flags.create) {
     if (name !== undefined || flags.access !== undefined) throw new Error('--name and --access are for --create');
-    return { path, created: false };
+    return { path };
   }
   let at = path;
   for (let n = 2; await isTaken(vfs, cmd.access, at); n++) {
     const there = await vfs.get<{ name?: string }>(cmd.access, at).catch(() => undefined);
-    if (name === undefined || there?.attrs.name?.toLocaleLowerCase() === name.toLocaleLowerCase()) return { path: at, created: false };
+    if (name === undefined || there?.attrs.name?.toLocaleLowerCase() === name.toLocaleLowerCase()) return { path: at };
     at = `${path}-${n}`;
   }
-  await createAlbum(cmd, at, name, flags.access as string | undefined);
-  return { path: at, created: true };
+  return { path: at, made: await createAlbum(cmd, at, name, flags.access as string | undefined) };
 };
 
 /**
@@ -520,8 +578,9 @@ const albumSet = async (cmd: Command, path: string, key: string, value: string):
  * is filed there and shared as the album is (`fileStagedMany`, all of them in one go, journaled so
  * `staging undo` puts them back). A file the album already holds or links is left alone. With
  * `create`, an album that is not there is made first (`albumFor`), titled `name`, with the
- * access `access` asks for. The span is refreshed at once, since a member arriving in `files/` raises no
- * membership fact of its own.
+ * access `access` asks for, and handed to its default owner once the files are in; what was filed there
+ * stays its uploader's. The span is refreshed at once, since a member arriving in `files/` raises no membership
+ * fact of its own.
  */
 const albumAdd = async (cmd: Command, wanted: string, files: string[], flags: Record<string, unknown>): Promise<number> => {
   if (files.length === 0) {
@@ -529,10 +588,33 @@ const albumAdd = async (cmd: Command, wanted: string, files: string[], flags: Re
     return 1;
   }
   const targets = [...new Set(files.map((file) => resolve(cmd.cwd, file)))];
-  for (const target of targets) await cmd.sys.vfs.get(cmd.access, target);
+  const ids = new Set<string>();
+  for (const target of targets) ids.add((await cmd.sys.vfs.get(cmd.access, target)).id);
 
-  const { path, created } = await albumFor(cmd, wanted, flags);
+  const { path, made } = await albumFor(cmd, wanted, flags);
+  const fill = () => addTo(cmd, path, targets, made !== undefined);
+  // Which staged files the caller filed, their own alone, is what lets them undo it.
+  const record = async (album: string) => {
+    const filed = (await cmd.sys.vfs.children(cmd.access, path)).filter(({ node }) => ids.has(node.id) && node.props.uid === cmd.access.uid);
+    if (filed.length > 0) await recordFiled(cmd, album, filed.map(({ node }) => node.id));
+  };
+  const result = made ? await filling(cmd, made, fill, record) : await fill();
 
+  if (cmd.json) {
+    await cmd.writeJSON(result satisfies AlbumAddResult);
+  } else {
+    const notes = [
+      result.created ? 'album created' : '',
+      result.moved.length ? `${result.moved.length} moved out of staging` : '',
+      result.already.length ? `${result.already.length} already there` : '',
+    ].filter(Boolean);
+    await cmd.writeLn(`Added ${result.added.length + result.moved.length} to ${path}${notes.length ? ` (${notes.join(', ')})` : ''}`);
+  }
+  return 0;
+};
+
+/** Link the files `targets` in the album at `path`, or file the staged ones there, and refresh its span. */
+const addTo = async (cmd: Command, path: string, targets: string[], created: boolean): Promise<AlbumAddResult> => {
   const { album, containerPath } = await albumMembers(cmd, path);
   const entries = await cmd.sys.vfs.children(cmd.access, containerPath);
   const used = await takenNames(cmd.sys.vfs, cmd.access, containerPath);
@@ -568,18 +650,7 @@ const albumAdd = async (cmd: Command, wanted: string, files: string[], flags: Re
   }
 
   if (result.added.length + result.moved.length > 0) await cmd.execute(`album-span ${shq(path)}`);
-
-  if (cmd.json) {
-    await cmd.writeJSON(result satisfies AlbumAddResult);
-  } else {
-    const notes = [
-      created ? 'album created' : '',
-      result.moved.length ? `${result.moved.length} moved out of staging` : '',
-      result.already.length ? `${result.already.length} already there` : '',
-    ].filter(Boolean);
-    await cmd.writeLn(`Added ${result.added.length + result.moved.length} to ${path}${notes.length ? ` (${notes.join(', ')})` : ''}`);
-  }
-  return 0;
+  return result;
 };
 
 /** The album `path` is in, the nearest album above it, or undefined outside every album. */
@@ -608,7 +679,8 @@ const albumAbove = async (cmd: Command, path: string, seen: Map<string, string |
  * picture only added to one album is added to this one instead; one whose picture the album
  * already has is removed rather than moved. A file the album links is moved in and that link
  * removed, so it is not shown twice. Every softlink at a moved path is re-pointed, as `mv` does.
- * With `create`, an album that is not there is made first (`albumFor`). The spans of this album and of the
+ * With `create`, an album that is not there is made first (`albumFor`), and handed to its default
+ * owner once the files are in; the files keep the owner and sharing they have. The spans of this album and of the
  * albums the files left are refreshed at once, since a member arriving in or leaving a `files/`
  * raises no membership fact of its own. Staged files are filed with `album add`, which shares them
  * as the album is.
@@ -624,8 +696,28 @@ const albumMove = async (cmd: Command, wanted: string, files: string[], flags: R
   const staged = sources.find(isStagedPath);
   if (staged) throw new Error(`${staged} is staged: put it in the album with album add`);
 
-  const { path, created } = await albumFor(cmd, wanted, flags);
+  const { path, made } = await albumFor(cmd, wanted, flags);
+  const fill = () => moveTo(cmd, path, sources, nodes, made !== undefined);
+  const result = made ? await filling(cmd, made, fill) : await fill();
 
+  for (const { path: failed, error } of result.failed) await cmd.writeError(`album: cannot move '${failed}': ${error}\n`);
+  if (cmd.json) {
+    await cmd.writeJSON(result satisfies AlbumMoveResult);
+  } else {
+    const notes = [
+      result.created ? 'album created' : '',
+      result.already.length ? `${result.already.length} already there` : '',
+      result.failed.length ? `${result.failed.length} not moved` : '',
+    ].filter(Boolean);
+    await cmd.writeLn(`Moved ${result.moved.length} to ${path}${notes.length ? ` (${notes.join(', ')})` : ''}`);
+  }
+  // As `mv`: a partly made move must still say what it moved, so only one that moved nothing fails.
+  return result.failed.length > 0 && result.moved.length === 0 && result.unlinked.length === 0 ? 1 : 0;
+};
+
+/** Move `sources`, whose nodes are `nodes`, into the album at `path`, and refresh the spans of the albums it changes. */
+const moveTo = async (cmd: Command, path: string, sources: string[], nodes: Node[], created: boolean): Promise<AlbumMoveResult> => {
+  const { vfs } = cmd.sys;
   const { containerPath } = await albumMembers(cmd, path);
   const entries = await vfs.children(cmd.access, containerPath);
   const used = await takenNames(vfs, cmd.access, containerPath);
@@ -701,20 +793,7 @@ const albumMove = async (cmd: Command, wanted: string, files: string[], flags: R
     }
     for (const each of albums) await cmd.execute(`album-span ${shq(each)}`);
   }
-
-  for (const { path: failed, error } of result.failed) await cmd.writeError(`album: cannot move '${failed}': ${error}\n`);
-  if (cmd.json) {
-    await cmd.writeJSON(result satisfies AlbumMoveResult);
-  } else {
-    const notes = [
-      created ? 'album created' : '',
-      result.already.length ? `${result.already.length} already there` : '',
-      result.failed.length ? `${result.failed.length} not moved` : '',
-    ].filter(Boolean);
-    await cmd.writeLn(`Moved ${result.moved.length} to ${path}${notes.length ? ` (${notes.join(', ')})` : ''}`);
-  }
-  // As `mv`: a partly made move must still say what it moved, so only one that moved nothing fails.
-  return result.failed.length > 0 && result.moved.length === 0 && result.unlinked.length === 0 ? 1 : 0;
+  return result;
 };
 
 const album = async (cmd: Command): CmdReturn => {

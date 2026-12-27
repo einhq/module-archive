@@ -211,18 +211,22 @@ Deno.test({
       assertEquals(instance.attrs.vars?.FORCE, '-f');
     });
 
-    await t.step('a face embedding starts assignment keyed on its region', async () => {
-      await client.exec(`mkdir -p ${ALBUMS_ROOT}/t/a.jpg/regions`);
-      await vfs.create(ADMIN_ACCESS, 'media-region', `${ALBUMS_ROOT}/t/a.jpg/regions`, 'face-0', {
-        attrs: { fileId: await nodeIdOf(`${ALBUMS_ROOT}/t/a.jpg`), confidence: 0.9 },
-      });
-      await vfs.create(ADMIN_ACCESS, 'embedding', `${ALBUMS_ROOT}/t/a.jpg/regions/face-0`, 'embedding', {
-        attrs: { embeddingType: 'face_transface', capacity: 512 },
-      });
+    await t.step("a file's faces are assigned in one run, once detection has finished, and none is started for no faces", async () => {
+      const photo = `${ALBUMS_ROOT}/t/a.jpg`;
+      const nodeId = await nodeIdOf(photo);
+      await client.exec(`mkdir -p ${photo}/regions`);
+      const faces: string[] = [];
+      for (const name of ['face-0', 'face-1']) {
+        faces.push((await vfs.create(ADMIN_ACCESS, 'media-region', `${photo}/regions`, name, { attrs: { fileId: nodeId, confidence: 0.9 } })).id);
+        await vfs.create(ADMIN_ACCESS, 'embedding', `${photo}/regions/${name}`, 'embedding', { attrs: { embeddingType: 'face_transface', capacity: 512 } });
+      }
+      await vfs.update(ADMIN_ACCESS, photo, { attrs: { facesAt: '2026-09-07T07:00:00Z', faceCount: 2 } });
 
-      const faceId = await nodeIdOf(`${ALBUMS_ROOT}/t/a.jpg/regions/face-0`);
-
-      await waitFor(() => hasInstance('media-face-assign', faceId), 'media-face-assign instance');
+      await waitFor(() => hasInstance('media-face-assign', nodeId), 'media-face-assign instance');
+      for (const face of faces) assertEquals(await hasInstance('media-face-assign', face), false, 'no run of its own for a face');
+      // The video above finished detection with nobody in it.
+      assertEquals(await hasInstance('media-face-assign', await nodeIdOf(`${ALBUMS_ROOT}/t/v.mp4`)), false);
+      await waitFor(async () => String((await client.exec('cat /tmp/markers/log')).data).includes(`assign-faces ${photo}`), 'assign-faces for the photo');
     });
 
     await t.step('removing a media file publishes media.file.removed with what the file was', async () => {
@@ -315,13 +319,14 @@ Deno.test({
       await vfs.update(ADMIN_ACCESS, photo, { attrs: { facesAt: '2026-09-07T07:00:00Z', faceCount: 2 } });
       const { mode } = (await vfs.get(ADMIN_ACCESS, photo)).props;
       await vfs.update(ADMIN_ACCESS, photo, { props: { mode: mode | MODE_HIDDEN } });
-      const waiting = await vfs.create(ADMIN_ACCESS, 'media-region', `${photo}/regions`, 'face-0', { attrs: { awaitsUnhide: true } });
-      const other = await vfs.create(ADMIN_ACCESS, 'media-region', `${photo}/regions`, 'face-1');
+      await vfs.create(ADMIN_ACCESS, 'media-region', `${photo}/regions`, 'face-0', { attrs: { awaitsUnhide: true } });
+      const assigned = async () => (await vfs.get(ADMIN_ACCESS, `${PIPELINE_INSTANCES_PATH}/media-face-assign/${await nodeIdOf(photo)}`)).attrs;
+      await waitFor(async () => (await assigned().catch(() => undefined))?.status === 'completed', 'the run detection started');
       // As an album shown again does it.
       await client.exec(`hidden on --password=admin && access-set ${ALBUMS_ROOT}/t/hidden.jpg --unhide`);
 
-      await waitFor(() => hasInstance('media-face-assign', waiting.id), 'media-face-assign for the waiting face');
-      assertEquals(await hasInstance('media-face-assign', other.id), false, 'a face that does not wait is not assigned again');
+      const startedBy = async () => ((await assigned().catch(() => undefined))?.triggerEvent as { type?: string } | undefined)?.type;
+      await waitFor(async () => (await startedBy()) === MEDIA_EVENTS.facesUnhidden, 'media-face-assign for the waiting face');
     });
 
     await t.step('a recording no longer hidden has its waiting voices decided again', async () => {

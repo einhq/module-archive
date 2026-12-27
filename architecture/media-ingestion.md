@@ -45,11 +45,11 @@ waits for rather than by a shared DAG:
    | `media-faces`            | `metadata.interpreted` (image)                                                                         | pool `faces` (1 model slot, priority 100), then `face-crops` (1 cpu)                                                                 |
    | `media-video-faces`      | `metadata.interpreted` (video)                                                                         | pool `faces` (1 model slot, priority 50), then `face-crops` (1 cpu)                                                                  |
    | `media-faces-stale`      | `faces.stale` (image/video), not `undecodable`                                                         | pool `faces` (1 model slot; priority 20/10), then `face-crops` (1 cpu)                                                               |
-   | `media-face-assign`      | `face.detected` (one per face)                                                                         | pool `face-assign` (1 cpu, exclusive)                                                                                                |
+   | `media-face-assign`      | `faces.completed` (with faces), `faces.unhidden`                                                       | pool `person-assign` (1 cpu, exclusive `person-mint`)                                                                                |
    | `media-voiceprint`       | `transcript.generated`, `speakers.missing`; not `speakersAt`                                           | pool `diarize` (1 model slot; priority 30)                                                                                           |
    | `media-voiceprint-stale` | `speakers.stale`, not `undecodable`                                                                    | pool `diarize` (1 model slot; priority 10)                                                                                           |
-   | `media-speaker-assign`   | `speakers.detected` (one per recording), `speakers.face-changed`                                       | pool `speaker-assign` (1 cpu, exclusive `person-mint`)                                                                               |
-   | `media-speaker-faces`    | `faces.completed` (video with `speakersAt`)                                                            | pool `diarize` (1 model slot; priority 30), then `speaker-assign` (1 cpu, exclusive `person-mint`)                                   |
+   | `media-speaker-assign`   | `speakers.detected` (one per recording), `speakers.face-changed`                                       | pool `person-assign` (1 cpu, exclusive `person-mint`)                                                                                |
+   | `media-speaker-faces`    | `faces.completed` (video with `speakersAt`)                                                            | pool `diarize` (1 model slot; priority 30), then `person-assign` (1 cpu, exclusive `person-mint`)                                    |
    | `media-duplicates`       | `duplicates.stale`                                                                                     | pool `dedupe` (1 cpu, priority 20)                                                                                                   |
    | `staging-sidecars`       | `staging.sidecars.arrived` (a sidecar, or media beside an unpaired one, landed)                        | pool `sidecars` (1 cpu, priority 30, exclusive)                                                                                      |
    | `staging-organize`       | `staging.category.changed` (a category's files changed, or a run was asked for)                        | pool `organize` (1 cpu, priority 15, reserved)                                                                                       |
@@ -115,19 +115,23 @@ waits for rather than by a shared DAG:
    offers `models` slots, `media-worker` offers `cpu` slots. Each takes the kinds the modules name
    in their drop-ins, and the archive names its own: `etc/media-models.d/kinds` (`faces`, `ocr`,
    `embed-text`, `transcribe`, `diarize`) and `etc/media-worker.d/kinds` (`unzip`, `interpret`,
-   `face-assign`, `speaker-assign`, `dedupe`, `retime`, `organize`, `sidecars`, all but the first
+   `person-assign`, `dedupe`, `retime`, `organize`, `sidecars`, all but the first
    in the share kept for the work after ingest); the media module names the reading, the
    renditions, the picture vectors and the fingerprints. A `kind` no worker takes does not run slowly — it
    never runs at all, so `test/media/model-slots.test.ts` holds every step's kind to a drop-in.
    Matching runs for everyone, so `assign-faces`, `cluster-faces`, a camera's faces and a face seen
    speaking all search the vectors as an access that does not see hidden things (`withoutHidden`): a
    face on a hidden file has no vote. It may join a person, but starts none: `assign-faces` marks it
-   `awaitsUnhide`, and the bridge announces it as `face.detected` again when its file's mode changes.
+   `awaitsUnhide`, and the bridge announces its file as `faces.unhidden` when the file's mode changes.
    Voices are the same: `assign-speakers` and `cluster-voices` leave the voices of hidden recordings
    out, and one that waits has its recording announced as `speakers.detected` again.
-   `assign-faces` also declares `exclusive: person-mint`, so two faces of the same
-   new person cannot each mint one — previously only the worker's concurrency
-   prevented that, and only by accident.
+   A run of `assign-faces` decides every face of a file, so `media-face-assign` starts once per
+   file, when detection has finished. It and `assign-speakers` declare `exclusive: person-mint`, so two
+   faces or voices of the same new person cannot each mint one, and share the kind `person-assign`:
+   the worker takes turns between kinds, and priority orders only the jobs within one. What was found
+   again in an old file (`facesAgain`, `voicesAgain` on the file, written by `detect-faces -f` and
+   `voiceprint-file -f`) is announced in the bulk lane, so it is decided behind every new file's
+   faces and voices; a person's own correction of such a face is not.
    Its second step, `person-cover --file` (module `people`), runs inline after the assignment
    and gives every named person in the image who has no cover a `coverPhoto` link to the crop
    of one of their own faces (`@archive/people/cover`): human-assigned faces first, then photos where
@@ -546,6 +550,14 @@ waits for rather than by a shared DAG:
    publishing the manifest and repairs missing or orphaned managed views after interruption. It finds an album's marked directories by the marker's `mediaStack.albumId`
    (the `media_stack_album` index), not by looking under each member. Originals and their paths
    are never changed.
+
+   The `stack` folder and the marked ones in it have the access the VFS gives what is made in a file: the
+   photo's owner, group, mode and access list. So they follow the photo when its owner makes it private or
+   shares it, and whoever reads the photo reads the links' names. The links are the administrator's when the pipeline makes them, since an
+   administrator's write follows only an administrator's links, and stay open whatever the photo's mode
+   (core's access walk); one to hidden media, in a hidden album that links a shared photo, takes that
+   media's access (`matchLinkAccess`). Archive up to 0.22.21 made the folders the administrator's too;
+   `album-stack-repair --apply`, declared as the repair `stack-folders`, gives those to the photo's owner.
 
    The manifest format is archive's media area's (`modules/archive/lib/media/media-stacks.ts`); core never
    reads it. `members-album` marks each hidden member with the front that stands for it and the
@@ -1005,7 +1017,8 @@ hand or imported (not `auto` or `cluster`, which recognition guesses again) name
 kept file's region it overlaps (IoU ≥ 0.5) that has nobody or only a machine's guess, or else on a
 new `manual-<n>` region with the drop's box and crop; a drop's `people/` tag joins the kept file's
 when nothing there names that person. The drops' comments move to the kept file, keeping author and
-time. A plan that would write the kept file is refused when the caller cannot write it, and nothing
+time, and each is given the access a comment made there has (`commentAccess`), so those who read the
+kept file read it and nobody else does. A plan that would write the kept file is refused when the caller cannot write it, and nothing
 is written for a path that is not a file, is in a trash or is both kept and dropped. Then the staged
 drops leave their inbox's duplicate findings (the trashed form) and their category's suggested
 groups (`leaveSuggestedAlbums` in `@archive/staging/file`); a
@@ -1269,7 +1282,7 @@ drift apart, and an import may name a detection too, as `transfer`: by pairing a
 the detection inside it (`@archive/media/face-match`, which takes the largest detection wholly
 inside the box, and none narrower than a fraction of it). A `transfer` is a name a human typed,
 so recognition treats it as an anchor and `face-reset` clears it only with `--source transfer` or `all`.
-`assign-faces` runs per image from `detect-faces`:
+`assign-faces` runs per file once `detect-faces` is done with it:
 `findSimilar` over the whole face space, attach on a clear win, otherwise mint an unnamed
 person — self-reinforcing, since the next photo of that stranger joins the person the first
 one created. `cluster-faces --create-people` is the batch form for a backfill. All three

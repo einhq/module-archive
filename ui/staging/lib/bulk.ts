@@ -14,6 +14,22 @@ export function journalOf(answer: unknown): string[] {
 }
 
 /**
+ * What a command that failed part-way had answered by then, from the error it failed with (the
+ * kit's `ExecError`, which keeps its output): a promote whose album was made and some of whose
+ * photos did not move. Undefined for any other failure.
+ */
+export function partialAnswer(error: unknown): unknown {
+  const output = (error as { output?: unknown } | null)?.output;
+  if (typeof output !== 'string') return undefined;
+  try {
+    const answer: unknown = JSON.parse(output);
+    return typeof answer === 'object' && answer !== null ? answer : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * The groups an answer left where they were, by path: those that changed under the reader
  * (`changed`), and those `staging accept` skipped, for whatever reason.
  */

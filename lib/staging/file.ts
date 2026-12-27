@@ -14,7 +14,7 @@ import type { GroupSnapshot, StagedAccess, StagingUndoPlan } from '@archive/stag
 import type { Command } from '@ein/client';
 import { shq, verifyAccess } from '@ein/client';
 import { monotonicUlid } from '@std/ulid';
-import { basename, join } from '@std/path';
+import { basename, dirname, join } from '@std/path';
 import { groupsDirOf, parseStagedPath, stagedPlace } from '@archive/staging/paths';
 import { leaveSuggestedAlbums, snapshotGroups, suggestionsOf } from '@archive/staging/membership';
 import { createJournalEntry, finishJournalEntry, type JournalDraft, type JournalEntry, journalTitle } from '@archive/staging/journal';
@@ -54,6 +54,27 @@ export const freeName = (name: string, used: Set<string>): string => {
   }
 };
 
+/**
+ * Refuse staged `files` the caller may not move, before anything changes: moving one takes the
+ * right to change it, and to take it out of its folder. One that is someone else's in the caller's
+ * own staging area is given back by an administrator's `staging init` (`@archive/staging/ownership`).
+ */
+export const assertMovable = async (vfs: Vfs, access: Access, files: string[]): Promise<void> => {
+  const nodes = await nodesAt(vfs, access, files);
+  const folders = new Map<string, boolean>();
+  for (const folder of new Set(files.map((file) => dirname(file)))) {
+    const props = await vfs.get(access, folder).then((node) => node.props, () => undefined);
+    folders.set(folder, props !== undefined && verifyAccess(access, props, 'w') && verifyAccess(access, props, 'x'));
+  }
+  const refused = files.filter((file) => {
+    const node = nodes.get(file);
+    return !folders.get(dirname(file)) || !node || !verifyAccess(access, node.props, 'w');
+  });
+  if (refused.length === 0) return;
+  const what = folders.get(dirname(refused[0])) ? refused[0] : dirname(refused[0]);
+  throw new Error(`nothing was filed: ${refused.length} of ${filesWord(files.length)} cannot be moved, as you may not change ${what}`);
+};
+
 /** Staged files planned to be filed into `albumDir`: each one's move, and the groups they leave. */
 type FilingPlan = {
   albumDir: string;
@@ -70,8 +91,8 @@ type FilingPlan = {
  * promote is about to move there, has the names of `movingIn` taken, the directory that will be it;
  * one that will be made is taken as empty. The caller checks it may make either.
  *
- * Throws for a file that is not staged, and for an existing `albumDir` the caller cannot write
- * into.
+ * Throws for a file that is not staged or that the caller may not move (`assertMovable`), and for an
+ * existing `albumDir` the caller cannot write into.
  */
 export const planFiling = async (cmd: Command, files: string[], albumDir: string, movingIn?: string): Promise<FilingPlan> => {
   const { vfs } = cmd.sys;
@@ -92,6 +113,7 @@ export const planFiling = async (cmd: Command, files: string[], albumDir: string
   const ids = await idsAt(vfs, cmd.access, unique);
   const missing = unique.find((file) => !ids.has(file));
   if (missing) throw new Error(`not found: ${missing}`);
+  await assertMovable(vfs, cmd.access, unique);
   const nodes = await vfs.getNodesByIds(cmd.access, [...ids.values()]);
   const moves = unique.map((file) => {
     const id = ids.get(file)!;

@@ -6,6 +6,7 @@
  */
 import type { StagingEditResult, StagingUndoResult } from '@archive/staging/api';
 import { type BulkHandle, type BulkHost, type BulkSpec, createBulkRuns } from './bulk-run.ts';
+import { partialAnswer } from './bulk.ts';
 import { undoEntries } from './decision-commands.ts';
 import type { GroupRef } from './selection-command.ts';
 
@@ -26,7 +27,8 @@ export type Decision<T, G extends GroupRef = GroupRef> = {
   check?: (answer: T) => void;
   /**
    * What is left to do once the command is through, in its turn of the queue: the rest of an album
-   * just made. Answers whether the decision can still be undone. Never throws.
+   * just made, also when some of its pictures failed to move. Answers whether the decision can still
+   * be undone. Never throws.
    */
   after?: (answer: T) => Promise<boolean>;
   /** An edit of the groups: those it made or changed are read again, and those it removed leave. */
@@ -192,7 +194,12 @@ export function createGroupDecisions<G extends GroupRef = GroupRef>(
     const queued: number = queue.enqueue<T>({
       label: decision.label,
       run: async () => {
-        const answer = await exec<T>(decision.command);
+        const answer = await exec<T>(decision.command).catch(async (error) => {
+          // An album made before some of its pictures failed to move is there: it gets its access and the rest all the same.
+          const partial = decision.after && partialAnswer(error);
+          if (partial) await decision.after!(partial as T);
+          throw error;
+        });
         decision.check?.(answer);
         if (decision.after) undoAllowed = await decision.after(answer);
         return answer;

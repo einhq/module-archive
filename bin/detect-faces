@@ -17,6 +17,7 @@ import {
   FACE_TRACK_MIMETYPE,
   FACE_TRACK_NAME,
   faceEmbeddingPathOf,
+  FACES_AGAIN_ATTR,
   FACES_EMS_ATTR,
   REGION_TYPE,
   REGIONS_DIR,
@@ -233,9 +234,18 @@ const detectFaces = async (cmd: Command): CmdReturn => {
   // the crawl has not reached — and anything that needs to know whether the
   // people signal is complete (the staging organizer) would have to guess.
   // `facesBy` says which models found them, so faces from other ones are found again;
-  // `facesEms`, on a video, which EMS release read it (`video-faces-repair`).
+  // `facesEms`, on a video, which EMS release read it (`video-faces-repair`); `facesAgain` whether
+  // a detection had run on it before, which puts deciding who they are behind new files' faces.
   const markDetected = (count: number) =>
-    vfs.update(access, inputPath, { attrs: { facesAt: detectedAt, faceCount: count, facesBy: FACE_MODEL, ...(video ? { [FACES_EMS_ATTR]: detection.api || null } : {}) } });
+    vfs.update(access, inputPath, {
+      attrs: {
+        facesAt: detectedAt,
+        faceCount: count,
+        facesBy: FACE_MODEL,
+        [FACES_AGAIN_ATTR]: typeof fileAttrs.facesAt === 'string' ? true : null,
+        ...(video ? { [FACES_EMS_ATTR]: detection.api || null } : {}),
+      },
+    });
 
   if (faces.length === 0) {
     await markDetected(0);
@@ -268,8 +278,8 @@ const detectFaces = async (cmd: Command): CmdReturn => {
       detectedBy: FACE_MODEL,
     };
 
-    // The region first, with everything about the box; then the embedding under it. The
-    // embedding's arrival is the `media.face.detected` fact, and assignment reads the region.
+    // The region first, with everything about the box; then the embedding under it, whose arrival
+    // is the `media.face.detected` fact, about the region.
     // A region continued keeps its name and its person: only the detection is new.
     log(continued ? 'updating face region' : 'creating face region', { regionPath, embeddingLength: face.embedding.length });
     try {
@@ -336,9 +346,8 @@ const detectFaces = async (cmd: Command): CmdReturn => {
   // now rests on — without it the file re-detects on every re-emission.
   await markDetected(writtenFaces.length);
 
-  // Assignment is a separate pipeline, triggered per face by the bridge. It is
-  // pure database work (a kNN over every known face) and used to run here, on
-  // the GPU worker's single permit — holding the card idle for the duration.
+  // Who each face is gets decided by a pipeline of its own, which the bridge starts on `facesAt`:
+  // it is pure database work (a kNN over every known face) and would hold a model slot here.
 
   // Output results
   if (cmd.json) {

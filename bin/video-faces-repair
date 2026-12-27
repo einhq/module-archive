@@ -48,7 +48,7 @@ const videoFacesRepair = async (cmd: Command): CmdReturn => {
     }
     if (!apiAtLeast(ems.api, EMS_READS_INTERLACED)) {
       await cmd.writeError(`video-faces-repair: the media service is ${ems.api}, and only ${EMS_READS_INTERLACED} or later reads every interlaced video: update it first\n`);
-      return 1;
+      return STEP_EXIT_TEMPORARY;
     }
   }
 
@@ -113,7 +113,7 @@ const videoFacesRepair = async (cmd: Command): CmdReturn => {
     );
     if (unread > 0) await cmd.writeLn(`${unread} video(s) not yet read for being interlaced: run renditions-deinterlace --apply, then this again`);
   }
-  return 0;
+  return cmd.interrupted ? 130 : 0;
 };
 
 videoFacesRepair.spec = {

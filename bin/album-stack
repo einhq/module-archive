@@ -7,10 +7,19 @@
  * original or changing any path-based relationship.
  */
 
-import { type CmdReturn, collectUnknownFlags, type Command, parseArgs, reportUnknownFlags } from '@ein/client';
+import { ADMIN_ACCESS, type CmdReturn, collectUnknownFlags, type Command, isHiddenMode, matchLinkAccess, MODE_HIDDEN, parseArgs, reportUnknownFlags } from '@ein/client';
 import { albumMembers, everyonesAccess } from '@archive/media/album-members';
 import { withAlbumLock } from '@archive/media/album-lock';
-import { type AlbumMediaStacks, MEDIA_STACKS_ATTR, MEDIA_STACKS_VERSION, type MediaStackGroup, parseAlbumMediaStacks } from '@archive/media/media-stacks';
+import {
+  type AlbumMediaStacks,
+  isStackOf,
+  MEDIA_STACKS_ATTR,
+  MEDIA_STACKS_VERSION,
+  type MediaStackGroup,
+  parseAlbumMediaStacks,
+  STACK_DIR,
+  type StackMarker,
+} from '@archive/media/media-stacks';
 import { basename, dirname, resolve } from '@std/path';
 import type { AlbumStackMutation } from '@archive/media/api';
 import { AUTO_ORIGIN } from '@archive/staging/auto-album';
@@ -23,7 +32,6 @@ const DEFAULT_MAX_GAP_SECONDS = 10;
 const ALBUM_PAGE = 200;
 const FINGERPRINT_PAGE = 2_000;
 const GROUP_PAGE = 500;
-const STACK_DIR = 'stack';
 
 type NodeLike = Awaited<ReturnType<Command['sys']['vfs']['get']>>;
 
@@ -38,8 +46,6 @@ type AlbumMember = {
   fingerprintComputedAt?: string;
   vector?: number[];
 };
-
-type StackMarker = { mediaStack?: { version?: number; albumId?: string } };
 
 type RefreshOptions = {
   threshold: number;
@@ -287,12 +293,10 @@ async function signatureFor(
 
 const groupsEqual = (a: readonly MediaStackGroup[], b: readonly MediaStackGroup[]): boolean => JSON.stringify(a) === JSON.stringify(b);
 
-const markerMatches = (attrs: StackMarker, albumId: string): boolean => attrs.mediaStack?.version === MEDIA_STACKS_VERSION && attrs.mediaStack.albumId === albumId;
-
 async function removeManagedGroup(cmd: Command, groupPath: string, albumId: string, refuseUnmanaged = true): Promise<void> {
   if (!await cmd.sys.vfs.exists(cmd.access, groupPath, { follow: false })) return;
   const node = await cmd.sys.vfs.get<StackMarker>(cmd.access, groupPath, { follow: false });
-  if (node.type !== 'directory' || !markerMatches(node.attrs, albumId)) {
+  if (node.type !== 'directory' || !isStackOf(node.attrs, albumId)) {
     if (refuseUnmanaged) throw new Error(`${groupPath}: refusing to replace an unmanaged stack directory`);
     return;
   }
@@ -304,6 +308,13 @@ async function removeManagedGroup(cmd: Command, groupPath: string, albumId: stri
  * pointing at a member stays, one pointing elsewhere goes, a missing one is added. A refresh that
  * leaves a group as it was writes no node, so a crawl's member changes touch only the stacks they
  * move (ein/core#947).
+ *
+ * The folders get the access the VFS gives what is made in the photo, its owner's, so that they follow
+ * the photo when its owner changes who sees it. The links are the caller's: an administrator's write
+ * follows only an administrator's links. One to hidden media is made hidden, as the front may be a shared
+ * photo that a hidden album links; `matchLinkAccess` then gives it that media's access.
+ *
+ * Returns the folder of links and the paths newly linked.
  */
 async function materializeGroup(
   cmd: Command,
@@ -311,24 +322,22 @@ async function materializeGroup(
   albumId: string,
   group: MediaStackGroup,
   byId: ReadonlyMap<string, AlbumMember>,
-): Promise<string> {
+): Promise<{ groupPath: string; linked: string[] }> {
   const front = byId.get(group.frontId);
   if (!front) throw new Error(`${albumPath}: stack front ${group.frontId} is no longer a member`);
   const stackPath = `${front.path}/${STACK_DIR}`;
-  await cmd.sys.vfs.ensure(cmd.access, 'directory', front.path, STACK_DIR, {
-    props: { uid: cmd.access.uid, gid: cmd.access.gid, mode: 0o750 },
-  });
+  await cmd.sys.vfs.ensure(cmd.access, 'directory', front.path, STACK_DIR);
   const groupPath = `${stackPath}/${albumId}`;
   const marker = { mediaStack: { version: MEDIA_STACKS_VERSION, albumId } };
 
-  const expected = new Set(group.memberIds.flatMap((id) => {
+  const expected = new Map(group.memberIds.flatMap((id) => {
     const member = id === group.frontId ? undefined : byId.get(id);
-    return member ? [member.path] : [];
+    return member ? [[member.path, member.node] as const] : [];
   }));
   const used = new Set<string>();
   if (await cmd.sys.vfs.exists(cmd.access, groupPath, { follow: false })) {
     const node = await cmd.sys.vfs.get<StackMarker>(cmd.access, groupPath, { follow: false });
-    if (node.type !== 'directory' || !markerMatches(node.attrs, albumId)) {
+    if (node.type !== 'directory' || !isStackOf(node.attrs, albumId)) {
       throw new Error(`${groupPath}: refusing to replace an unmanaged stack directory`);
     }
 
@@ -340,23 +349,22 @@ async function materializeGroup(
       }
       await cmd.sys.vfs.unlink(cmd.access, `${groupPath}/${entry.name}`, groupPath, { recursive: true, readlink: true });
     }
+    // The name of a link the caller does not see, to a photo hidden since, is taken too.
+    for (const { name } of (await cmd.sys.vfs.getChildLinksByIds(ADMIN_ACCESS, [node.id])).get(node.id) ?? []) used.add(name);
   } else {
-    await cmd.sys.vfs.create(cmd.access, 'directory', stackPath, albumId, {
-      props: { uid: cmd.access.uid, gid: cmd.access.gid, mode: 0o750 },
-      attrs: marker,
-    });
+    await cmd.sys.vfs.create(cmd.access, 'directory', stackPath, albumId, { attrs: marker });
   }
 
-  for (const target of expected) {
+  for (const [target, { props }] of expected) {
     const base = basename(target);
     let name = base;
     for (let suffix = 2; used.has(name); suffix++) name = `${base}-${suffix}`;
     used.add(name);
     await cmd.sys.vfs.create(cmd.access, 'softlink', groupPath, name, {
-      props: { uid: cmd.access.uid, gid: cmd.access.gid, mode: 0o777, softlink: target },
+      props: { uid: cmd.access.uid, gid: cmd.access.gid, mode: isHiddenMode(props.mode) ? MODE_HIDDEN | 0o700 : 0o777, softlink: target },
     });
   }
-  return groupPath;
+  return { groupPath, linked: [...expected.keys()] };
 }
 
 /**
@@ -376,7 +384,7 @@ async function managedGroups(cmd: Command, albumId: string): Promise<Map<string,
       after,
       limit: GROUP_PAGE,
     });
-    for (const row of rows) if (markerMatches(row.node.attrs as StackMarker, albumId)) markers.set(row.id, row.node.attrs as StackMarker);
+    for (const row of rows) if (isStackOf(row.node.attrs as StackMarker, albumId)) markers.set(row.id, row.node.attrs as StackMarker);
     if (rows.length < GROUP_PAGE) break;
     const last = rows[rows.length - 1];
     after = { value: last.sortValue, id: last.id };
@@ -471,7 +479,13 @@ async function writeManifest(
 ): Promise<void> {
   const byId = new Map(members.map((member) => [member.id, member]));
   const keep = new Set<string>();
-  for (const group of manifest.groups) keep.add(await materializeGroup(cmd, albumPath, album.id, group, byId));
+  const targets: string[] = [];
+  for (const group of manifest.groups) {
+    const { groupPath, linked } = await materializeGroup(cmd, albumPath, album.id, group, byId);
+    keep.add(groupPath);
+    targets.push(...linked);
+  }
+  await matchLinkAccess(cmd.sys.vfs, targets);
   await cmd.sys.vfs.update(cmd.access, albumPath, { attrs: { [MEDIA_STACKS_ATTR]: manifest } });
   await cleanupOldGroups(cmd, album.id, previous, keep);
   // A run interrupted after making links but before publishing the manifest

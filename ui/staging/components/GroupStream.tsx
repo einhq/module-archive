@@ -744,16 +744,20 @@ export function GroupStream({ category, decisions, onChanged, onShowFiles, still
     }
     const count = partsCount(what);
     let made: AlbumTarget | undefined;
+    const madeBy = (answer: unknown) => {
+      const { album } = answer as StagingPromoteResult;
+      if (album) made = { path: album.path, title: album.title };
+      return made;
+    };
     startRun({
       verb: 'Filing',
       label: `Filing ${selectionWords(count)} in a new album “${title}”`,
       chunks: [start.first],
       then: (answer) => {
-        const album = (answer as StagingPromoteResult).album;
-        if (!album) return [];
-        made = { path: album.path, title: album.title };
-        return fileChunks(start.rest, album.path);
+        const album = madeBy(answer);
+        return album ? fileChunks(start.rest, album.path) : [];
       },
+      partly: madeBy,
       ...(setup.finish ? { last: () => finishMade(setup, made?.path) } : {}),
       total: count,
       done: (tally) => `${photos(tally.files)} filed in “${made?.title ?? title}”`,

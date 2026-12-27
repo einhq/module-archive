@@ -129,6 +129,35 @@ Deno.test({
         const added = await anna.execJson<{ album: string }>(`album add ${ALBUMS_ROOT}/Lighthouse /tmp/beam.txt --create --name 'Lighthouse' --access private`);
         assertEquals(added.album, `${ALBUMS_ROOT}/Lighthouse-3`);
 
+        // What is put in one as it is made keeps its own access, though she may only look at the album then.
+        await cmd.shouldSucceed('config set CFG_DEFAULT_ACCESS_MODE 0750');
+        const accessOf = async (path: string) => {
+          const { uid, gid, mode } = (await vfs.get(ADMIN_ACCESS, path, { readlink: true })).props;
+          return [uid, gid, mode & 0o777];
+        };
+        await asAnna.shouldSucceed(
+          `mkdir ${ALBUMS_ROOT}/shore && echo wave > /tmp/wave.txt && echo tide > ${ALBUMS_ROOT}/shore/tide.txt && chmod 640 /tmp/wave.txt ${ALBUMS_ROOT}/shore/tide.txt`,
+        );
+        const [wave, tide] = [await accessOf('/tmp/wave.txt'), await accessOf(`${ALBUMS_ROOT}/shore/tide.txt`)];
+        await asAnna.shouldSucceed(`album add ${ALBUMS_ROOT}/Waves /tmp/wave.txt --create`);
+        assertEquals([await accessOf(`${ALBUMS_ROOT}/Waves`), await accessOf('/tmp/wave.txt')], [[0, 7300, 0o750], wave]);
+        assert(await vfs.exists(ADMIN_ACCESS, `${ALBUMS_ROOT}/Waves/wave.txt`, { follow: false }));
+        await asAnna.shouldSucceed(`album move ${ALBUMS_ROOT}/Tides ${ALBUMS_ROOT}/shore/tide.txt --create`);
+        assertEquals([await accessOf(`${ALBUMS_ROOT}/Tides`), await accessOf(`${ALBUMS_ROOT}/Tides/tide.txt`)], [[0, 7300, 0o750], tide]);
+        await asAnna.shouldSucceed(`album create ${ALBUMS_ROOT}/Covered --cover /tmp/wave.txt`);
+        assertEquals(await accessOf(`${ALBUMS_ROOT}/Covered`), [0, 7300, 0o750]);
+        assert(await vfs.exists(ADMIN_ACCESS, `${ALBUMS_ROOT}/Covered/coverPhoto`, { follow: false }));
+
+        // A file with the name of one of an album's own links is content like any other.
+        await asAnna.shouldSucceed('echo precious > /tmp/next');
+        await asAnna.shouldSucceed(`album move ${ALBUMS_ROOT}/Named /tmp/next --create`);
+        assertEquals([await vfs.exists(ADMIN_ACCESS, `${ALBUMS_ROOT}/Named/next`), await vfs.exists(ADMIN_ACCESS, '/tmp/next')], [true, false]);
+
+        // One that nothing could be moved into is not left behind.
+        await cmd.shouldSucceed('echo rock > /srv/closed/rock.txt && chmod 644 /srv/closed/rock.txt');
+        assertEquals((await anna.exec(`album move ${ALBUMS_ROOT}/Rocks /srv/closed/rock.txt --create`)).success, false);
+        assertEquals([await vfs.exists(ADMIN_ACCESS, `${ALBUMS_ROOT}/Rocks`), await vfs.exists(ADMIN_ACCESS, '/srv/closed/rock.txt')], [false, true]);
+
         // Neither as she likes: not to another user, not into a group she is not in.
         await asAnna.shouldSucceed(`mkdir ${ALBUMS_ROOT}/own`);
         assertEquals((await anna.exec(`chown admin ${ALBUMS_ROOT}/own`)).success, false);

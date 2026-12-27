@@ -1,0 +1,187 @@
+#!ts
+/**
+ * album-stack-repair — give the stack folders in photos the access of the photo they are in.
+ *
+ * `album-stack` in archive up to 0.22.21 made a photo's `stack` folder, and the folder in it for each
+ * album, as whoever ran it: the administrator, for the pipeline. A member who made such a photo private
+ * was then shut out of them, and could not open them by sharing it again. This gives each folder whose
+ * owner or group is not the photo's the photo's owner, group, mode and access list. The links in them stay
+ * the administrator's, but for one to hidden media, which takes that media's access before its folder is
+ * opened.
+ *
+ * Told by where they lie and by `album-stack`'s mark on the folders in them: a `stack` folder that holds
+ * anything else, or that is filed somewhere else too, is left as it is, since giving it away could give
+ * away what somebody else put there. One in a trash has no path and is not looked at until it is put back.
+ *
+ * It says what it would do; `--apply` writes. It can be stopped, and run again at any time.
+ */
+
+import type { CmdReturn, Command, NodeId, NodeVFS } from '@ein/client';
+import { ADMIN_ACCESS, isHiddenMode, matchLinkAccess, MODE_HIDDEN, type Node, NodeNotFoundError, type NodePropsUpdate, parseArgs } from '@ein/client';
+import type { AlbumStackRepairAnswer } from '@archive/media/api';
+import { isStackOf, STACK_DIR, type StackMarker } from '@archive/media/media-stacks';
+import { basename } from '@std/path';
+
+/** Folders one query page returns. */
+const PAGE = 1000;
+
+/** Paths read at once. */
+const READS = 16;
+
+/** Why a write is refused: what is there is not what was read. */
+class Changed extends Error {}
+
+type Folder = { id: NodeId; path: string; uid: number };
+
+/** The access of a folder in `photo`: the photo's own, passable where it is readable, and never everyone's to write. */
+const accessIn = ({ props }: Node): NodePropsUpdate => {
+  const shared = props.mode & 0o075;
+  return {
+    uid: props.uid,
+    gid: props.gid,
+    mode: 0o700 | shared | ((shared & 0o044) >> 2) | (isHiddenMode(props.mode) ? MODE_HIDDEN : 0),
+    acl: props.acl ?? [],
+  };
+};
+
+/**
+ * Those of `paths` that are files. A link somebody made to a folder high up would have
+ * `matchLinkAccess` look at every link below it, and reach its limit before the ones that count.
+ */
+const filesAmong = async (vfs: NodeVFS, paths: string[]): Promise<string[]> => {
+  const files: string[] = [];
+  for (let at = 0; at < paths.length; at += READS) {
+    const batch = paths.slice(at, at + READS);
+    const nodes = await Promise.all(batch.map((path) => vfs.get(ADMIN_ACCESS, path).catch(() => undefined)));
+    files.push(...batch.filter((_, i) => nodes[i]?.type === 'file'));
+  }
+  return files;
+};
+
+const albumStackRepair = async (cmd: Command): CmdReturn => {
+  const flags = parseArgs(cmd.args, { boolean: ['apply', 'verbose'], alias: { v: 'verbose' } });
+  const apply = Boolean(flags.apply);
+  const verbose = Boolean(flags.verbose);
+  const vfs = cmd.sys.vfs;
+  const interrupt = new AbortController();
+  cmd.onInterrupt(() => interrupt.abort());
+
+  const answer: AlbumStackRepairAnswer = { checked: 0, given: 0, left: 0, failed: 0, complete: true, applied: apply, ...(verbose ? { paths: [] } : {}) };
+  const seen = new Set<NodeId>();
+  let after: { value: string | null; id: NodeId } | undefined;
+  for (let ended = false; !ended && !interrupt.signal.aborted;) {
+    const page = await vfs.query(ADMIN_ACCESS, { types: ['directory'], after, limit: PAGE });
+    ended = page.length < PAGE;
+    after = page.length > 0 ? { value: null, id: page[page.length - 1].id } : undefined;
+
+    // A photo in two albums is listed at each path, its folder with it.
+    const stacks = page.filter(({ id, absPath }) => basename(absPath) === STACK_DIR && !seen.has(id));
+    for (const { id } of stacks) seen.add(id);
+    if (stacks.length === 0) continue;
+
+    const childrenOf = await vfs.getChildLinksByIds(ADMIN_ACCESS, stacks.map(({ id }) => id));
+    const childIds = [...childrenOf.values()].flatMap((children) => children.map((child) => child.id));
+    const parentsOf = await vfs.getParentLinksByIds(ADMIN_ACCESS, [...stacks.map(({ id }) => id), ...childIds]);
+    const nodes = await vfs.getNodesByIds<StackMarker>(ADMIN_ACCESS, [...childIds, ...stacks.flatMap(({ id }) => parentsOf.get(id)?.map((link) => link.parentId) ?? [])]);
+
+    // What gets the same access is written together.
+    const batches = new Map<string, { props: NodePropsUpdate; folders: Folder[] }>();
+    /** The folders of links that open, by themselves or as the `stack` folder above them does. */
+    const opening: NodeId[] = [];
+    for (const { id, absPath, node } of stacks) {
+      const parents = parentsOf.get(id) ?? [];
+      const photo = parents.map((link) => nodes.get(link.parentId)).find((parent) => parent?.type === 'file');
+      if (!photo) continue;
+      answer.checked++;
+
+      const children = childrenOf.get(id) ?? [];
+      const albums = children.map(({ id, name }) => ({ id, path: `${absPath}/${name}`, name, node: nodes.get(id) }));
+      const isOurs = parents.length === 1 &&
+        albums.every(({ id, name, node }) => node?.type === 'directory' && isStackOf(node.attrs, name) && parentsOf.get(id)?.length === 1);
+      const differs = (folder: Node) => folder.props.uid !== photo.props.uid || folder.props.gid !== photo.props.gid;
+      const wrong = albums.filter(({ node }) => node && differs(node));
+      if (!differs(node) && wrong.length === 0) continue;
+      if (!isOurs) {
+        answer.left++;
+        if (verbose && !cmd.json) await cmd.writeLn(`left: ${absPath}`);
+        continue;
+      }
+
+      const folders: Folder[] = [
+        ...(differs(node) ? [{ id, path: absPath, uid: node.props.uid }] : []),
+        ...wrong.map(({ id, path, node }) => ({ id, path, uid: node!.props.uid })),
+      ];
+      opening.push(...(differs(node) ? albums : wrong).map(({ id }) => id));
+      const props = accessIn(photo);
+      const key = JSON.stringify([props.uid, props.gid, props.mode, props.acl]);
+      const batch = batches.get(key) ?? { props, folders: [] };
+      batch.folders.push(...folders);
+      batches.set(key, batch);
+    }
+
+    if (apply && batches.size > 0) {
+      // Closed until now, the folders kept from others what the links in them name.
+      const linkIds = [...await vfs.getChildLinksByIds(ADMIN_ACCESS, opening)].flatMap(([, links]) => links.map((link) => link.id));
+      const targets = new Set([...(await vfs.getNodesByIds(ADMIN_ACCESS, linkIds)).values()].flatMap(({ props }) => props.softlink ? [props.softlink] : []));
+      await matchLinkAccess(vfs, await filesAmong(vfs, [...targets]));
+    }
+
+    for (const { props, folders } of batches.values()) {
+      const expected = new Map(folders.map((folder) => [folder.id, folder.uid]));
+      const settled = apply
+        ? await vfs.updateMany(ADMIN_ACCESS, folders.map(({ path }) => path), {
+          readlink: true,
+          props,
+          // Whoever may write in the photo may have put something else at the path since.
+          guard: ({ id, props }) => {
+            if (expected.get(id) !== props.uid) throw new Changed('changed while it was looked at');
+          },
+          signal: interrupt.signal,
+        })
+        : undefined;
+      for (const [i, { path }] of folders.entries()) {
+        const outcome = settled?.[i];
+        if (outcome?.status === 'rejected') {
+          if (interrupt.signal.aborted || outcome.reason instanceof NodeNotFoundError) continue;
+          answer.failed++;
+          await cmd.writeError(`album-stack-repair: ${path}: ${outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason)}\n`);
+          continue;
+        }
+        answer.given++;
+        answer.paths?.push(path);
+        if (verbose && !cmd.json) await cmd.writeLn(`${apply ? 'given' : 'to be given'}: ${path}`);
+      }
+    }
+  }
+  answer.complete = !interrupt.signal.aborted;
+
+  if (cmd.json) {
+    await cmd.writeJSON(answer satisfies AlbumStackRepairAnswer);
+  } else {
+    await cmd.writeLn(
+      `${answer.checked} stack folder(s) checked${answer.complete ? '' : ', not all: run it again'}: ` +
+        `${answer.given} ${apply ? 'given' : 'to be given'} the access of their photo, folders in them among those` +
+        `${answer.left > 0 ? `, ${answer.left} left as they hold something else` : ''}` +
+        `${answer.failed > 0 ? `, ${answer.failed} failed` : ''}${apply ? '' : ' (nothing written: --apply writes)'}`,
+    );
+  }
+  if (interrupt.signal.aborted) return 130;
+  return answer.failed > 0 ? 1 : 0;
+};
+
+albumStackRepair.spec = {
+  name: 'album-stack-repair',
+  effect: 'read' as const,
+  admin: true,
+  description: "Give the stack folders in photos that an earlier version made as the administrator's the owner and access of their photo",
+  args: [],
+  flags: [
+    { name: 'apply', writes: true, type: 'bool' as const, description: 'change them (default is a dry run)' },
+    { name: 'verbose', type: 'bool' as const, description: 'name each folder' },
+  ],
+  examples: ['album-stack-repair', 'album-stack-repair --apply'],
+  returns:
+    "how many stack folders in photos it looked at, how many folders it gave, or would give, the access of their photo, how many it left as they hold something album-stack did not make, and how many failed. The links in the folders stay the administrator's, but for those to hidden media, which take its access.",
+};
+
+export default albumStackRepair;

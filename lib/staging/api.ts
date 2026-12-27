@@ -451,7 +451,8 @@ export type StagingStatus = {
  * `created`, and `repaired` to the home's owner and 0700 or to a category's settings; directories
  * under `files/` `adopted` as categories; `moved` loose entries of `files/` into `movedTo`, the
  * default category's loose batch; `groups` loose groups of `albums/` into the default category's;
- * the links that followed; the moves that failed.
+ * the links that followed; the staged files and folders of someone else's `givenBack` to the area's
+ * owner, which only an administrator's run looks for; what failed.
  */
 export type StagingInitUser = {
   user: string;
@@ -464,6 +465,7 @@ export type StagingInitUser = {
   recent: number;
   groups: number;
   relinked: number;
+  givenBack: number;
   failed: { path: string; error: string }[];
 };
 

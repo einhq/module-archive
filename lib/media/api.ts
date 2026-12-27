@@ -1114,6 +1114,23 @@ export type ContainerSubjects = {
   truncated: boolean;
 };
 
+/** `album-stack-repair`: the stack folders in photos that were not the photo's owner's. */
+export type AlbumStackRepairAnswer = {
+  /** `stack` folders in files looked at. */
+  checked: number;
+  /** Folders given the access of the photo they are in (or, without `--apply`, that would be), those in a `stack` folder among them. */
+  given: number;
+  /** `stack` folders left as they are, as they hold something `album-stack` did not make, or are filed elsewhere too. */
+  left: number;
+  failed: number;
+  /** Whether it got to the end. */
+  complete: boolean;
+  /** Whether anything was written. */
+  applied: boolean;
+  /** The folders given access, with `-v`. */
+  paths?: string[];
+};
+
 /** `video-faces-repair`: the interlaced videos whose faces were detected by an EMS that may have seen one picture of them. */
 export type VideoFacesRepairAnswer = {
   /** Interlaced videos whose faces have been detected. */

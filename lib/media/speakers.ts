@@ -30,6 +30,12 @@ export const VOICE_EMBEDDING_TYPE = 'voice';
  */
 export const VOICES_BY_ATTR = 'voicesBy';
 
+/**
+ * File-node attr, true when the last run found the voices of a recording that had been through one
+ * before (`voiceprint-file -f`). Who they are is then decided behind the voices of new recordings.
+ */
+export const VOICES_AGAIN_ATTR = 'voicesAgain';
+
 /** A turn: seconds into the recording. */
 export type Span = [number, number];
 

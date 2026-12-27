@@ -90,6 +90,7 @@ Deno.test({
       assertEquals(file.faceCount, 2);
       assertEquals(typeof file.facesAt, 'string');
       assertEquals(file.facesBy, 'retinaface-r34+transface');
+      assertEquals(file.facesAgain ?? null, null, 'found for the first time');
     });
 
     await t.step('EMS is asked in the display frame, with the gate as far as it can apply it', async () => {
@@ -121,7 +122,8 @@ Deno.test({
       assertEquals([anna.id, anna.attrs.personId, anna.attrs.personSource, anna.attrs.confidence], [first, 'anna', 'manual', 0.97]);
       const handle = await vfs.open(ADMIN_ACCESS, `${clip}/regions/face-0/embedding`, { mode: 'r' });
       assertEquals(JSON.parse(await toText(handle.readable).finally(() => handle.close())), [0, 0, 0, 1]);
-      assertEquals((await attrsOf(clip)).faceCount, 2);
+      const file = await attrsOf(clip);
+      assertEquals([file.faceCount, file.facesAgain], [2, true]);
     });
 
     await t.step('vectors from other face models than recognition is tuned for are not stored, and the step waits', async () => {
