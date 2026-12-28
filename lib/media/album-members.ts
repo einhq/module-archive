@@ -182,3 +182,23 @@ export const containerListing = ({ members, truncated }: AlbumMembers): Containe
   })),
   truncated,
 });
+
+/** The album `path` is in, the nearest album above it, or undefined outside every album. `seen` keeps the answers between calls. */
+export const albumAbove = async (cmd: Command, path: string, seen: Map<string, string | undefined>): Promise<string | undefined> => {
+  const passed: string[] = [];
+  let found: string | undefined;
+  for (let dir = dirname(path); dir !== '/'; dir = dirname(dir)) {
+    if (seen.has(dir)) {
+      found = seen.get(dir);
+      break;
+    }
+    passed.push(dir);
+    const node = await cmd.sys.vfs.get(cmd.access, dir).catch(() => null);
+    if (node?.type === NODE_TYPE_ALBUM) {
+      found = dir;
+      break;
+    }
+  }
+  for (const dir of passed) seen.set(dir, found);
+  return found;
+};

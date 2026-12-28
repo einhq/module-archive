@@ -476,6 +476,19 @@ export type AlbumMoveResult = {
   created?: boolean;
 };
 
+/** `album undo`: what of the step that made the album is undone. */
+export type AlbumUndoResult = {
+  album: string;
+  /** How many files and links went back to where they were, staged ones included. */
+  restored: number;
+  /** How many links were taken out of the album. */
+  unlinked: number;
+  /** The album had nothing left in it and is deleted. */
+  removed: boolean;
+  /** What stayed, where it is now, with why. */
+  failed: { path: string; error: string }[];
+};
+
 /** One album in `album-span`'s answer: the span it has (or, with `--dry-run`, would have) and its media's own. */
 export type AlbumSpanRow = {
   path: string;
@@ -1114,12 +1127,14 @@ export type ContainerSubjects = {
   truncated: boolean;
 };
 
-/** `album-stack-repair`: the stack folders in photos that were not the photo's owner's. */
+/** `album-stack-repair`: the stack folders in photos that were not the photo's owner's, and the links in them that name what not everyone who sees the photo may read. */
 export type AlbumStackRepairAnswer = {
   /** `stack` folders in files looked at. */
   checked: number;
   /** Folders given the access of the photo they are in (or, without `--apply`, that would be), those in a `stack` folder among them. */
   given: number;
+  /** Links removed (or, without `--apply`, that would be), as not everyone the photo is open to may read what they name. */
+  unlinked: number;
   /** `stack` folders left as they are, as they hold something `album-stack` did not make, or are filed elsewhere too. */
   left: number;
   failed: number;
@@ -1127,7 +1142,7 @@ export type AlbumStackRepairAnswer = {
   complete: boolean;
   /** Whether anything was written. */
   applied: boolean;
-  /** The folders given access, with `-v`. */
+  /** The folders given access and the links removed, with `-v`. */
   paths?: string[];
 };
 

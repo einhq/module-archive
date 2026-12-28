@@ -237,7 +237,7 @@ export const renameNode = async (
   if (await isTaken(vfs, access, to)) throw new Error(`${to}: taken`);
 
   const linksSeenBy = async (seer: Access) =>
-    (await vfs.findLinksUnder(seer, [path], LINK_LIMIT)).map((link) => {
+    (await vfs.findLinksUnder(seer, [path], LINK_LIMIT, { listed: true })).map((link) => {
       const renamed = link.target === path && basename(link.absPath) === basename(path) && !link.absPath.startsWith(`${path}/`);
       return { path: link.absPath, ...(renamed ? { to: `${dirname(link.absPath)}/${slug}` } : {}) };
     });

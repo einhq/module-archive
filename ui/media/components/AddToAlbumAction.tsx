@@ -1,5 +1,5 @@
 import { type ReactNode, useState } from 'react';
-import type { AlbumAddResult } from '@archive/media/api';
+import type { AlbumAddResult, AlbumUndoResult } from '@archive/media/api';
 import type { StagingUndoResult } from '@archive/staging/api';
 import { SelectionActionButton, TablerIcon, useSelectionBar } from '@ein/ui/components';
 import { useAccessIds } from '@ein/ui/hooks';
@@ -14,7 +14,7 @@ import { type AlbumChoice, AlbumPickerDialog } from './AlbumPickerDialog.tsx';
  * they are and may be in other albums too — except staged files, which move into the album out of
  * their private inbox, so the lists showing them drop them. A toast says where they went and
  * offers Undo, which unlinks the links and undoes the staged files' move through the staging
- * journal (`staging undo`), which also deletes a new album left empty.
+ * journal (`staging undo`), or for a new album the whole step (`album undo`), the album included.
  *
  * The guest, who may change no album and make none, is not offered the action.
  */
@@ -58,6 +58,12 @@ export function useAddToAlbum(paths: string[], reportError: (message: string) =>
         mediaMoved.value = { paths: gone, at: Date.now() };
       }
       const undo = async () => {
+        if (result.created) {
+          const { failed } = await execCommand<AlbumUndoResult>(`album undo ${shq(result.album)}`);
+          if (moved.length > 0) mediaRestored.value = { paths: moved.map((entry) => entry.path), at: Date.now() };
+          if (failed.length > 0) reportError(`${failed.length} could not be taken back: ${failed[0].error}`);
+          return;
+        }
         if (links.length > 0) await execCommand(`rm ${links.map(shq).join(' ')}`);
         if (result.journal && result.journal.length > 0) {
           await execCommand<StagingUndoResult>(`staging undo ${result.journal.map(shq).join(' ')}`);

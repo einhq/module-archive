@@ -181,10 +181,13 @@ export const isNameLocked = (attrs: { name?: string; autoAlbum?: Pick<AutoAlbumM
  * VFS's own recursion resolves a child path *through* the link, so it would
  * unlink the media the album points at rather than the pointer — deleting the
  * photos. Each child is dropped with `readlink` first, which operates on the
- * link itself, and only then is the emptied album detached from its parent.
+ * link itself, and only then is the emptied album detached from its parent. A link to
+ * media hidden from the caller goes too: the caller's own listing leaves it out. An album that
+ * holds anything but links is refused, by its own name.
  */
 export const deleteAutoAlbum = async (vfs: Vfs, access: Access, albumPath: string, parentPath: string): Promise<void> => {
-  for (const child of await vfs.children(access, albumPath)) {
+  for (const child of await vfs.children({ ...access, admin: true, seesHidden: true }, albumPath, { all: true })) {
+    if (child.node.props.softlink === undefined) continue;
     await vfs.unlink(access, `${albumPath}/${child.name}`, albumPath, { readlink: true });
   }
   await vfs.unlink(access, albumPath, parentPath, { follow: false });

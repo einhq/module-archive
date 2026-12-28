@@ -1,0 +1,104 @@
+#!ts
+/**
+ * staging-link-repair — take out of albums the links into staging they kept from the group they were.
+ *
+ * `staging promote` in archive up to 0.22.22 made a suggested group the album and removed its member
+ * links but for those to photos hidden from whoever promoted it. Such a link names a photo that is
+ * still staged, which the album does not hold, and keeps who made the album from undoing it.
+ *
+ * Told by what it leads to and by age: the promote made the album's `files/`, so a hidden link to a staged
+ * file directly in the album that is older came with the group. One somebody made in the album since is
+ * newer, and stays, and so does any link to a photo that shows: whoever sees it can take it out. An album's
+ * cover is `album-cover`'s to put right.
+ *
+ * It says what it would do; `--apply` writes. It can be stopped, and run again at any time.
+ */
+
+import type { CmdReturn, Command, Node, NodeId } from '@ein/client';
+import { ADMIN_ACCESS, NodeNotFoundError, parseArgs } from '@ein/client';
+import type { StagingLinkRepairAnswer } from '@archive/staging/api';
+import { isStagedPath, parseStagedPath } from '@archive/staging/paths';
+import { NODE_TYPE_ALBUM, NON_MEMBER_LINK_NAMES } from '@archive/media/types';
+import { basename, dirname } from '@std/path';
+
+/** Softlinks one query page returns. */
+const PAGE = 1000;
+
+const stagingLinkRepair = async (cmd: Command): CmdReturn => {
+  const flags = parseArgs(cmd.args, { boolean: ['apply', 'verbose'], alias: { v: 'verbose' } });
+  const apply = Boolean(flags.apply);
+  const verbose = Boolean(flags.verbose);
+  const vfs = cmd.sys.vfs;
+  const interrupt = new AbortController();
+  cmd.onInterrupt(() => interrupt.abort());
+
+  /** When the `files/` of the album at `path` was made; undefined for anything else, and an album without one. */
+  const filesMade = async (path: string): Promise<number | undefined> => {
+    const read = (at: string): Promise<Node | undefined> => vfs.get(ADMIN_ACCESS, at, { follow: false }).catch(() => undefined);
+    if ((await read(path))?.type !== NODE_TYPE_ALBUM) return undefined;
+    const files = await read(`${path}/files`);
+    return files?.type === 'directory' ? files.props.birthtime.timestamp : undefined;
+  };
+
+  const answer: StagingLinkRepairAnswer = { checked: 0, removed: 0, failed: 0, complete: true, applied: apply, ...(verbose ? { paths: [] } : {}) };
+  let after: { value: string | null; id: NodeId } | undefined;
+  for (let ended = false; !ended && !interrupt.signal.aborted;) {
+    const page = await vfs.query(ADMIN_ACCESS, { types: ['softlink'], hidden: true, after, limit: PAGE });
+    ended = page.length < PAGE;
+    after = page.length > 0 ? { value: null, id: page[page.length - 1].id } : undefined;
+    answer.checked += page.length;
+
+    const made = new Map<string, number | undefined>();
+    const paths: string[] = [];
+    for (const { absPath, node } of page) {
+      if (!isStagedPath(node.props.softlink ?? '') || parseStagedPath(absPath) || NON_MEMBER_LINK_NAMES.includes(basename(absPath))) continue;
+      const album = dirname(absPath);
+      if (!made.has(album)) made.set(album, await filesMade(album));
+      const since = made.get(album);
+      if (since !== undefined && node.props.birthtime.timestamp < since) paths.push(absPath);
+    }
+
+    const settled = apply && paths.length > 0 ? await vfs.unlinkMany(ADMIN_ACCESS, paths, { signal: interrupt.signal }) : undefined;
+    for (const [i, path] of paths.entries()) {
+      const outcome = settled?.[i];
+      if (outcome?.status === 'rejected') {
+        if (interrupt.signal.aborted || outcome.reason instanceof NodeNotFoundError) continue;
+        answer.failed++;
+        await cmd.writeError(`staging-link-repair: ${path}: ${outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason)}\n`);
+        continue;
+      }
+      answer.removed++;
+      answer.paths?.push(path);
+      if (verbose && !cmd.json) await cmd.writeLn(`${apply ? 'removed' : 'to be removed'}: ${path}`);
+    }
+  }
+  answer.complete = !interrupt.signal.aborted;
+
+  if (cmd.json) {
+    await cmd.writeJSON(answer satisfies StagingLinkRepairAnswer);
+  } else {
+    await cmd.writeLn(
+      `${answer.checked} hidden link(s) checked${answer.complete ? '' : ', not all: run it again'}: ` +
+        `${answer.removed} left in an album by the group it was ${apply ? 'removed' : 'to be removed'}` +
+        `${answer.failed > 0 ? `, ${answer.failed} failed` : ''}${apply ? '' : ' (nothing written: --apply writes)'}`,
+    );
+  }
+  if (interrupt.signal.aborted) return 130;
+  return answer.failed > 0 ? 1 : 0;
+};
+
+stagingLinkRepair.spec = {
+  name: 'staging-link-repair',
+  effect: 'read' as const,
+  admin: true,
+  description: 'Take out of albums the links to hidden photos in staging that an earlier version left there when a suggested group became the album',
+  args: [],
+  flags: [
+    { name: 'apply', writes: true, type: 'bool' as const, description: 'remove them (default is a dry run)' },
+    { name: 'verbose', type: 'bool' as const, description: 'name each link' },
+  ],
+  examples: ['staging-link-repair', 'staging-link-repair --apply'],
+  returns: 'how many links to hidden things it looked at, how many it removed, or would remove, and how many failed. The photos stay in staging, hidden as they are.',
+};
+
+export default stagingLinkRepair;

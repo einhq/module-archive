@@ -29,8 +29,13 @@ Deno.test('a list is given to a screen as the slideshow page over what its filte
 });
 
 Deno.test('a held slideshow says Space as Play, and one that plays as Pause', () => {
-  const space = (held: boolean) => slideshowKeys(held).find((each) => each.key === 'Space');
+  const space = (held: boolean) => slideshowKeys(held, true).find((each) => each.key === 'Space');
   assertEquals(space(false), { key: 'Space', label: 'Pause', icon: 'player-pause' });
   assertEquals(space(true), { key: 'Space', label: 'Play', icon: 'player-play' });
-  assertEquals(slideshowKeys(true).map((each) => each.key), ['ArrowLeft', 'Space', 'ArrowRight']);
+  assertEquals(slideshowKeys(true, true).map((each) => each.key), ['ArrowLeft', 'Space', 'ArrowRight', 'f']);
+});
+
+Deno.test('a slideshow says whether the faces are drawn', () => {
+  const faces = (on: boolean) => slideshowKeys(false, on).find((each) => each.key === 'f')?.on;
+  assertEquals([faces(true), faces(false)], [true, false]);
 });

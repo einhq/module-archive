@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { AlbumInfoAnswer, AlbumMoveResult } from '@archive/media/api';
+import type { AlbumInfoAnswer, AlbumMoveResult, AlbumUndoResult } from '@archive/media/api';
 import { SelectionActionButton, TablerIcon } from '@ein/ui/components';
 import { type MediaSelection, usePersistedState } from '@ein/ui/hooks';
 import { baseName, countOf, parentPath, shq } from '@ein/ui/lib';
@@ -13,7 +13,8 @@ import { type AlbumChoice, AlbumPickerDialog } from './AlbumPickerDialog.tsx';
  * there, one of the albums filed into lately, or a new one made with the name typed
  * (`album move --create`). A picture that lives here moves; one only added here takes its link
  * along. Every link to a moved picture keeps working. A toast says where they went and offers
- * Undo, which moves them back and puts back the links the move removed.
+ * Undo, which moves them back and puts back the links the move removed, or for a new album undoes
+ * the whole step (`album undo`), the album included.
  */
 export function MoveToAlbumAction({ selection, items, album }: { selection: MediaSelection; items: MediaItem[]; album: string }) {
   const [open, setOpen] = useState(false);
@@ -57,6 +58,12 @@ export function MoveToAlbumAction({ selection, items, album }: { selection: Medi
         mediaMoved.value = { paths: gone, at: Date.now() };
       }
       const undo = async () => {
+        if (result.created) {
+          const { failed } = await execCommand<AlbumUndoResult>(`album undo ${shq(result.album)}`);
+          mediaRestored.value = { paths: gone, at: Date.now() };
+          if (failed.length > 0) notify({ message: `${failed.length} could not be moved back: ${failed[0].error}`, color: 'red' });
+          return;
+        }
         // Back where each came from: in one `mv` per folder, unless the move renamed it.
         const byDir = new Map<string, string[]>();
         for (const { path: from, to } of result.moved) {

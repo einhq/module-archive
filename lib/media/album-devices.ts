@@ -21,7 +21,7 @@ import type { AlbumDevice, AlbumDeviceList } from '@archive/media/api';
 import { NODE_TYPE_ALBUM } from '@archive/media/types';
 
 /** The album's directory of the devices added to it by hand. */
-const ALBUM_DEVICES_DIR = 'devices';
+export const ALBUM_DEVICES_DIR = 'devices';
 
 /** Album attr: the paths of the devices of its media that were taken off its list. */
 const DEVICES_REMOVED_ATTR = 'devicesRemoved';

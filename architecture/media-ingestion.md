@@ -398,8 +398,8 @@ waits for rather than by a shared DAG:
    answering `--kinds` with the content kinds it returns (and
    `within: true` when it ranks inside a set `search` hands it, `notWithin: true` when it leaves
    out the trees `search` names, `like: true` when it ranks by a picture or a label,
-   `likeLabel: true` when by a label only); `search` probes every provider once
-   (together, memoized in module scope), drops the ones that do not answer, and fans out only to
+   `likeLabel: true` when by a label only); `search` probes the providers together
+   and keeps what these answer until EiN restarts, drops the ones that do not answer, and fans out only to
    the ones that can contribute to the requested `--kind`. Without the kind filter a narrow query
    paid every provider to embed the same string — which is also what makes the UI's per-keystroke
    `@`-completion affordable. Before the probe, a command that merely shared the `search-` prefix was
@@ -553,11 +553,16 @@ waits for rather than by a shared DAG:
 
    The `stack` folder and the marked ones in it have the access the VFS gives what is made in a file: the
    photo's owner, group, mode and access list. So they follow the photo when its owner makes it private or
-   shares it, and whoever reads the photo reads the links' names. The links are the administrator's when the pipeline makes them, since an
+   shares it, and whoever reads the photo reads the paths its links name. So a member is linked only when everyone who may list
+   the folder may read it, on the path the link names (`@archive/media/stack-links`): one private to its owner, or in an
+   album others do not get into, has no link, while the manifest keeps its id. It is judged at each refresh. A change of access to a member or
+   to the album is a `media.album.members-changed` fact, so its links follow within seconds; one to another folder on the way to
+   a member, or to who is in a group, waits for the hourly sweep, or in a staging suggestion for the weekly repair. The links are the administrator's when the pipeline makes them, since an
    administrator's write follows only an administrator's links, and stay open whatever the photo's mode
-   (core's access walk); one to hidden media, in a hidden album that links a shared photo, takes that
-   media's access (`matchLinkAccess`). Archive up to 0.22.21 made the folders the administrator's too;
-   `album-stack-repair --apply`, declared as the repair `stack-folders`, gives those to the photo's owner.
+   (core's access walk); one to hidden media, which only a hidden front has, takes that
+   media's access (`matchLinkAccess`). Archive up to 0.22.21 made the folders the administrator's too, and up to 0.22.22
+   linked every member; `album-stack-repair --apply`, declared as the repair `stack-links`, gives the folders to the photo's
+   owner and removes the links that would not be made now.
 
    The manifest format is archive's media area's (`modules/archive/lib/media/media-stacks.ts`); core never
    reads it. `members-album` marks each hidden member with the front that stands for it and the
@@ -669,7 +674,7 @@ waits for rather than by a shared DAG:
    exact routing keys), from a file arriving in an imported album's `files/`, and — because an
    attachment fires long before the member can be placed — from the member's metadata, fingerprint
    and retime, and from a change of who reads it (the event's `changedProps`: made hidden, or not),
-   one fact per album holding it (`containersOf`: hard-link parents plus softlink referrers). The pipeline runs `album-stack refresh`, then `album-span`, `album-cover` and
+   one fact per album holding it (`containersOf`: hard-link parents plus softlink referrers); and from a change of who gets into the album itself. The pipeline runs `album-stack refresh`, then `album-span`, `album-cover` and
    `album-profile`; all no-op when nothing changed. `album-profile` keeps a library album's
    matching profile, its `.profile` child (`album-profile` node type): its members' times, days,
    cells, locations and people, and up to four member picture vectors (by embedding id) found by a
@@ -1018,7 +1023,9 @@ kept file's region it overlaps (IoU ≥ 0.5) that has nobody or only a machine's
 new `manual-<n>` region with the drop's box and crop; a drop's `people/` tag joins the kept file's
 when nothing there names that person. The drops' comments move to the kept file, keeping author and
 time, and each is given the access a comment made there has (`commentAccess`), so those who read the
-kept file read it and nobody else does. A plan that would write the kept file is refused when the caller cannot write it, and nothing
+kept file read it and nobody else does. A comment whose access is pinned keeps its own, less what a new one
+would not give everyone else or a link; where a new one lets the group `users` in instead, as on a
+document, that group keeps what everyone else had. A plan that would write the kept file is refused when the caller cannot write it, and nothing
 is written for a path that is not a file, is in a trash or is both kept and dropped. Then the staged
 drops leave their inbox's duplicate findings (the trashed form) and their category's suggested
 groups (`leaveSuggestedAlbums` in `@archive/staging/file`); a

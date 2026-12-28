@@ -944,7 +944,7 @@ export function MediaLightbox() {
 
   // A slideshow says what it shows, for the controls of a screen it is on (`globalThis.einScreen`,
   // which the media service reads in the browser that renders it): the file, where it is in the
-  // list, a recording's or video's time, and its keys, Space as Play while it is held; and moves
+  // list, a recording's or video's time, and its keys, Space as Play while it is held and whether faces are on; and moves
   // that recording or video when told to `seek`.
   useEffect(() => {
     if (!slideshow) return;
@@ -963,7 +963,7 @@ export function MediaLightbox() {
           ...(item ? { title: item.name, path: item.path, kind: item.type } : {}),
           ...(item && length ? { position: `${currentMediaIndex.peek() + 1} of ${length}` } : {}),
           ...(element && Number.isFinite(element.duration) ? { media: { time: element.currentTime, duration: element.duration, paused: element.paused } } : {}),
-          keys: slideshowKeys(slideshowPausedRef.current),
+          keys: slideshowKeys(slideshowPausedRef.current, facesVisible.peek()),
         };
       },
       message: (message: Partial<ScreenMessage>): true | null => {

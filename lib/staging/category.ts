@@ -3,7 +3,7 @@
  * `attrs.stagingCategory` (`StagingCategorySettings`) and its groups in `albums/<name>/`.
  */
 import type { StagingCategorySettings } from '@archive/staging/api';
-import type { Command } from '@ein/client';
+import { ADMIN_ACCESS, type Command } from '@ein/client';
 import {
   CATEGORY_SLUG,
   categoryAlbumsPath,
@@ -86,8 +86,13 @@ export const editCategory = async (cmd: Command, user: string, name: string, edi
     const node = await vfs.get(access, path, { follow: false });
     if (node.type !== 'directory') throw new Error(`not a category: ${path}`);
     // A recursive unlink would follow a link into what it points at, so only empty folders go.
-    const held = (await vfs.aggregate(access, { within: path, group: [{ column: 'type' }] })).filter((bucket) => bucket.key[0] !== 'directory');
-    if (held.length > 0) throw new Error(`${path} is not empty: it holds ${held.map((bucket) => `${bucket.count} ${bucket.key[0]}`).join(', ')}`);
+    // Counted as the administrator: what the caller may not see is no less there.
+    const countedAs = async (counter: Access) =>
+      (await vfs.aggregate(counter, { within: path, group: [{ column: 'type' }] })).filter((bucket) => bucket.key[0] !== 'directory');
+    if ((await countedAs(ADMIN_ACCESS)).length > 0) {
+      const seen = (await countedAs(access)).map((bucket) => `${bucket.count} ${bucket.key[0]}`);
+      throw new Error(`${path} is not empty: it holds ${seen.length > 0 ? seen.join(', ') : 'what you may not see'}`);
+    }
     if (await vfs.exists(access, albums, { follow: false })) {
       // The organizer's checkpoint and a request for a run are no groups: they go with the directory.
       const groups = (await vfs.children(access, albums)).filter((child) => child.name !== ORGANIZER_CHECKPOINT && child.name !== ORGANIZER_REQUEST);

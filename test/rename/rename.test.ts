@@ -292,9 +292,14 @@ Deno.test('who may change a node may rename it, whoever has the links to it; nob
     await make(vfs, 'softlink', '/home/bo/Kalaset', {}, { uid: 2002, gid: 2002, mode: 0o777, softlink: `${ALBUMS_ROOT}/Kalaset` });
 
     await assertRejects(() => renameNode(vfs, bo, 'album', `${ALBUMS_ROOT}/Kalaset`, 'Festen'), Error, 'may not change it');
-    // Two links would lead nowhere, and Anna is told of neither.
+    // Links would lead nowhere. Anna is told of the one in a folder she may list alone: not of the one
+    // in Bo's home, nor of the one in a folder she may only pass through.
+    await make(vfs, 'directory', '/srv/passed', {}, { uid: 2002, gid: 2002, mode: 0o711 });
+    await link(vfs, '/srv/passed/secret', `${ALBUMS_ROOT}/Kalaset`);
+    await link(vfs, '/srv/shown/party', `${ALBUMS_ROOT}/Kalaset`);
     const renamed = await renameNode(vfs, anna, 'album', `${ALBUMS_ROOT}/Kalaset`, 'Festen', { listLinks: true });
-    assertEquals([renamed.links, renamed.linkList], [1, []]);
+    assertEquals([renamed.links, renamed.linkList], [3, [{ path: '/srv/shown/party' }]]);
+    assertEquals(await targetOf(vfs, '/srv/passed/secret'), `${ALBUMS_ROOT}/Festen`);
     assertEquals(await targetOf(vfs, '/home/bo/Festen'), `${ALBUMS_ROOT}/Festen`);
     assertEquals((await vfs.get(ADMIN_ACCESS, '/home/bo/Festen', { follow: false })).props.uid, 2002);
   } finally {

@@ -151,6 +151,8 @@ export const MEDIA_BRIDGE_ROUTING_KEYS = [
   // level is exactly these two keys and nothing else on the system publishes on them.
   'system.vfs.album.child-attached',
   'system.vfs.album.child-detached',
+  // Who gets into an album changing. Any other write to an album is dropped on what the event carries.
+  'system.vfs.album.updated',
   // An imported album keeps its media in a lone `files/` directory, and that is a plain
   // `directory`. Its detach key is bound — the name test on the path is free, and the churn
   // behind it (pipeline instances being pruned, derivatives being cleared) is bounded and
@@ -781,6 +783,12 @@ export async function deriveEvents(
         ...reshared,
         ...await deriveAwaitingUnhide(event, file, ctx, now),
       ];
+    }
+    case 'album': {
+      // Who gets into the album is who reads what it holds, so what its stacks link depends on it.
+      if (event.type !== 'updated' || (event.changedProps ?? []).length === 0) return [];
+      const album = await ctx.getNode(event.path);
+      return album?.type === 'album' ? [albumFact(event.path, album, now, 'album-access')] : [];
     }
     case 'embedding':
       return await deriveForEmbedding(event.path, ctx, now);

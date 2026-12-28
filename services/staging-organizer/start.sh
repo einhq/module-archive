@@ -9,7 +9,8 @@
 #
 # Hourly, each staging area there is is made whole (none is made here: an area is made where it is
 # first needed): a file copied loose into `files/` moves into the default category's `unsorted`
-# batch once nothing has changed on it for six hours, so a copy still being written is left alone. Then every inbox's duplicate findings are checked against
+# batch once nothing has changed on it for six hours, so a copy still being written is left alone, and
+# what an undo that was cut off left with the default owner is given back. Then every inbox's duplicate findings are checked against
 # where their files are now, which a move made outside staging's own verbs can leave wrong. Live
 # uploads are indexed by archive-bridge's pipelines; this loop does not run media-scan, since
 # repeating a gap-recovery producer while the pipeline is behind creates duplicate trigger events.

@@ -8,11 +8,11 @@
  * unlisted and wants no `text`. A dry run changes nothing; a second run finds nothing to do; a lost
  * mark is reported
  * by `staging check` and put back by the layout alone; `--idle-minutes` leaves a file changed
- * within them where it is. Run by an administrator, it gives staged photos that are someone else's
- * back to the area's owner.
+ * within them where it is. Run by an administrator, it leaves staged photos that are someone else's
+ * as they are, and `staging-owner-repair` gives them to the area's owner.
  */
 import { ALBUMS_ROOT } from '@archive/paths';
-import type { StagingCheckAnswer, StagingInitAnswer } from '@archive/staging/api';
+import type { StagingCheckAnswer, StagingInitAnswer, StagingOwnerRepairAnswer } from '@archive/staging/api';
 import { type AutoAlbumMeta, isUserEdited, memberKeyOf } from '@archive/staging/auto-album';
 import type { RelationAttrs } from '@ein/api';
 import { assert, assertEquals } from '@std/assert';
@@ -235,7 +235,7 @@ Deno.test({ name: 'staging init', sanitizeResources: false, sanitizeOps: false }
       }
     });
 
-    await t.step("an administrator's run gives back what is someone else's, and leaves what has a name elsewhere", async () => {
+    await t.step("what is someone else's stays so, and staging-owner-repair gives it but for what has a name elsewhere", async () => {
       const batch = `${FILES}/inbox/returned`;
       await cmd.shouldSucceed(
         `mkdir -p ${batch}/deep && mknode -t file ${batch}/deep/a.jpg --as mimetype=image/jpeg && mknode -t file ${batch}/b.jpg --as mimetype=image/jpeg`,
@@ -249,19 +249,25 @@ Deno.test({ name: 'staging init', sanitizeResources: false, sanitizeOps: false }
       const theirs = [home.props.uid, home.props.gid, 0o700];
       const library = await ownerOf(`${batch}/b.jpg`);
 
-      const dry = await client.execJson<StagingInitAnswer>('staging init --user anna --idle-minutes 60 --dry-run');
-      assertEquals(dry.users[0].givenBack, 4);
+      for (const flag of ['--dry-run', '']) {
+        const init = await client.execJson<StagingInitAnswer>(`staging init --user anna --idle-minutes 60 ${flag}`);
+        assertEquals([init.ok, init.users[0].givenBack], [true, 0]);
+      }
+      // What the administrator put there in the steps before is hers from here on.
+      await cmd.shouldSucceed(`chown -r anna ${FILES}/inbox/old-scans ${FILES}/inbox/unsorted ${FILES}/legacy`);
+      const repair = (args: string) => client.execJson<StagingOwnerRepairAnswer>(`staging-owner-repair ${args}`);
+      const folders = [batch, `${batch}/deep`, `${batch}/deep/a.jpg`];
+      const dry = await repair('--user anna --verbose');
+      assertEquals({ ...dry, paths: dry.paths!.sort() }, { checked: 1, given: 3, elsewhere: 1, failed: 0, complete: true, applied: false, paths: folders });
       assertEquals((await ownerOf(`${batch}/deep/a.jpg`))[0], ADMIN_ACCESS.uid);
-      const laidOut = await client.execJson<StagingInitAnswer>('staging init --user anna --layout-only');
-      assertEquals(laidOut.users[0].givenBack, 0);
+      await cmd.shouldFailWith('staging-owner-repair --user nobody', 'nobody has no staging area');
 
-      const run = await client.execJson<StagingInitAnswer>('staging init --user anna --idle-minutes 60');
-      assertEquals([run.ok, run.users[0].givenBack], [true, 3]);
+      const run = await repair('--apply');
+      assertEquals([run.given, run.elsewhere, run.failed, run.applied], [3, 1, 0, true]);
       for (const path of [batch, `${batch}/deep`, `${batch}/deep/a.jpg/metadata`]) assertEquals(await ownerOf(path), theirs);
       assertEquals((await ownerOf(`${batch}/deep/a.jpg`)).slice(0, 2), theirs.slice(0, 2));
       assertEquals(await ownerOf(`${batch}/b.jpg`), library);
-      const again = await client.execJson<StagingInitAnswer>('staging init --user anna --idle-minutes 60');
-      assertEquals(again.users[0].givenBack, 0);
+      assertEquals((await repair('--apply')).given, 0);
     });
 
     await t.step('--all acts on the staging areas there are, and makes none for an account without one', async () => {

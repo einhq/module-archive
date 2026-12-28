@@ -244,7 +244,7 @@ export default function MediaPage() {
     path: screenSlideshow(paramsFromFilters(filters)),
     title: filters.query?.trim() || 'Media',
     keys: SLIDESHOW_KEYS,
-    kind: filters.query?.trim() ? 'Search' : 'Media',
+    kind: 'Slideshow',
   };
 
   return (

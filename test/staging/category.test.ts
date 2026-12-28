@@ -3,9 +3,10 @@
  * reading, relabelling and removing one.
  */
 import type { StagingCategoryAnswer } from '@archive/staging/api';
-import { CATEGORY_ATTR, parseCategorySettings } from '@archive/staging/category';
-import { assertEquals } from '@std/assert';
+import { CATEGORY_ATTR, editCategory, parseCategorySettings } from '@archive/staging/category';
+import { assertEquals, assertRejects } from '@std/assert';
 import type { PhoneUploads } from '@ein/api';
+import type { Command } from '@ein/client';
 import { ADMIN_ACCESS, createTestContext, testCommands } from '@ein/testing';
 
 Deno.test('settings are read defensively: a missing or empty label is the default one, and other fields are left out', () => {
@@ -85,6 +86,18 @@ Deno.test({ name: 'staging category', sanitizeResources: false, sanitizeOps: fal
       assertEquals([answer.removed, answer.category], [true, null]);
       assertEquals(await vfs.exists(ADMIN_ACCESS, `${FILES}/box-3`), false);
       assertEquals(await vfs.exists(ADMIN_ACCESS, `${ALBUMS}/box-3`), false);
+    });
+
+    await t.step('remove counts what the caller may not see', async () => {
+      for (const path of ['/home/admin', '/home/admin/staging', FILES]) await vfs.update(ADMIN_ACCESS, path, { props: { mode: 0o755 } });
+      const member = { uid: 7000, gid: 7000, gids: [7000] };
+      await vfs.update(ADMIN_ACCESS, `${FILES}/box-4`, { props: { uid: member.uid, gid: member.gid } });
+      // A folder the member may write and pass, and not list, holding a link.
+      await vfs.create(ADMIN_ACCESS, 'directory', `${FILES}/box-4`, 'closed', { props: { mode: 0o773, uid: 0, gid: 0 } });
+      await vfs.create(ADMIN_ACCESS, 'softlink', `${FILES}/box-4/closed`, 'link', { props: { mode: 0o777, softlink: '/etc' } });
+      const asMember = { access: member, sys: { vfs } } as unknown as Command;
+      await assertRejects(() => editCategory(asMember, 'admin', 'box-4', { remove: true }), Error, 'it holds what you may not see');
+      assertEquals(await vfs.exists(ADMIN_ACCESS, `${FILES}/box-4/closed/link`), true);
     });
   } finally {
     client.close();

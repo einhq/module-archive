@@ -451,8 +451,8 @@ export type StagingStatus = {
  * `created`, and `repaired` to the home's owner and 0700 or to a category's settings; directories
  * under `files/` `adopted` as categories; `moved` loose entries of `files/` into `movedTo`, the
  * default category's loose batch; `groups` loose groups of `albums/` into the default category's;
- * the links that followed; the staged files and folders of someone else's `givenBack` to the area's
- * owner, which only an administrator's run looks for; what failed.
+ * the links that followed; the staged files and folders `givenBack` to the area's
+ * owner, whose they were when they were filed, which only an administrator's run looks for; what failed.
  */
 export type StagingInitUser = {
   user: string;
@@ -572,10 +572,14 @@ export type GroupSnapshot = {
 /** A staged file's own sharing before it was filed, which undo gives it back. */
 export type StagedAccess = { mode: number; gid: number; acl?: { mode: number; uid?: number; gid?: number }[] };
 
+/** Nodes, by id, that had the same sharing before what holds them was filed. */
+export type SharedAlike = { ids: string[] } & StagedAccess;
+
 /**
  * The body of a journal entry: what undoing it takes, written before the decision changes
  * anything. `filed`: each file's move by node id, from its staged path to where it was filed, with
- * its sharing before; the groups it left; for a promote that made the group itself the album
+ * its sharing before, and what the folders among them held (`inside`, which archive up to 0.22.22
+ * left out); the groups it left; for a promote that made the group itself the album
  * (`group`), that node's path as a group, its path as an album, and its attrs, props and member
  * links as a group.
  * `trashed`: the trash batches its files went into, in whose trash (`home`), and the groups they
@@ -587,6 +591,7 @@ export type StagingUndoPlan =
   | {
     kind: 'filed';
     moves: ({ id: string; from: string; to: string } & StagedAccess)[];
+    inside?: SharedAlike[];
     groups: GroupSnapshot[];
     group?: {
       id: string;
@@ -683,6 +688,38 @@ export type StagingUndoResult = {
   restoredFiles: number;
   restoredGroups: string[];
   failed: { id: string; reason: string; files?: string[] }[];
+};
+
+/** `staging-link-repair`: links to hidden photos in staging that an album kept from the suggested group it was. */
+export type StagingLinkRepairAnswer = {
+  /** Links to hidden things looked at. */
+  checked: number;
+  /** Links removed (or, without `--apply`, that would be). */
+  removed: number;
+  failed: number;
+  /** Whether it got to the end. */
+  complete: boolean;
+  /** Whether anything was written. */
+  applied: boolean;
+  /** The links removed, with `-v`. */
+  paths?: string[];
+};
+
+/** `staging-owner-repair`: staged files and folders that are someone else's than the staging area's owner. */
+export type StagingOwnerRepairAnswer = {
+  /** Staging areas looked at. */
+  checked: number;
+  /** Files and folders given to the area's owner (or, without `--apply`, that would be). */
+  given: number;
+  /** Those left alone, as they have a name elsewhere too. */
+  elsewhere: number;
+  failed: number;
+  /** Whether it got to the end. */
+  complete: boolean;
+  /** Whether anything was written. */
+  applied: boolean;
+  /** Those given, with `-v`. */
+  paths?: string[];
 };
 
 /**

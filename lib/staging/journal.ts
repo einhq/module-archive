@@ -26,11 +26,12 @@ import type {
   StagingUndoPlan,
   StagingUndoResult,
 } from '@archive/staging/api';
-import { type Command, NodeAccessDeniedError, withoutHidden } from '@ein/client';
+import { accessOfUser, type Command, isAdmin, NodeAccessDeniedError, shq, withoutHidden } from '@ein/client';
 import { monotonicUlid } from '@std/ulid';
-import { basename } from '@std/path';
+import { basename, resolve } from '@std/path';
 import { stagingRoots } from '@archive/staging/paths';
-import { undoFiled, undoGroups, type UndoOutcome, undoTrashed } from '@archive/staging/undo';
+import { type Filing, filingOf, forgetFiled, planBody } from '@archive/staging/ownership';
+import { closedToOwner, undoFiled, undoGroups, type UndoOutcome, undoTrashed } from '@archive/staging/undo';
 import { MATCHES_ATTR, REJECT_ATTR } from '@archive/staging/match';
 import { categoryAlbumsPath } from '@archive/staging/paths';
 
@@ -57,8 +58,8 @@ const ENTRY_NAME = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 /** A field of `stagingJournal`, as a query reads it. */
 const field = (name: keyof StagingJournalAttrs) => ({ path: [JOURNAL_ATTR, name] });
 
-/** An entry being written: where it is, and its attrs as last written. */
-export type JournalEntry = { id: string; path: string; attrs: StagingJournalAttrs };
+/** An entry being written: its name, its node's id, where it is, and its attrs as last written. */
+export type JournalEntry = { id: string; node: string; path: string; attrs: StagingJournalAttrs };
 
 /** What a decision says of itself when its entry is made; the rest is the journal's. */
 export type JournalDraft = Omit<StagingJournalAttrs, 'inbox' | 'at' | 'state' | 'undoneAt'>;
@@ -77,7 +78,7 @@ export const journalTitle = async (vfs: Vfs, access: Access, path: string, title
 };
 
 const writeBody = async (vfs: Vfs, access: Access, path: string, plan: StagingUndoPlan): Promise<void> => {
-  await vfs.rewrite(access, path, () => JSON.stringify(plan));
+  await vfs.rewrite(access, path, () => planBody(plan));
 };
 
 /**
@@ -98,7 +99,7 @@ export const createJournalEntry = async (
   const id = monotonicUlid();
   const path = `${journalPath}/${id}`;
   const attrs: StagingJournalAttrs = { ...draft, inbox: user, at: new Date().toISOString(), state: 'planned' };
-  await vfs.create(access, 'file', journalPath, id, {
+  const node = await vfs.create(access, 'file', journalPath, id, {
     props: { uid: home.props.uid, gid: home.props.gid, mode: ENTRY_MODE, tier: 'db' },
     attrs: {
       [JOURNAL_ATTR]: attrs,
@@ -110,7 +111,7 @@ export const createJournalEntry = async (
     },
   });
   await writeBody(vfs, access, path, plan);
-  return { id, path, attrs };
+  return { id, node: node.id, path, attrs };
 };
 
 /**
@@ -129,31 +130,33 @@ export const finishJournalEntry = async (
   await vfs.update(access, entry.path, { attrs: { [JOURNAL_ATTR]: entry.attrs } });
 };
 
-/** `user`'s entry `id` (its name under `journal/`): its attrs, plan and rejection. Throws for one that is not there. */
+/** `user`'s entry `id` (its name under `journal/`): its attrs, body, plan and rejection. Throws for one that is not there. */
 const readJournalEntry = async (
   vfs: Vfs,
   access: Access,
   user: string,
   id: string,
-): Promise<JournalEntry & { plan: StagingUndoPlan | null; reject?: StagingReject }> => {
+): Promise<JournalEntry & { body: string; plan: StagingUndoPlan | null; reject?: StagingReject }> => {
   if (!ENTRY_NAME.test(id)) throw new Error(`not a journal entry: ${id}`);
   const path = `${stagingRoots(user).journalPath}/${id}`;
   const node = await vfs.get<{ [JOURNAL_ATTR]?: StagingJournalAttrs; [REJECT_ATTR]?: StagingReject }>(access, path).catch(() => undefined);
   const attrs = node?.attrs[JOURNAL_ATTR];
-  if (!attrs) throw new Error(`no journal entry ${id}`);
+  if (!node || !attrs) throw new Error(`no journal entry ${id}`);
+  let body = '';
   let plan: StagingUndoPlan | null = null;
   try {
     const handle = await vfs.open(access, path, { mode: 'r' });
     try {
-      plan = JSON.parse(await new Response(handle.readable).text()) as StagingUndoPlan;
+      body = await new Response(handle.readable).text();
+      plan = JSON.parse(body) as StagingUndoPlan;
     } finally {
       await handle.close();
     }
   } catch {
     // An entry whose plan never got written (the process died making it) changed nothing.
   }
-  const reject = node?.attrs[REJECT_ATTR];
-  return { id, path, attrs, plan, ...(reject ? { reject } : {}) };
+  const reject = node.attrs[REJECT_ATTR];
+  return { id, node: node.id, path, attrs, body, plan, ...(reject ? { reject } : {}) };
 };
 
 type ListOptions = { category?: string; action?: StagingJournalAction; limit: number; cursor?: string };
@@ -287,13 +290,72 @@ export const journalTotals = async (vfs: Vfs, access: Access, user: string): Pro
   return totals;
 };
 
+/** Which of `user`'s entries `ids` are undone already. */
+export const undoneAlready = async (cmd: Command, user: string, ids: string[]): Promise<Set<string>> => {
+  const undone = new Set<string>();
+  for (const id of ids) if ((await readJournalEntry(cmd.sys.vfs, cmd.access, user, id)).attrs.undoneAt !== undefined) undone.add(id);
+  return undone;
+};
+
+/** An entry as it is read to be undone. */
+type ReadEntry = Awaited<ReturnType<typeof readJournalEntry>>;
+
+/**
+ * Whose authority an administrator's undo of `user`'s entries is to keep to: that of `user`, who may
+ * write the entries. Undefined when the caller is `user`, or no administrator.
+ */
+const actingFor = async (cmd: Command, user: string): Promise<Access | undefined> => {
+  if (!isAdmin(cmd.access)) return undefined;
+  const { vfs } = cmd.sys;
+  const owner = await accessOfUser(vfs, cmd.access, user).catch(async (): Promise<Access> => {
+    const { uid, gid } = (await vfs.get(cmd.access, stagingRoots(user).homePath)).props;
+    return { uid, gid, gids: [] };
+  });
+  return owner.uid === cmd.access.uid ? undefined : owner;
+};
+
+/**
+ * Undo `entry` of `user`'s as `user` (`owner`), for an administrator, and add what that did to
+ * `result`. A filing that would move what `user` may not move is refused with nothing changed: nothing
+ * shows that the entry says what was decided.
+ */
+const undoAsOwner = async (cmd: Command, user: string, owner: Access, entry: ReadEntry, result: StagingUndoResult): Promise<void> => {
+  const unproven = `the server has no record of what this entry was made as, so it is undone only as far as ${user} may. ` +
+    `If its files are ${user}'s, move each back to where it was staged, run staging-owner-repair --user ${user}, then undo it again`;
+  if (entry.plan?.kind === 'filed') {
+    const closed = await closedToOwner(cmd.sys.vfs, cmd.access, owner, entry.plan, entry.attrs.created ?? [], entry.attrs.albums ?? []);
+    if (closed.length > 0) {
+      result.failed.push({ id: entry.id, reason: `${user} may not move these files: ${unproven}`, files: closed });
+      return;
+    }
+  }
+  const ran = await cmd.execute(`runas ${shq(user)} ${shq(`JSON_OUTPUT=1 staging undo ${shq(entry.id)}`)}`);
+  let answer: StagingUndoResult;
+  try {
+    answer = JSON.parse(ran.stdout) as StagingUndoResult;
+  } catch {
+    const why = ran.stderr.trim() || `it could not be undone as ${user}`;
+    throw new Error(why.endsWith('no active account') ? `it is undone as ${user}, whose account is disabled: enable it with user-enable ${user} while you undo this` : why);
+  }
+  result.undone.push(...answer.undone);
+  result.restoredFiles += answer.restoredFiles;
+  result.restoredGroups.push(...answer.restoredGroups);
+  for (const failure of answer.failed) {
+    result.failed.push(failure.files || entry.plan?.kind !== 'filed' ? failure : { ...failure, reason: `${user} may not undo it (${failure.reason}): ${unproven}` });
+  }
+};
+
 /**
  * Undo `user`'s entries `ids`, newest first, each by its plan (`undoFiled`, `undoTrashed`,
  * `undoGroups`). An entry undone already, or with no plan, is refused; one whose files cannot all
  * come back is undone as far as it can be, and still marked undone, with the files that stayed in
- * `failed`. A rejection undone gives the group it was made on back its matches, while its members
+ * `failed`, and so are those that came back but are still the library's default owner's. A rejection undone gives the group it was made on back its matches, while its members
  * are as they were; every other group holding its members loses its matches, so it is matched
  * again with the album it rejected among the candidates once more.
+ *
+ * An entry is a file `user` may write, so an administrator undoes someone else's with that person's
+ * authority (`undoAsOwner`), but for a filing the server knows is as it was made (`filingOf`), which goes by
+ * what was recorded then, and a discard into another trash than theirs, which they cannot reach.
  */
 export const undoJournalEntries = async (cmd: Command, user: string, ids: string[]): Promise<StagingUndoResult> => {
   if (ids.length > UNDO_MAX) throw new Error(`undo takes at most ${UNDO_MAX} entries`);
@@ -302,6 +364,9 @@ export const undoJournalEntries = async (cmd: Command, user: string, ids: string
   const entries = [];
   for (const id of new Set(ids)) entries.push(await readJournalEntry(vfs, cmd.access, user, id));
   entries.sort((a, b) => b.attrs.at.localeCompare(a.attrs.at) || b.id.localeCompare(a.id));
+
+  const owner = await actingFor(cmd, user);
+  const { homePath } = stagingRoots(user);
 
   for (const entry of entries) {
     if (entry.attrs.undoneAt !== undefined) {
@@ -314,10 +379,20 @@ export const undoJournalEntries = async (cmd: Command, user: string, ids: string
     }
     let outcome: UndoOutcome;
     try {
+      let filing: Pick<Filing, 'albums' | 'created'> = { albums: entry.attrs.albums ?? [], created: entry.attrs.created ?? [] };
+      if (owner) {
+        const recorded = entry.plan.kind === 'filed' ? await filingOf(vfs, owner.uid, entry.node, entry.body) : undefined;
+        const elsewhere = entry.plan.kind === 'trashed' && !`${resolve(entry.plan.home)}/`.startsWith(`${homePath}/`);
+        if (!recorded && !elsewhere) {
+          await undoAsOwner(cmd, user, owner, entry, result);
+          continue;
+        }
+        if (recorded) filing = recorded;
+      }
       outcome = entry.plan.kind === 'filed'
-        ? await undoFiled(cmd, entry.plan, entry.attrs.created ?? [], entry.attrs.albums ?? [])
+        ? await undoFiled(cmd, entry.node, entry.plan, filing.created, filing.albums)
         : entry.plan.kind === 'trashed'
-        ? await undoTrashed(cmd, entry.plan, entry.attrs.batches ?? entry.plan.batches)
+        ? await undoTrashed(cmd, entry.plan, entry.attrs.batches ?? entry.plan.batches, owner ?? cmd.access)
         : entry.plan.kind === 'groups'
         ? await undoGroups(cmd, entry.plan)
         : await undoMatches(cmd, user, entry.plan, entry.reject);
@@ -327,10 +402,25 @@ export const undoJournalEntries = async (cmd: Command, user: string, ids: string
     }
     entry.attrs = { ...entry.attrs, undoneAt: new Date().toISOString() };
     await vfs.update(cmd.access, entry.path, { attrs: { [JOURNAL_ATTR]: entry.attrs } });
+    if (entry.plan.kind === 'filed' && !outcome.held?.length) await forgetFiled(vfs, cmd.access, entry.node);
     result.undone.push(entry.id);
     result.restoredFiles += outcome.restored;
     result.restoredGroups.push(...outcome.groups);
     if (outcome.stayed.length > 0) result.failed.push({ id: entry.id, reason: 'some files have moved since, and stay where they are', files: outcome.stayed });
+    if (outcome.unowned?.length) {
+      result.failed.push({
+        id: entry.id,
+        reason: `the files are back, but not ${user}'s yet: an administrator can look at them with staging-owner-repair --user ${user} --verbose`,
+        files: outcome.unowned,
+      });
+    }
+    if (outcome.held?.length) {
+      result.failed.push({
+        id: entry.id,
+        reason: "some files are back, but still the default owner's: they are in another folder too, or hidden or closed",
+        files: outcome.held,
+      });
+    }
   }
   return result;
 };

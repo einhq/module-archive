@@ -8,7 +8,7 @@
 
 import { ALBUMS_ROOT } from '@archive/paths';
 import { assert, assertEquals } from '@std/assert';
-import { createTestContext, testCommands } from '@ein/testing';
+import { ADMIN_ACCESS, createTestContext, testCommands } from '@ein/testing';
 import type { TrackTrips, TripList } from '@archive/location/api';
 import type { AlbumDeviceList, AlbumTrip, TripAlbumAnswer } from '@archive/media/api';
 import { deviceAt, mkTracker, positionOf } from '../location/tracker.ts';
@@ -35,7 +35,7 @@ Deno.test({
   sanitizeResources: false,
   sanitizeOps: false,
 }, async (t) => {
-  await testCtx.setup();
+  const { vfs } = await testCtx.setup();
   const client = await testCtx.server.createShellClient();
   const cmd = testCommands(client);
   const attrs = (path: string) => client.execJson<AlbumAttrs>(`attrs '${path}'`);
@@ -148,6 +148,38 @@ Deno.test({
       assertEquals(after.trip?.end, fixAt(now - HOUR / 2, 0).ts);
       assert(after.trip!.distanceM > before.distanceM, 'the album trip grew');
       assertEquals(after.timeEnd, after.trip!.end.slice(0, 19));
+    });
+
+    await t.step("a member's new album is the default owner's once the trip and its device are on it", async () => {
+      await cmd.shouldSucceed('group-create family --gid 7300 && user-create anna --uid 3100 && user-passwd anna --new-password secret');
+      await cmd.shouldSucceed(`chmod 0777 ${ALBUMS_ROOT} && chmod -R 0755 ${deviceAt('the-yacht')}`);
+      await cmd.shouldSucceed('config set CFG_DEFAULT_ACCESS_OWNER admin && config set CFG_DEFAULT_ACCESS_GROUP family && config set CFG_DEFAULT_ACCESS_MODE 0750');
+      const accessOf = async (path: string) => {
+        const { uid, gid, mode } = (await vfs.get(ADMIN_ACCESS, path)).props;
+        return [uid, gid, mode & 0o777];
+      };
+      const anna = await testCtx.server.createShellClient({ username: 'anna', password: 'secret' });
+      try {
+        // One the trip cannot be written on is not left behind.
+        const update = vfs.update;
+        vfs.update = ((access, ref, opts) => opts?.attrs?.trip ? Promise.reject(new Error('no room')) : update.call(vfs, access, ref, opts)) as typeof update;
+        try {
+          await testCommands(anna).shouldFailWith("trip-album the-yacht 2025-06-05 --new --name 'Refused'", 'no room');
+        } finally {
+          vfs.update = update;
+        }
+        assertEquals(await vfs.exists(ADMIN_ACCESS, `${ALBUMS_ROOT}/Refused`), false);
+
+        const { album } = await anna.execJson<TripAlbumAnswer>("trip-album the-yacht 2025-06-05 --new --name 'Day out' --description 'To the islands'");
+        const made = (await vfs.get<AlbumAttrs & { description?: string }>(ADMIN_ACCESS, album)).attrs;
+        assertEquals([made.name, made.description, made.trip?.day], ['Day out', 'To the islands', '2025-06-05']);
+        assert(made.timeStart, 'the album spans its trip');
+        const devices = await client.execJson<AlbumDeviceList>(`album-device-list '${album}'`);
+        assertEquals(devices.devices.map((device) => device.path), [deviceAt('the-yacht')]);
+        assertEquals([await accessOf(album), await accessOf(`${album}/devices`)], [[0, 7300, 0o750], [0, 7300, 0o750]]);
+      } finally {
+        anna.close();
+      }
     });
   } finally {
     await testCtx.teardown();

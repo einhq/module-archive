@@ -1,28 +1,29 @@
 #!ts
 import { basename, dirname, join, resolve } from '@std/path';
 import type { CmdReturn, Command, Node, NodeChildEntry } from '@ein/client';
-import {
-  applyAccessPreference,
-  collectUnknownFlags,
-  matchLinkAccess,
-  NodeAccessDeniedError,
-  NodeNotFoundError,
-  parseArgs,
-  readSettings,
-  reportUnknownFlags,
-  resolveDefaultOwnership,
-  shq,
-} from '@ein/client';
-import { albumMembers } from '@archive/media/album-members';
+import { collectUnknownFlags, matchLinkAccess, NodeAccessDeniedError, NodeNotFoundError, parseArgs, reportUnknownFlags, shq } from '@ein/client';
+import { albumAbove, albumMembers } from '@archive/media/album-members';
+import { ACCESS_CHOICES, completeAlbum, createAlbum, type NewAlbum, settleAlbum } from '@archive/media/new-album';
 import { NEXT_LINK_NAME, NON_MEMBER_LINK_NAMES, PREVIOUS_LINK_NAME } from '@archive/media/types';
 import { mediaSpan, SPAN_DAY, SPAN_KEYS } from '@archive/media/album-span';
-import type { AlbumAddResult, AlbumCreateAnswer, AlbumInfo, AlbumInfoAnswer, AlbumListItem, AlbumListResult, AlbumMoveResult, AlbumSetResult } from '@archive/media/api';
+import type {
+  AlbumAddResult,
+  AlbumCreateAnswer,
+  AlbumInfo,
+  AlbumInfoAnswer,
+  AlbumListItem,
+  AlbumListResult,
+  AlbumMoveResult,
+  AlbumSetResult,
+  AlbumUndoResult,
+} from '@archive/media/api';
 import { followName, freePathFor, isTaken } from '@archive/rename';
 import type { StagingAlbumRef } from '@archive/staging/api';
 import { leavesStaging } from '@archive/staging';
 import { isStagedPath } from '@archive/staging/paths';
 import { fileStagedMany, freeName } from '@archive/staging/file';
-import { recordFiled } from '@archive/staging/ownership';
+import { type AlbumStep, recordFiled } from '@archive/staging/ownership';
+import { undoNewAlbum } from '@archive/staging/undo-album';
 import { takenNames } from '@archive/sources';
 import { idsAt } from '@archive/staging/nodes-at';
 import { AUTO_ORIGIN, type AutoAlbumMeta } from '@archive/staging/auto-album';
@@ -34,7 +35,7 @@ const NODE_TYPE_DIRECTORY = 'directory';
 const NODE_TYPE_SOFTLINK = 'softlink';
 const COVER_LINK_NAME = 'coverPhoto';
 
-const USAGE = 'Usage: album <create|info|list|set|add|move> <path> [options] | album create --name <name> [options]';
+const USAGE = 'Usage: album <create|info|list|set|add|move|undo> <path> [options] | album create --name <name> [options]';
 
 /** `album info` takes this many albums at most, read this many at a time. */
 const INFO_MAX_PATHS = 50;
@@ -132,94 +133,21 @@ const albumSetSeries = async (cmd: Command, path: string, key: SeriesKey, value:
   return 0;
 };
 
-/** What `--access` takes: as the owner's new albums are (`default`), theirs alone, shared, or everyone's. */
-const ACCESS_CHOICES = ['default', 'private', 'shared', 'everyone'] as const;
-
-/** A new album, its creator's until it is handed over. */
-type NewAlbum = {
-  id: string;
-  path: string;
-  /** Give the album, and nothing in it, to the owner the creator's new albums have. */
-  handOver: () => Promise<void>;
-};
-
-/**
- * Make an album at `path` titled `name` (its slug by default), shared as the creator's new albums
- * are, or as `access` asks. The configured owner and group may be ones the creator could not give it
- * themselves; the server applies them. It has its group and sharing at once, for what is put in it to
- * be shared alike, but is the creator's until it is handed over, as the default owner's group may only
- * be let look at it. A private album stays its creator's.
- */
-const createAlbum = async (cmd: Command, path: string, name: string | undefined, access: string | undefined, description?: string): Promise<NewAlbum> => {
-  if (access !== undefined && !(ACCESS_CHOICES as readonly string[]).includes(access)) throw new Error(`--access is one of ${ACCESS_CHOICES.join(', ')}`);
-  // `name` always gets written, defaulting to the slug. The importer and the occasion builder
-  // both set one, so this was the only way to end up with a nameless album — and search orders
-  // albums by name, which silently drops any row that has none.
-  const attrs: Record<string, unknown> = { name: name || basename(path) };
-  if (description) attrs.description = description;
-
-  // Ownership comes from the system default, narrowed or widened by `access`, or by this person's
-  // own preference. Through the settings files rather than cmd.env: the Web UI holds one
-  // long-lived shell, so a preference changed in this session would otherwise not apply until the
-  // page was reloaded.
-  const ownership = await resolveDefaultOwnership(cmd, cmd.access);
-  const preference = access === undefined || access === 'default' ? (await readSettings(cmd, cmd.access)).CFG_USER_DEFAULT_ACCESS : access;
-  const mode = applyAccessPreference(ownership.mode, preference);
-
-  const { id } = await cmd.sys.vfs.create(cmd.access, NODE_TYPE_ALBUM, dirname(path), basename(path), {
-    props: { gid: cmd.access.gid, mode },
-    attrs,
-  });
-  if (preference === 'private') return { id, path, handOver: () => Promise.resolve() };
-
-  const { vfs } = cmd.sys;
-  /** Give the album to `uid` as the server, and only while it is what is at `path`. */
-  const giveTo = async (uid: number): Promise<void> => {
-    const guard = (node: Node) => {
-      if (node.id !== id) throw new Error(`${path} is not the album that was made`);
-    };
-    const [outcome] = await vfs.updateMany({ ...cmd.access, admin: true }, [path], { follow: false, props: { uid }, guard });
-    if (outcome.status === 'rejected') throw outcome.reason;
-  };
-  const result = await cmd.execute(`access-set ${shq(path)} --default-owner --no-recursive${preference === 'everyone' ? ' -m g:users:rx' : ''}`);
-  if (result.code !== 0) {
-    await vfs.unlink(cmd.access, path, dirname(path), { follow: false }).catch(() => undefined);
-    throw new Error(result.stderr.trim() || 'failed to apply the default owner');
-  }
-  const given = await vfs.get({ ...cmd.access, admin: true }, path, { follow: false });
-  if (given.id !== id) throw new Error(`${path} is not the album that was made`);
-  const owner = given.props.uid;
-  if (owner === cmd.access.uid) return { id, path, handOver: () => Promise.resolve() };
-  await giveTo(cmd.access.uid);
-  return { id, path, handOver: () => giveTo(owner) };
-};
-
 /**
  * Run `fill`, which puts in the new album `made` what it is made for, then hand the album over after
  * `before`, which is told its id. One with nothing at all in it is deleted instead, and its result says none was
  * created. One filled in part is handed over all the same, before the error is thrown.
  */
 const filling = async <T extends { created?: boolean }>(cmd: Command, made: NewAlbum, fill: () => Promise<T>, before?: (album: string) => Promise<void>): Promise<T> => {
-  const { vfs } = cmd.sys;
-  /** Answers whether the album stays. */
-  const settle = async (): Promise<boolean> => {
-    if ((await vfs.childCount(cmd.access, made.path, { all: true })) === 0) {
-      await vfs.unlink(cmd.access, made.path, dirname(made.path), { follow: false });
-      return false;
-    }
-    await before?.(made.id);
-    await made.handOver();
-    return true;
-  };
   let result: T;
   try {
     result = await fill();
   } catch (error) {
     // What went wrong first is what the caller is told.
-    await settle().catch(() => undefined);
+    await settleAlbum(cmd, made, before).catch(() => undefined);
     throw error;
   }
-  if (!(await settle())) delete result.created;
+  if (!(await settleAlbum(cmd, made, before))) delete result.created;
   return result;
 };
 
@@ -227,8 +155,9 @@ const filling = async <T extends { created?: boolean }>(cmd: Command, made: NewA
 const albumCreate = async (cmd: Command, at: string | undefined, flags: Record<string, unknown>): Promise<number> => {
   const path = at ?? await freePathFor(cmd.sys.vfs, cmd.access, 'album', flags.name as string, 'Album');
   const made = await createAlbum(cmd, path, flags.name as string | undefined, flags.access as string | undefined, flags.description as string | undefined);
-  if (flags.cover) await setCover(cmd, path, resolve(cmd.cwd, flags.cover as string));
-  await made.handOver();
+  await completeAlbum(cmd, made, async () => {
+    if (flags.cover) await setCover(cmd, path, resolve(cmd.cwd, flags.cover as string));
+  });
   if (cmd.json) await cmd.writeJSON({ path } satisfies AlbumCreateAnswer);
   else await cmd.writeLn(`Created album ${path}`);
   return 0;
@@ -590,13 +519,22 @@ const albumAdd = async (cmd: Command, wanted: string, files: string[], flags: Re
   const targets = [...new Set(files.map((file) => resolve(cmd.cwd, file)))];
   const ids = new Set<string>();
   for (const target of targets) ids.add((await cmd.sys.vfs.get(cmd.access, target)).id);
+  const linked = new Set(targets);
+  const journal: AlbumStep['journal'] = [];
 
   const { path, made } = await albumFor(cmd, wanted, flags);
-  const fill = () => addTo(cmd, path, targets, made !== undefined);
-  // Which staged files the caller filed, their own alone, is what lets them undo it.
+  const fill = () => addTo(cmd, path, targets, made !== undefined, journal);
+  // What the caller put in the new album is what lets them undo it: the staged files they filed, their
+  // own alone, are given back to them, and the rest stays whose it is.
   const record = async (album: string) => {
-    const filed = (await cmd.sys.vfs.children(cmd.access, path)).filter(({ node }) => ids.has(node.id) && node.props.uid === cmd.access.uid);
-    if (filed.length > 0) await recordFiled(cmd, album, filed.map(({ node }) => node.id));
+    const children = await cmd.sys.vfs.children(cmd.access, path);
+    const isFiled = (node: Node) => ids.has(node.id) && node.type === 'file' && node.props.uid === cmd.access.uid;
+    const isLinked = ({ softlink, uid }: Node['props']) => softlink !== undefined && linked.has(softlink) && uid === cmd.access.uid;
+    const placed = children.filter(({ node }) => (ids.has(node.id) && !isFiled(node)) || isLinked(node.props));
+    await recordFiled(cmd, album, children.filter(({ node }) => isFiled(node)).map(({ node }) => node.id), {
+      placed: placed.map(({ name, node }) => ({ id: node.id, name, uid: node.props.uid, ...(ids.has(node.id) ? {} : { link: true as const }) })),
+      journal,
+    });
   };
   const result = made ? await filling(cmd, made, fill, record) : await fill();
 
@@ -613,8 +551,8 @@ const albumAdd = async (cmd: Command, wanted: string, files: string[], flags: Re
   return 0;
 };
 
-/** Link the files `targets` in the album at `path`, or file the staged ones there, and refresh its span. */
-const addTo = async (cmd: Command, path: string, targets: string[], created: boolean): Promise<AlbumAddResult> => {
+/** Link the files `targets` in the album at `path`, or file the staged ones there, with their entries put in `journal`, and refresh its span. */
+const addTo = async (cmd: Command, path: string, targets: string[], created: boolean, journal: AlbumStep['journal']): Promise<AlbumAddResult> => {
   const { album, containerPath } = await albumMembers(cmd, path);
   const entries = await cmd.sys.vfs.children(cmd.access, containerPath);
   const used = await takenNames(cmd.sys.vfs, cmd.access, containerPath);
@@ -644,33 +582,13 @@ const addTo = async (cmd: Command, path: string, targets: string[], created: boo
   // The staged ones in one go, each under a name free beside the links just made.
   if (staged.length > 0) {
     const title = typeof album.attrs.name === 'string' && album.attrs.name ? album.attrs.name : basename(path);
-    const filed = await fileStagedMany(cmd, staged, containerPath, { id: album.id, path, title, created });
+    const filed = await fileStagedMany(cmd, staged, containerPath, { id: album.id, path, title, created }, journal);
     for (const { path: from, to } of filed.filed) result.moved.push({ path: from, to });
-    result.journal = filed.journal;
+    result.journal = journal.map((entry) => entry.id);
   }
 
   if (result.added.length + result.moved.length > 0) await cmd.execute(`album-span ${shq(path)}`);
   return result;
-};
-
-/** The album `path` is in, the nearest album above it, or undefined outside every album. */
-const albumAbove = async (cmd: Command, path: string, seen: Map<string, string | undefined>): Promise<string | undefined> => {
-  const passed: string[] = [];
-  let found: string | undefined;
-  for (let dir = dirname(path); dir !== '/'; dir = dirname(dir)) {
-    if (seen.has(dir)) {
-      found = seen.get(dir);
-      break;
-    }
-    passed.push(dir);
-    const node = await cmd.sys.vfs.get(cmd.access, dir).catch(() => null);
-    if (node?.type === NODE_TYPE_ALBUM) {
-      found = dir;
-      break;
-    }
-  }
-  for (const dir of passed) seen.set(dir, found);
-  return found;
 };
 
 /**
@@ -698,7 +616,18 @@ const albumMove = async (cmd: Command, wanted: string, files: string[], flags: R
 
   const { path, made } = await albumFor(cmd, wanted, flags);
   const fill = () => moveTo(cmd, path, sources, nodes, made !== undefined);
-  const result = made ? await filling(cmd, made, fill) : await fill();
+  // What the caller moved into the new album is what lets them undo it.
+  let from = new Map<string, string>();
+  const move = async () => {
+    const moved = await fill();
+    from = new Map(moved.moved.map((entry) => [basename(entry.to), entry.path]));
+    return moved;
+  };
+  const record = async (album: string) => {
+    const placed = (await vfs.children(cmd.access, path)).filter(({ name }) => from.has(name));
+    await recordFiled(cmd, album, [], { placed: placed.map(({ name, node }) => ({ id: node.id, name, uid: node.props.uid, from: from.get(name)! })), journal: [] });
+  };
+  const result = made ? await filling(cmd, made, move, record) : await fill();
 
   for (const { path: failed, error } of result.failed) await cmd.writeError(`album: cannot move '${failed}': ${error}\n`);
   if (cmd.json) {
@@ -796,6 +725,15 @@ const moveTo = async (cmd: Command, path: string, sources: string[], nodes: Node
   return result;
 };
 
+/** Undo the step in which the caller made the album at `path` (`undoNewAlbum`). */
+const albumUndo = async (cmd: Command, path: string): Promise<number> => {
+  const result = await undoNewAlbum(cmd, path);
+  for (const { path: failed, error } of result.failed) await cmd.writeError(`album: '${failed}' stays: ${error}\n`);
+  if (cmd.json) await cmd.writeJSON(result satisfies AlbumUndoResult);
+  else await cmd.writeLn(`Took ${result.restored + result.unlinked} out of ${path}${result.removed ? ' (album removed)' : ''}`);
+  return result.failed.length > 0 && result.restored + result.unlinked === 0 ? 1 : 0;
+};
+
 const album = async (cmd: Command): CmdReturn => {
   const unknown: string[] = [];
   const flags = parseArgs(cmd.args, {
@@ -830,6 +768,8 @@ const album = async (cmd: Command): CmdReturn => {
         return await albumAdd(cmd, path, (flags._ as string[]).slice(2), flags);
       case 'move':
         return await albumMove(cmd, path, (flags._ as string[]).slice(2), flags);
+      case 'undo':
+        return await albumUndo(cmd, path);
       default:
         await cmd.writeError(`album: unknown subcommand '${sub}'\n${USAGE}\n`);
         return 1;
@@ -844,10 +784,16 @@ const album = async (cmd: Command): CmdReturn => {
 album.spec = {
   name: 'album',
   effect: 'read' as const,
-  description: 'Manage albums (create, info, list, set, add or move files)',
+  description: 'Manage albums (create, info, list, set, add or move files, undo making one)',
   args: [
-    { name: 'subcommand', type: 'string' as const, writes: ['create', 'set', 'add', 'move'], description: 'create | info | list | set | add | move' },
-    { name: 'path', type: 'path' as const, optional: true, description: 'album path; create without one makes it in the library, at the slug of its --name' },
+    { name: 'subcommand', type: 'string' as const, writes: ['create', 'set', 'add', 'move', 'undo'], description: 'create | info | list | set | add | move | undo' },
+    {
+      name: 'path',
+      type: 'path' as const,
+      optional: true,
+      description:
+        'album path; create without one makes it in the library, at the slug of its --name; undo: an album you made with add or move --create, whose files go back to where they were',
+    },
     {
       name: 'files',
       type: 'path' as const,
@@ -882,9 +828,10 @@ album.spec = {
     "album create /archive/albums/Stugan --name 'Stugan' --access private",
     "album add /archive/albums/Sommar_2020 /home/anna/staging/files/inbox/upload-2026-10-01/IMG_0001.jpg --create --name 'Sommar 2020'",
     'album move /archive/albums/Sommar_2020 /archive/albums/Exempelalbum_2019/IMG_0412.jpg /archive/albums/Exempelalbum_2019/IMG_0413.jpg',
+    'album undo /archive/albums/Sommar_2020',
   ],
   returns:
-    "for `info`, each album's list row with its id, cover, neighbours in a series and child count, a suggested album's parts and candidate albums, and the paths that name none (AlbumInfoAnswer); for `list`, the albums under a root, a suggested album's with what staging decides it by and its best match (AlbumListResult); for `add`, the files linked and moved and where each now files, whether it made the album, and the staging journal entries that undo the moves (AlbumAddResult); for `move`, each file moved and where it now is, the links removed, and what was already there or did not move (AlbumMoveResult); for `set` of a name or description, where the album is, which is another path when its name changed (AlbumSetResult); for `create`, where it is (AlbumCreateAnswer).",
+    "for `info`, each album's list row with its id, cover, neighbours in a series and child count, a suggested album's parts and candidate albums, and the paths that name none (AlbumInfoAnswer); for `list`, the albums under a root, a suggested album's with what staging decides it by and its best match (AlbumListResult); for `add`, the files linked and moved and where each now files, whether it made the album, and the staging journal entries that undo the moves (AlbumAddResult); for `move`, each file moved and where it now is, the links removed, and what was already there or did not move (AlbumMoveResult); for `undo`, how many files went back and links were taken out, whether the album is gone, and what stayed (AlbumUndoResult); for `set` of a name or description, where the album is, which is another path when its name changed (AlbumSetResult); for `create`, where it is (AlbumCreateAnswer).",
 };
 
 export default album;

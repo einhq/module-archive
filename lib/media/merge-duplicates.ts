@@ -9,7 +9,7 @@
  */
 
 import type { Command, Node, NodeProps } from '@ein/client';
-import { ADMIN_ACCESS, commentAccess, isLinkUid, shq, verifyAccess, VISITOR_ATTRS_ATTR } from '@ein/client';
+import { ADMIN_ACCESS, commentAccess, isLinkUid, keptAccess, shq, USERS_GID, verifyAccess, VISITOR_ATTRS_ATTR } from '@ein/client';
 import { COVER_LINK_NAME, isTrashPath } from '@ein/paths';
 import type { StarEntry, TrashEntry, TrashPutResult } from '@ein/api';
 import { basename, dirname } from '@std/path';
@@ -347,16 +347,21 @@ const planPeople = (cmd: Command, keep: MergeFile, drops: MergeFile[]): Step[] =
  * The access of `comment` once it is in `folder`, the comments folder of `on`: what a comment its
  * writer makes there has, no share link's entry among it where `on` keeps what is said of it from
  * visitors, and its own hidden bit. A pinned one keeps its own access, less what a new one would not
- * give everyone else or a link. Undefined for a file that is no comment, which keeps the access it has.
+ * give everyone else or a link; what a new one gives the group `users` in place of everyone else, that
+ * group keeps of what everyone else had. Undefined for a file that is no comment, which keeps the access it has.
  */
 const movedAccess = (comment: Node, on: Node, folder: Node): Partial<NodeProps> | undefined => {
   const { uid, mode, tier } = comment.props;
   const attrs = comment.attrs as Record<string, unknown>;
   if (tier !== 'db' || attrs.mimetype !== COMMENT_MIMETYPE) return undefined;
   const kept = ((on.attrs as Record<string, unknown>)[VISITOR_ATTRS_ATTR] ?? null) !== null;
-  const listOf = (props: NodeProps) => (props.acl ?? []).filter((entry) => !kept || !isLinkUid(entry.uid));
-  const made = commentAccess(uid, on.props, { ...folder.props, acl: listOf(folder.props) });
-  if (attrs[PINNED_ATTR] === true) return { mode: mode & (~0o007 | made.mode), acl: listOf(comment.props) };
+  const made = commentAccess(uid, on.props, kept ? { ...folder.props, ...keptAccess(folder.props) } : folder.props);
+  if (attrs[PINNED_ATTR] === true) {
+    const members = (made.acl ?? []).reduce((bits, entry) => entry.gid === USERS_GID ? bits | entry.mode : bits, 0);
+    const left = mode & 0o007 & ~made.mode & members;
+    const acl = (comment.props.acl ?? []).filter((entry) => !kept || !isLinkUid(entry.uid));
+    return { mode: mode & (~0o007 | made.mode), acl: left ? [...acl, { gid: USERS_GID, mode: left }] : acl };
+  }
   return { gid: folder.props.gid, mode: (mode & ~0o777) | made.mode, acl: made.acl ?? [] };
 };
 

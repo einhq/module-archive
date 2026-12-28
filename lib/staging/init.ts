@@ -14,18 +14,20 @@
  *    a loose file of `files/` changed more recently than that stays where it is (`recent`), since
  *    a copy still being written by path would break if it moved.
  * 4. Run by an administrator, and unless only the layout is asked for, the staged files and folders
- *    that are someone else's are given back to the home's owner, private (`giveBack`): undoing a new
- *    album left its photos with the library's default owner through 0.22.21, and their owner could
- *    not file them again.
+ *    of the library's default owner that a record of the server's says were the home's owner's when they were
+ *    filed are given back to them, private (`giveBack`): an undo that was cut off leaves them so, and
+ *    their owner could not file them again. Anything else that is someone else's stays theirs: a member can
+ *    move a picture they may write here. An administrator gives those with `staging-owner-repair`.
  *
  * On an area already whole it reads and writes nothing else. With `dryRun` it writes nothing and
  * answers what it would do.
  */
 import type { StagingInitUser } from '@archive/staging/api';
 import type { Command } from '@ein/client';
-import { isAdmin, PROCESSING_ATTR, UNLISTED_ATTR } from '@ein/client';
+import { accessOfUser, isAdmin, PROCESSING_ATTR, UNLISTED_ATTR } from '@ein/client';
+import { USERS_PATH } from '@ein/paths';
 import { CATEGORY_ATTR, newCategorySettings, readCategories } from '@archive/staging/category';
-import { giveBack, othersIn } from '@archive/staging/ownership';
+import { defaultOwnerOf, everFiledBy, giveBack, othersIn, returnable } from '@archive/staging/ownership';
 import { DEFAULT_CATEGORY, STAGING_DIRS, STAGING_MODE, STAGING_PROCESSING, stagingRoots } from '@archive/staging/paths';
 
 type Vfs = Command['sys']['vfs'];
@@ -70,6 +72,17 @@ const allChildren = async (vfs: Vfs, access: Access, path: string) => {
     if (page.length < PAGE) return entries;
     after = page[page.length - 1].name;
   }
+};
+
+/**
+ * Every user who has a staging area. One is made where it is first needed (the Staging page, an
+ * import, a route or family tree staged), never for all, so an account nobody uses keeps an empty
+ * home that can go when it is disabled.
+ */
+export const stagingUsers = async (vfs: Vfs, access: Access): Promise<string[]> => {
+  const accounts = (await vfs.children(access, USERS_PATH)).filter((entry) => entry.node.type === 'user').map((entry) => entry.name);
+  const staged = await Promise.all(accounts.map((user) => vfs.exists(access, stagingRoots(user).stagingPath, { follow: false })));
+  return accounts.filter((_, i) => staged[i]);
 };
 
 /** Make `user`'s staging area whole (see the file's comment), or say what that would take. */
@@ -124,11 +137,19 @@ export const initStaging = async (vfs: Vfs, access: Access, user: string, option
 
   if (isAdmin(access)) {
     const others = await othersIn(vfs, access, roots.filesPath, owner);
-    if (dryRun) answer.givenBack = others.length;
-    else {
-      const { given, failed } = await giveBack(vfs, access, owner, others);
-      answer.givenBack = given.length;
-      answer.failed.push(...failed);
+    const defaultOwner = await defaultOwnerOf(vfs, access);
+    // A home whose account is gone has nobody to give anything to.
+    const member = others.some((each) => each.props.uid === defaultOwner) ? await accessOfUser(vfs, access, user).catch(() => undefined) : undefined;
+    if (member) {
+      const filed = await everFiledBy(vfs, owner.uid);
+      const returning = returnable(others, filed, defaultOwner, member);
+      if (dryRun) answer.givenBack = returning.length;
+      else {
+        // As the member, so what is hidden from them or closed to them under a file stays as it is.
+        const { given, failed } = await giveBack(vfs, member, owner, returning, filed);
+        answer.givenBack = given.length;
+        answer.failed.push(...failed);
+      }
     }
   }
 

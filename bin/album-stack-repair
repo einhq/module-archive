@@ -1,6 +1,7 @@
 #!ts
 /**
- * album-stack-repair — give the stack folders in photos the access of the photo they are in.
+ * album-stack-repair — give the stack folders in photos the access of the photo they are in, and take out
+ * the links that name what not everyone the photo is open to may read.
  *
  * `album-stack` in archive up to 0.22.21 made a photo's `stack` folder, and the folder in it for each
  * album, as whoever ran it: the administrator, for the pipeline. A member who made such a photo private
@@ -8,6 +9,11 @@
  * owner or group is not the photo's the photo's owner, group, mode and access list. The links in them stay
  * the administrator's, but for one to hidden media, which takes that media's access before its folder is
  * opened.
+ *
+ * `album-stack` in archive up to 0.22.22 linked every photo of a stack from its front, so whoever read the
+ * front read the paths of photos, and of albums, that are private to others. The links
+ * `album-stack` would not make now (`@archive/media/stack-links`) are removed, before a folder is opened;
+ * the stack itself is the album's to say, and stays as it is.
  *
  * Told by where they lie and by `album-stack`'s mark on the folders in them: a `stack` folder that holds
  * anything else, or that is filed somewhere else too, is left as it is, since giving it away could give
@@ -19,8 +25,9 @@
 import type { CmdReturn, Command, NodeId, NodeVFS } from '@ein/client';
 import { ADMIN_ACCESS, isHiddenMode, matchLinkAccess, MODE_HIDDEN, type Node, NodeNotFoundError, type NodePropsUpdate, parseArgs } from '@ein/client';
 import type { AlbumStackRepairAnswer } from '@archive/media/api';
+import { linkableTargets } from '@archive/media/stack-links';
 import { isStackOf, STACK_DIR, type StackMarker } from '@archive/media/media-stacks';
-import { basename } from '@std/path';
+import { basename, dirname } from '@std/path';
 
 /** Folders one query page returns. */
 const PAGE = 1000;
@@ -30,6 +37,9 @@ const READS = 16;
 
 /** Why a write is refused: what is there is not what was read. */
 class Changed extends Error {}
+
+/** The links in one of `album-stack`'s folders, and the photo it is in. */
+type Links = { id: NodeId; path: string; frontId: NodeId; albumId: NodeId };
 
 type Folder = { id: NodeId; path: string; uid: number };
 
@@ -66,7 +76,7 @@ const albumStackRepair = async (cmd: Command): CmdReturn => {
   const interrupt = new AbortController();
   cmd.onInterrupt(() => interrupt.abort());
 
-  const answer: AlbumStackRepairAnswer = { checked: 0, given: 0, left: 0, failed: 0, complete: true, applied: apply, ...(verbose ? { paths: [] } : {}) };
+  const answer: AlbumStackRepairAnswer = { checked: 0, given: 0, unlinked: 0, left: 0, failed: 0, complete: true, applied: apply, ...(verbose ? { paths: [] } : {}) };
   const seen = new Set<NodeId>();
   let after: { value: string | null; id: NodeId } | undefined;
   for (let ended = false; !ended && !interrupt.signal.aborted;) {
@@ -88,6 +98,7 @@ const albumStackRepair = async (cmd: Command): CmdReturn => {
     const batches = new Map<string, { props: NodePropsUpdate; folders: Folder[] }>();
     /** The folders of links that open, by themselves or as the `stack` folder above them does. */
     const opening: NodeId[] = [];
+    const linkFolders: Links[] = [];
     for (const { id, absPath, node } of stacks) {
       const parents = parentsOf.get(id) ?? [];
       const photo = parents.map((link) => nodes.get(link.parentId)).find((parent) => parent?.type === 'file');
@@ -96,6 +107,9 @@ const albumStackRepair = async (cmd: Command): CmdReturn => {
 
       const children = childrenOf.get(id) ?? [];
       const albums = children.map(({ id, name }) => ({ id, path: `${absPath}/${name}`, name, node: nodes.get(id) }));
+      for (const { id, path, name, node } of albums) {
+        if (node?.type === 'directory' && isStackOf(node.attrs, name)) linkFolders.push({ id, path, frontId: photo.id, albumId: name });
+      }
       const isOurs = parents.length === 1 &&
         albums.every(({ id, name, node }) => node?.type === 'directory' && isStackOf(node.attrs, name) && parentsOf.get(id)?.length === 1);
       const differs = (folder: Node) => folder.props.uid !== photo.props.uid || folder.props.gid !== photo.props.gid;
@@ -119,14 +133,43 @@ const albumStackRepair = async (cmd: Command): CmdReturn => {
       batches.set(key, batch);
     }
 
-    if (apply && batches.size > 0) {
-      // Closed until now, the folders kept from others what the links in them name.
-      const linkIds = [...await vfs.getChildLinksByIds(ADMIN_ACCESS, opening)].flatMap(([, links]) => links.map((link) => link.id));
-      const targets = new Set([...(await vfs.getNodesByIds(ADMIN_ACCESS, linkIds)).values()].flatMap(({ props }) => props.softlink ? [props.softlink] : []));
-      await matchLinkAccess(vfs, await filesAmong(vfs, [...targets]));
+    const linksOf = await vfs.getChildLinksByIds(ADMIN_ACCESS, linkFolders.map(({ id }) => id));
+    const linkNodes = await vfs.getNodesByIds(ADMIN_ACCESS, [...linksOf.values()].flatMap((links) => links.map((link) => link.id)));
+    const targetsIn = (id: NodeId) =>
+      (linksOf.get(id) ?? []).flatMap((link) => {
+        const target = linkNodes.get(link.id)?.props.softlink;
+        return target ? [{ name: link.name, target }] : [];
+      });
+    const linkable = await linkableTargets(vfs, linkFolders.map(({ id, frontId, albumId }) => ({ frontId, albumId, targets: targetsIn(id).map(({ target }) => target) })));
+    /** Folders that still hold a link that should have gone, and the `stack` folders they are in: not to be opened. */
+    const unopened = new Set<string>();
+    for (const [i, { id, path }] of linkFolders.entries()) {
+      for (const { name, target } of targetsIn(id)) {
+        if (linkable[i].has(target) || interrupt.signal.aborted) continue;
+        const link = `${path}/${name}`;
+        try {
+          if (apply) await vfs.unlink(ADMIN_ACCESS, link, dirname(link), { readlink: true });
+        } catch (error) {
+          if (error instanceof NodeNotFoundError) continue;
+          answer.failed++;
+          unopened.add(path).add(dirname(path));
+          await cmd.writeError(`album-stack-repair: ${link}: ${error instanceof Error ? error.message : String(error)}\n`);
+          continue;
+        }
+        answer.unlinked++;
+        answer.paths?.push(link);
+        if (verbose && !cmd.json) await cmd.writeLn(`${apply ? 'removed' : 'to be removed'}: ${link}`);
+      }
     }
 
-    for (const { props, folders } of batches.values()) {
+    if (apply && opening.length > 0) {
+      // Closed until now, the folders kept from others what the links in them name.
+      await matchLinkAccess(vfs, await filesAmong(vfs, [...new Set(opening.flatMap(targetsIn).map(({ target }) => target))]));
+    }
+
+    for (const { props, folders: all } of batches.values()) {
+      const folders = all.filter(({ path }) => !unopened.has(path));
+      if (folders.length === 0) continue;
       const expected = new Map(folders.map((folder) => [folder.id, folder.uid]));
       const settled = apply
         ? await vfs.updateMany(ADMIN_ACCESS, folders.map(({ path }) => path), {
@@ -161,6 +204,7 @@ const albumStackRepair = async (cmd: Command): CmdReturn => {
     await cmd.writeLn(
       `${answer.checked} stack folder(s) checked${answer.complete ? '' : ', not all: run it again'}: ` +
         `${answer.given} ${apply ? 'given' : 'to be given'} the access of their photo, folders in them among those` +
+        `, ${answer.unlinked} link(s) ${apply ? 'removed' : 'to be removed'} as not everyone who sees the photo may read what they name` +
         `${answer.left > 0 ? `, ${answer.left} left as they hold something else` : ''}` +
         `${answer.failed > 0 ? `, ${answer.failed} failed` : ''}${apply ? '' : ' (nothing written: --apply writes)'}`,
     );
@@ -173,15 +217,16 @@ albumStackRepair.spec = {
   name: 'album-stack-repair',
   effect: 'read' as const,
   admin: true,
-  description: "Give the stack folders in photos that an earlier version made as the administrator's the owner and access of their photo",
+  description:
+    "Take out of photos' stack folders the links to photos not everyone who sees the front photo may read, and give the folders the owner and access of their photo",
   args: [],
   flags: [
     { name: 'apply', writes: true, type: 'bool' as const, description: 'change them (default is a dry run)' },
-    { name: 'verbose', type: 'bool' as const, description: 'name each folder' },
+    { name: 'verbose', type: 'bool' as const, description: 'name each folder and link' },
   ],
   examples: ['album-stack-repair', 'album-stack-repair --apply'],
   returns:
-    "how many stack folders in photos it looked at, how many folders it gave, or would give, the access of their photo, how many it left as they hold something album-stack did not make, and how many failed. The links in the folders stay the administrator's, but for those to hidden media, which take its access.",
+    "how many stack folders in photos it looked at, how many folders it gave, or would give, the access of their photo, how many links it removed, or would remove, as they name a photo not everyone who sees the front may read, how many folders it left as they hold something album-stack did not make, and how many failed. The links in the folders stay the administrator's, but for those to hidden media, which take its access.",
 };
 
 export default albumStackRepair;

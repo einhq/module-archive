@@ -1,0 +1,99 @@
+#!ts
+/**
+ * staging-owner-repair — give what lies in a staging area and is someone else's to the area's owner.
+ *
+ * Undoing a new album in archive up to 0.22.21 left its photos with the library's default owner, and
+ * so does undoing, later, an album filed by archive up to 0.22.22, which kept no record of whose they were. Their
+ * owner can neither file nor discard them.
+ *
+ * Nothing stored tells those from a picture a member moved into their staging area themselves, so this
+ * is an administrator's decision: it runs once by itself after the update, for what lay there by then, and
+ * otherwise when an administrator runs it. `staging init`, which runs every hour, gives back only what the server
+ * recorded as the member's.
+ *
+ * A file is given private, with what is stored under it (`giveBack`). One that has a name elsewhere too stays as it is.
+ *
+ * It says what it would do; `--apply` writes. It can be stopped, and run again at any time.
+ */
+
+import type { CmdReturn, Command } from '@ein/client';
+import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
+import type { StagingOwnerRepairAnswer } from '@archive/staging/api';
+import { stagingUsers } from '@archive/staging/init';
+import { giveBack, othersIn } from '@archive/staging/ownership';
+import { stagingRoots } from '@archive/staging/paths';
+
+/** Files and folders given back at a time, between which it can be stopped. */
+const BATCH = 500;
+
+const stagingOwnerRepair = async (cmd: Command): CmdReturn => {
+  const unknown: string[] = [];
+  const flags = parseArgs(cmd.args, { string: ['user'], boolean: ['apply', 'verbose'], alias: { v: 'verbose' }, unknown: collectUnknownFlags(unknown) });
+  if (await reportUnknownFlags(cmd, unknown)) return 1;
+  const apply = Boolean(flags.apply);
+  const verbose = Boolean(flags.verbose);
+  const { access } = cmd;
+  const { vfs } = cmd.sys;
+  const interrupt = new AbortController();
+  cmd.onInterrupt(() => interrupt.abort());
+
+  const staged = await stagingUsers(vfs, access);
+  if (flags.user !== undefined && !staged.includes(flags.user)) {
+    await cmd.writeError(`staging-owner-repair: ${flags.user} has no staging area\n`);
+    return 1;
+  }
+
+  const answer: StagingOwnerRepairAnswer = { checked: 0, given: 0, elsewhere: 0, failed: 0, complete: true, applied: apply, ...(verbose ? { paths: [] } : {}) };
+  for (const user of flags.user !== undefined ? [flags.user] : staged) {
+    if (interrupt.signal.aborted) break;
+    const { homePath, filesPath } = stagingRoots(user);
+    if (!(await vfs.exists(access, filesPath, { follow: false }))) continue;
+    const { uid, gid } = (await vfs.get(access, homePath)).props;
+    const others = await othersIn(vfs, access, filesPath, { uid, gid });
+    answer.checked++;
+    for (let start = 0; start < others.length && !interrupt.signal.aborted; start += BATCH) {
+      const batch = others.slice(start, start + BATCH);
+      const names = await vfs.getParentLinksByIds({ ...access, seesHidden: true }, batch.map((each) => each.id));
+      const alone = batch.filter((each) => (names.get(each.id)?.length ?? 0) <= 1);
+      answer.elsewhere += batch.length - alone.length;
+      const { given, failed } = apply ? await giveBack(vfs, access, { uid, gid }, alone) : { given: alone.map((each) => each.path), failed: [] };
+      answer.given += given.length;
+      answer.failed += failed.length;
+      answer.paths?.push(...given);
+      if (verbose && !cmd.json) { for (const path of given) await cmd.writeLn(`${apply ? 'given' : 'to be given'} to ${user}: ${path}`); }
+      for (const { path, error } of failed) await cmd.writeError(`staging-owner-repair: ${path}: ${error}\n`);
+    }
+  }
+  answer.complete = !interrupt.signal.aborted;
+
+  if (cmd.json) {
+    await cmd.writeJSON(answer satisfies StagingOwnerRepairAnswer);
+  } else {
+    await cmd.writeLn(
+      `${answer.checked} staging area(s) checked${answer.complete ? '' : ', not all: run it again'}: ` +
+        `${answer.given} file(s) and folder(s) of someone else's ${apply ? 'given' : 'to be given'} to the area's owner` +
+        `${answer.elsewhere > 0 ? `, ${answer.elsewhere} left as they have a name elsewhere too` : ''}` +
+        `${answer.failed > 0 ? `, ${answer.failed} failed` : ''}${apply ? '' : ' (nothing written: --apply writes)'}`,
+    );
+  }
+  if (interrupt.signal.aborted) return 130;
+  return answer.failed > 0 ? 1 : 0;
+};
+
+stagingOwnerRepair.spec = {
+  name: 'staging-owner-repair',
+  effect: 'read' as const,
+  admin: true,
+  description: "Give the files and folders in a staging area that are someone else's to the person whose staging area it is",
+  args: [],
+  flags: [
+    { name: 'user', type: 'string' as const, description: "only this person's staging area (default: every one there is)" },
+    { name: 'apply', writes: true, type: 'bool' as const, description: 'give them (default is a dry run)' },
+    { name: 'verbose', type: 'bool' as const, description: 'name each file and folder' },
+  ],
+  examples: ['staging-owner-repair --user ruby --verbose', 'staging-owner-repair --user ruby --apply'],
+  returns:
+    'how many staging areas it looked at, how many files and folders it gave, or would give, to the owner of the area, how many it left as they have a name elsewhere too, and how many failed. What it gives is private to them.',
+};
+
+export default stagingOwnerRepair;

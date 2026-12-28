@@ -4,12 +4,14 @@
  *
  * The album manifest is authoritative. Managed softlinks under
  * `<front>/stack/<album-id>/` make the group browsable without moving an
- * original or changing any path-based relationship.
+ * original or changing any path-based relationship. A photo that not everyone the front is open to
+ * may read has no link there, as the link would name it to them (`@archive/media/stack-links`).
  */
 
 import { ADMIN_ACCESS, type CmdReturn, collectUnknownFlags, type Command, isHiddenMode, matchLinkAccess, MODE_HIDDEN, parseArgs, reportUnknownFlags } from '@ein/client';
 import { albumMembers, everyonesAccess } from '@archive/media/album-members';
 import { withAlbumLock } from '@archive/media/album-lock';
+import { linkableTargets } from '@archive/media/stack-links';
 import {
   type AlbumMediaStacks,
   isStackOf,
@@ -303,16 +305,24 @@ async function removeManagedGroup(cmd: Command, groupPath: string, albumId: stri
   await cmd.sys.vfs.unlink(cmd.access, groupPath, dirname(groupPath), { recursive: true, readlink: true });
 }
 
+/** Per group, the paths its front's folder links: those of its other members that everyone the front is open to may read. */
+const linkedPaths = (cmd: Command, albumId: string, groups: readonly MediaStackGroup[], byId: ReadonlyMap<string, AlbumMember>): Promise<Set<string>[]> =>
+  linkableTargets(
+    cmd.sys.vfs,
+    groups.map(({ frontId, memberIds }) => ({ frontId, albumId, targets: memberIds.flatMap((id) => id !== frontId && byId.has(id) ? [byId.get(id)!.path] : []) })),
+    new Map([...byId.values()].map(({ path, node }) => [path, node])),
+  );
+
 /**
- * Bring one group's managed directory to its members, writing only what differs: a link already
+ * Bring one group's managed directory to the members it links (`linkable`, by path), writing only what differs: a link already
  * pointing at a member stays, one pointing elsewhere goes, a missing one is added. A refresh that
  * leaves a group as it was writes no node, so a crawl's member changes touch only the stacks they
  * move (ein/core#947).
  *
  * The folders get the access the VFS gives what is made in the photo, its owner's, so that they follow
  * the photo when its owner changes who sees it. The links are the caller's: an administrator's write
- * follows only an administrator's links. One to hidden media is made hidden, as the front may be a shared
- * photo that a hidden album links; `matchLinkAccess` then gives it that media's access.
+ * follows only an administrator's links. One to hidden media, which only a hidden front has, is made
+ * hidden, and `matchLinkAccess` then gives it that media's access.
  *
  * Returns the folder of links and the paths newly linked.
  */
@@ -322,6 +332,7 @@ async function materializeGroup(
   albumId: string,
   group: MediaStackGroup,
   byId: ReadonlyMap<string, AlbumMember>,
+  linkable: ReadonlySet<string>,
 ): Promise<{ groupPath: string; linked: string[] }> {
   const front = byId.get(group.frontId);
   if (!front) throw new Error(`${albumPath}: stack front ${group.frontId} is no longer a member`);
@@ -332,7 +343,7 @@ async function materializeGroup(
 
   const expected = new Map(group.memberIds.flatMap((id) => {
     const member = id === group.frontId ? undefined : byId.get(id);
-    return member ? [[member.path, member.node] as const] : [];
+    return member && linkable.has(member.path) ? [[member.path, member.node] as const] : [];
   }));
   const used = new Set<string>();
   if (await cmd.sys.vfs.exists(cmd.access, groupPath, { follow: false })) {
@@ -409,7 +420,8 @@ async function materializationCurrent(
   byId: ReadonlyMap<string, AlbumMember>,
 ): Promise<boolean> {
   const managed = await managedGroups(cmd, albumId);
-  for (const group of groups) {
+  const linked = await linkedPaths(cmd, albumId, groups, byId);
+  for (const [i, group] of groups.entries()) {
     const front = byId.get(group.frontId);
     if (!front) return false;
     const groupPath = `${front.path}/${STACK_DIR}/${albumId}`;
@@ -417,13 +429,7 @@ async function materializationCurrent(
     try {
       const links = await cmd.sys.vfs.children(cmd.access, groupPath);
       const targets = new Set(links.flatMap((entry) => entry.node.props.softlink ? [entry.node.props.softlink] : []));
-      const expected = new Set(
-        group.memberIds.filter((id) => id !== group.frontId).flatMap((id) => {
-          const member = byId.get(id);
-          return member ? [member.path] : [];
-        }),
-      );
-      if (targets.size !== expected.size || [...expected].some((path) => !targets.has(path))) return false;
+      if (targets.size !== linked[i].size || [...linked[i]].some((path) => !targets.has(path))) return false;
     } catch {
       return false;
     }
@@ -480,8 +486,9 @@ async function writeManifest(
   const byId = new Map(members.map((member) => [member.id, member]));
   const keep = new Set<string>();
   const targets: string[] = [];
-  for (const group of manifest.groups) {
-    const { groupPath, linked } = await materializeGroup(cmd, albumPath, album.id, group, byId);
+  const linkable = await linkedPaths(cmd, album.id, manifest.groups, byId);
+  for (const [i, group] of manifest.groups.entries()) {
+    const { groupPath, linked } = await materializeGroup(cmd, albumPath, album.id, group, byId, linkable[i]);
     keep.add(groupPath);
     targets.push(...linked);
   }

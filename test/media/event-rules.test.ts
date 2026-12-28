@@ -510,6 +510,13 @@ Deno.test('album: who reads a member changing is a membership fact of every albu
   assertEquals(await deriveEvents({ ...event('file', IMG, 'updated'), changedAttrs: [] }, ctx, 100), []);
 });
 
+Deno.test('album: who gets into an album changing is a membership fact of it; any other write to it is not', async () => {
+  const ctx = tree({ [ALBUM]: albumNode('al1') });
+  const closed = await deriveEvents({ ...event('album', ALBUM, 'updated'), changedAttrs: [], changedProps: ['mode'] }, ctx, 100);
+  assertEquals(albumFacts(closed), [[ALBUM, 'al1', 'album-access']]);
+  assertEquals(await deriveEvents({ ...event('album', ALBUM, 'updated'), changedAttrs: ['mediaStacks'] }, ctx, 100), []);
+});
+
 Deno.test('album: the reconciler, which has no reverse lookup, derives no member facts', async () => {
   const ctx = tree({
     [IMG]: file('f1'),

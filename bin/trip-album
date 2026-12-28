@@ -13,7 +13,8 @@
  * makes an album that is there the trip's. Either writes the trip as the album's attr `trip`, which
  * names the track by its node id, so a move of the track or its device keeps it; puts the track's
  * device on the album's list (`album-device-add`); and writes the album's span, which the trip
- * widens. Whenever the track's trips are written, the album's trip is written anew from them, so it
+ * widens. A new album is handed to its owner once all of that is on it, and is not left behind when the
+ * trip cannot be written. Whenever the track's trips are written, the album's trip is written anew from them, so it
  * grows while the trip is ongoing and gets the locations of its stays. A trip is one album's, and
  * an album holds one trip. `--detach` takes the trip off its album and leaves the device on the
  * list.
@@ -24,8 +25,9 @@ import { type CmdReturn, collectUnknownFlags, type Command, parseArgs, reportUnk
 import type { TrackTrips, Trip } from '@archive/location/api';
 import { deviceOf, TRACK_ARG, trackOf } from '@archive/location/track';
 import { readTrackTrips } from '@archive/location/track-trips';
-import { addAlbumDevice } from '@archive/media/album-devices';
+import { addAlbumDevice, ALBUM_DEVICES_DIR } from '@archive/media/album-devices';
 import type { AlbumTrip, TripAlbumAnswer } from '@archive/media/api';
+import { completeAlbum, createAlbum } from '@archive/media/new-album';
 import { albumTripOf, matchTrip, TRIP_ATTR, tripAlbums, tripNamed, writeAlbumTrip } from '@archive/media/trip-album';
 import { NODE_TYPE_ALBUM } from '@archive/media/types';
 import { freePathFor } from '@archive/rename';
@@ -85,14 +87,14 @@ const tripAlbum = async (cmd: Command): CmdReturn => {
         album = await freePathFor(cmd.sys.vfs, cmd.access, 'album', title, 'Album');
       }
       if (holder && holder.path !== album) throw new Error(`trip ${trip.id} is the album ${holder.path} (trip-album --detach it first)`);
-      if (flags.new) {
-        const about = `${flags.description ? ` --description ${shq(flags.description)}` : ''}${flags.access ? ` --access ${shq(flags.access)}` : ''}`;
-        const created = await cmd.execute(`album create ${shq(album)} --name ${shq(title)}${about}`);
-        if (created.code !== 0) throw new Error(created.stderr.trim() || `${album}: cannot create it`);
-      }
-      await writeAlbumTrip(cmd, album, albumTripOf(trackNode.id, timezone, trip, trips.stays));
-      const device = await deviceOf(cmd, track.path).catch(() => undefined);
-      if (device) await addAlbumDevice(cmd, album, device.path);
+      const give = async () => {
+        await writeAlbumTrip(cmd, album, albumTripOf(trackNode.id, timezone, trip, trips.stays));
+        const device = await deviceOf(cmd, track.path).catch(() => undefined);
+        if (device) await addAlbumDevice(cmd, album, device.path);
+      };
+      // Who makes a new album may only be let look at it once it is its owner's, so the trip goes on it first.
+      if (flags.new) await completeAlbum(cmd, await createAlbum(cmd, album, title, flags.access, flags.description), give, [ALBUM_DEVICES_DIR]);
+      else await give();
       if (!cmd.json) await cmd.writeLn(`${flags.new ? 'Made' : 'Gave'} ${album} the trip ${trip.id}`);
     }
     if (cmd.json) await cmd.writeJSON({ album } satisfies TripAlbumAnswer);

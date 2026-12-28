@@ -232,8 +232,45 @@ Deno.test({ name: 'merge-duplicates', sanitizeResources: false, sanitizeOps: fal
       await vfs.update(ADMIN_ACCESS, `${LAKE}/paper.jpg`, { attrs: { visitorAttrs: ['mimetype'] } });
       await photo('paper-copy.jpg', open, [{}, { accessPinned: true }]);
       await cmd.shouldSucceed(`merge-duplicates ${LAKE}/paper.jpg ${LAKE}/paper-copy.jpg`);
-      assertEquals((await accessOf(`${comments('paper.jpg')}/paper-copy.jpg-0`)).acl, []);
-      assertEquals((await accessOf(`${comments('paper.jpg')}/paper-copy.jpg-1`)).acl, []);
+      for (const at of [0, 1]) assertEquals((await accessOf(`${comments('paper.jpg')}/paper-copy.jpg-${at}`)).acl.filter(({ uid }) => uid === LINK), []);
+
+      // A pinned one everyone else read is read by everyone with an account where they read the file, and by nobody else.
+      const USERS = 1002;
+      const paper = async (name: string, props: typeof open | typeof closed) => {
+        await file(`${LAKE}/${name}`);
+        await vfs.update(ADMIN_ACCESS, `${LAKE}/${name}`, { props, attrs: { visitorAttrs: ['mimetype'] } });
+      };
+      await paper('read-paper.jpg', open);
+      await photo('read-paper-copy.jpg', open, [{ accessPinned: true }]);
+      await cmd.shouldSucceed(`merge-duplicates ${LAKE}/read-paper.jpg ${LAKE}/read-paper-copy.jpg`);
+      const pinned = { uid: 3300, gid: 4100, mode: 0o660, acl: [{ gid: USERS, mode: 0o4 }] };
+      assertEquals(await accessOf(`${comments('read-paper.jpg')}/read-paper-copy.jpg-0`), pinned);
+
+      await paper('shut-paper.jpg', closed);
+      await photo('shut-paper-copy.jpg', open, [{ accessPinned: true }]);
+      await cmd.shouldSucceed(`merge-duplicates ${LAKE}/shut-paper.jpg ${LAKE}/shut-paper-copy.jpg`);
+      assertEquals(await accessOf(`${comments('shut-paper.jpg')}/shut-paper-copy.jpg-0`), { ...pinned, acl: [] });
+
+      // One closed to everyone else stays closed to them.
+      await paper('own-paper.jpg', open);
+      await photo('own-paper-copy.jpg', closed, [{ accessPinned: true }]);
+      await cmd.shouldSucceed(`merge-duplicates ${LAKE}/own-paper.jpg ${LAKE}/own-paper-copy.jpg`);
+      assertEquals(await accessOf(`${comments('own-paper.jpg')}/own-paper-copy.jpg-0`), { uid: 3300, gid: 4200, mode: 0o660, acl: closed.acl });
+
+      // Nor does a comments folder left open let a visitor read one.
+      await paper('left-open.jpg', open);
+      await vfs.ensure(ADMIN_ACCESS, 'directory', `${LAKE}/left-open.jpg`, 'comments');
+      await vfs.update(ADMIN_ACCESS, comments('left-open.jpg'), { props: open });
+      await photo('left-open-copy.jpg', open, [{}, { accessPinned: true }]);
+      await cmd.shouldSucceed(`merge-duplicates ${LAKE}/left-open.jpg ${LAKE}/left-open-copy.jpg`);
+      for (const at of [0, 1]) assertEquals(await accessOf(`${comments('left-open.jpg')}/left-open-copy.jpg-${at}`), pinned);
+
+      // A photo shared with the group instead of with everyone else gives it the same.
+      const shared = { ...closed, acl: [{ gid: USERS, mode: 0o4 }] };
+      await photo('lent.jpg', shared, []);
+      await photo('lent-copy.jpg', open, [{ accessPinned: true }]);
+      await cmd.shouldSucceed(`merge-duplicates ${LAKE}/lent.jpg ${LAKE}/lent-copy.jpg`);
+      assertEquals((await accessOf(`${comments('lent.jpg')}/lent-copy.jpg-0`)).acl.filter(({ gid }) => gid === USERS), [{ gid: USERS, mode: 0o4 }]);
 
       // A file someone keeps among the comments is none, and keeps its access.
       await photo('open-too.jpg', open, []);

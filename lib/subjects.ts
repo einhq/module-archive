@@ -83,7 +83,8 @@ export const subjectMediaIds = async (
 
   // Read one beyond the ceiling so a complete index never silently claims that
   // an exactly-full source is the whole answer.
-  const links = await vfs.findLinks(cmd.access, subject.path, SUBJECT_SCAN_LIMIT + 1);
+  // Only links the caller may list: a photo whose `people/` is closed to them does not say who is in it.
+  const links = await vfs.findLinks(cmd.access, subject.path, SUBJECT_SCAN_LIMIT + 1, { listed: true });
   let truncated = links.length > SUBJECT_SCAN_LIMIT;
   await trace?.(`findLinks ${links.length}`, phase);
   phase = Date.now();

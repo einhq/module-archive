@@ -35,7 +35,7 @@ import { DIRECTORY_GRID_COLS, DirectoryCard } from '../components/DirectoryCard.
 import type { AlbumScores, RawSortReport } from '@archive/media/api';
 import { setAutoAlbumPinned, useAutoAlbum } from '../hooks/useAutoAlbums.ts';
 import { forgetSubjectFacets, useSubjectFacets } from '../../hooks/useSubjectFacets.ts';
-import { hasAnyFilter, MEDIA_KIND_FILTERS, type SearchFilters, type SearchKind, useAccessIds, useSearchBox, useShowOn } from '@ein/ui/hooks';
+import { hasAnyFilter, MEDIA_KIND_FILTERS, type SearchFilters, type SearchKind, useAccessIds, useAlbumCover, useSearchBox, useShowOn } from '@ein/ui/hooks';
 import { useAlbumDirectories } from '../hooks/useAlbumDirectories.ts';
 import { useAlbumInfo } from '../hooks/useAlbumInfo.ts';
 import { useAlbumPeople } from '../hooks/useAlbumPeople.ts';
@@ -140,6 +140,7 @@ export default function AlbumDetailPage() {
     setMentions([]);
   }, [albumPath]);
   const { info, refetch: refetchInfo } = useAlbumInfo(albumPath);
+  const { coverUrl } = useAlbumCover({ path: albumPath, hasFilesDir: true }, albumPath !== '/');
   const { series, refetch: refetchSeries } = useAlbumSeries(albumPath);
   // Changing the album — its details, sharing, events, stacks, cover, uploads, putting it in the
   // trash — is for whoever may write it; anyone else gets it to look at.
@@ -246,7 +247,8 @@ export default function AlbumDetailPage() {
     path: screenSlideshow(paramsFromFilters({ ...filters, under: albumPath, kinds }), { oldest: sort === 'oldest' }),
     title: info.title,
     keys: SLIDESHOW_KEYS,
-    kind: 'Album',
+    kind: 'Slideshow',
+    ...(coverUrl ? { picture: coverUrl } : {}),
   };
   const showOnItems = showOn ? [{ label: 'Show on', icon: 'device-tv', onClick: () => showOn(slideshowTarget) }] : [];
 

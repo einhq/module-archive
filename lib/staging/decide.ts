@@ -27,7 +27,7 @@ import { AUTO_ORIGIN, type AutoAlbumMeta, COVER_LINK_NAME } from '@archive/stagi
 import { CATEGORY_ATTR, parseCategorySettings } from '@archive/staging/category';
 import { applyFiling, assertMovable, discardStagedMany, fileStagedMany, filesWord, planFiling } from '@archive/staging/file';
 import { leaveSuggestedAlbums, suggestionsOf } from '@archive/staging/membership';
-import { recordFiled } from '@archive/staging/ownership';
+import { recordFiled, recordFiling, recordMade } from '@archive/staging/ownership';
 import { createJournalEntry, finishJournalEntry, journalTitle } from '@archive/staging/journal';
 import { categoryPath, isStagingGroup, parseStagedPath, stagedPlace } from '@archive/staging/paths';
 import { atLeast, type Proposal, proposalInputOf, proposeDestination } from '@archive/staging/proposal';
@@ -123,6 +123,16 @@ const pin = async (vfs: Vfs, access: Access, paths: string[]): Promise<void> => 
   }
 };
 
+/**
+ * The names of the links the group that became the album at `path` brought: its member links, those
+ * to photos hidden from the caller among them, and its cover when that shows such a photo.
+ */
+const groupLinksIn = async (vfs: Vfs, access: Access, path: string): Promise<string[]> => {
+  const seen = new Set((await vfs.children(access, path)).map((child) => child.name));
+  const all = await vfs.children({ ...access, admin: true, seesHidden: true }, path, { all: true });
+  return all.filter(({ name, node }) => node.props.softlink !== undefined && (name !== COVER_LINK_NAME || !seen.has(name))).map(({ name }) => name);
+};
+
 type PromoteOptions = {
   /** File into this library album. */
   into?: string;
@@ -146,9 +156,11 @@ type PromoteOptions = {
  * of the title and numbered on a clash. Every member but those of `except` is filed
  * (`planFiling`, `applyFiling`); a group whose members all go is deleted, and one that keeps some
  * is pinned. A new album whose first group goes whole is that group's node, so it keeps its id;
- * otherwise a new node. What a person chose about the groups' stacks comes along into the album. A
- * new album is then shared as its owner's new albums are, or privately. One journal entry, made
- * before anything changes, records it all.
+ * otherwise a new node. A photo hidden from the caller is no member to them: it stays staged, still
+ * hidden, and in no group, as the organizer leaves hidden media. Refused when that leaves nothing to
+ * file. What a person chose about the
+ * groups' stacks comes along into the album. A new album is then shared as its owner's new albums
+ * are, or privately. One journal entry, made before anything changes, records it all.
  */
 export const promoteGroups = async (cmd: Command, paths: string[], options: PromoteOptions = {}): Promise<StagingPromoteResult> => {
   if (options.into !== undefined && options.name !== undefined) throw new Error('--into and --name cannot both be given');
@@ -174,6 +186,7 @@ export const promoteGroups = async (cmd: Command, paths: string[], options: Prom
 
   const except = new Set((options.except ?? []).map((path) => resolve(cmd.cwd, path)));
   const files = [...new Set(groups.flatMap((group) => group.links.map((link) => link.target).filter((target) => !except.has(target))))];
+  if (files.length === 0) throw new Error(`no photos to file in ${groups.map((group) => group.path).join(', ')}`);
   const keeping = groups.filter((group) => group.links.some((link) => except.has(link.target))).map((group) => group.path);
 
   let albumPath: string;
@@ -210,7 +223,12 @@ export const promoteGroups = async (cmd: Command, paths: string[], options: Prom
   const matched = groups.find((group) => currentMatches(group.attrs));
   const matchDecision = matched ? matchDecisionOf(matched.attrs, options.into === undefined ? 'new' : albumId!) : undefined;
   const idOf = new Map(plan.moves.map((move) => [move.from, move.id]));
-  const undo: StagingUndoPlan = { kind: 'filed', moves: plan.moves, groups: plan.groups.filter((group) => !asGroup || group.path !== first.path) };
+  const undo: Extract<StagingUndoPlan, { kind: 'filed' }> = {
+    kind: 'filed',
+    moves: plan.moves,
+    inside: plan.inside,
+    groups: plan.groups.filter((group) => !asGroup || group.path !== first.path),
+  };
   if (asGroup) {
     undo.group = {
       id: first.node.id,
@@ -238,6 +256,7 @@ export const promoteGroups = async (cmd: Command, paths: string[], options: Prom
     matchDecision ? { matchDecision } : {},
   );
   result.journal = entry.id;
+  await recordFiling(cmd, place.user, entry.node, undo, albumId ? { id: albumId, created: false } : undefined);
 
   let state: 'done' | 'partial' = 'partial';
   const created: string[] = [];
@@ -246,7 +265,7 @@ export const promoteGroups = async (cmd: Command, paths: string[], options: Prom
       await vfs.rename(cmd.access, dirname(first.path), first.slug, dirname(albumPath), basename(albumPath), { failIfExists: true });
       // The album holds its files in `files/` instead of its member links, which go before their
       // files move, so the move has none of them to re-point.
-      const unlinked = await vfs.unlinkMany(cmd.access, first.links.map((link) => `${albumPath}/${link.name}`));
+      const unlinked = await vfs.unlinkMany(cmd.access, (await groupLinksIn(vfs, cmd.access, albumPath)).map((name) => `${albumPath}/${name}`));
       const refused = unlinked.find((outcome) => outcome.status === 'rejected');
       if (refused) throw refused.reason;
       await vfs.ensure(cmd.access, 'directory', albumPath, FILES_DIR, { props: { uid: first.node.props.uid, gid: first.node.props.gid, mode: 0o700 } });
@@ -260,6 +279,7 @@ export const promoteGroups = async (cmd: Command, paths: string[], options: Prom
       }]);
       albumId = (await vfs.get(cmd.access, albumPath)).id;
       created.push(albumId);
+      await recordMade(vfs, entry.node, albumId);
     }
 
     const filed = await applyFiling(cmd, plan, { id: albumId!, path: albumPath });
@@ -395,7 +415,7 @@ const fileMatchedDays = async (cmd: Command, group: Group, refs: ReadonlyMap<str
   for (const [albumId, files] of byAlbum) {
     const album = refs.get(albumId)!;
     const filed = await fileStagedMany(cmd, files, await memberDirOf(vfs, cmd.access, album.path), { id: albumId, path: album.path, title: album.title, created: false });
-    journal.push(...filed.journal);
+    journal.push(...filed.journal.map((entry) => entry.id));
     await cmd.execute(`album-span ${shq(album.path)}`);
   }
   return journal;
@@ -428,7 +448,7 @@ export const acceptGroups = async (
     const proposal = proposeDestination(staging ? proposalInputOf(group.name, staging) : { kind: group.meta?.kind, title: group.name });
     result.plan.push({ group: group.path, proposal, files: proposal.action === 'parts' ? proposal.files : group.links.length });
     // Accept files groups; keeping the library's copies is the open group's own decision.
-    if (proposal.action === 'none' || proposal.action === 'dedupe') result.skipped.push({ group: group.path, reason: 'no-proposal' });
+    if (proposal.action === 'none' || proposal.action === 'dedupe' || group.links.length === 0) result.skipped.push({ group: group.path, reason: 'no-proposal' });
     else if (proposal.action === 'discard') result.skipped.push({ group: group.path, reason: 'discard' });
     else if (!atLeast(proposal, floor)) result.skipped.push({ group: group.path, reason: 'below-confidence' });
     else decide.push({ group, proposal });

@@ -1,7 +1,6 @@
 #!ts
 import type { CmdReturn, Command } from '@ein/client';
 import { accessOfUser, collectUnknownFlags, isAdmin, parseArgs, reportUnknownFlags, shq } from '@ein/client';
-import { USERS_PATH } from '@ein/paths';
 import { resolve } from '@std/path';
 import type {
   DuplicateCounts,
@@ -37,7 +36,7 @@ import type {
 import { editCategory, readCategories } from '@archive/staging/category';
 import { stagingCheck } from '@archive/staging/check';
 import { ACCEPT_MAX, ACCEPT_PLAN_MAX, acceptGroups, discardTargets, moveStaged, promoteGroups } from '@archive/staging/decide';
-import { initStaging } from '@archive/staging/init';
+import { initStaging, stagingUsers } from '@archive/staging/init';
 import { JOURNAL_PAGE_MAX, listJournal, UNDO_MAX, undoJournalEntries } from '@archive/staging/journal';
 import { deleteGroup, mergeGroups, pinGroup, REGROUP_MAX, regroupInto, regroupNew, renameGroup, splitGroup } from '@archive/staging/edits';
 import { organizeCategory, queueRun, readOwner, recordFailure } from '@archive/staging/organizer';
@@ -76,16 +75,10 @@ const currentUsername = (cmd: Command): string => cmd.env.USER || cmd.env.HOME?.
 
 const canActAs = (cmd: Command, user: string): boolean => isAdmin(cmd.access) || user === currentUsername(cmd);
 
-/**
- * Every user who has a staging area. One is made where it is first needed (the Staging page, an
- * import, a route or family tree staged), never for all, so an account nobody uses keeps an empty
- * home that can go when it is disabled.
- */
+/** Every user who has a staging area. */
 const allUsers = async (cmd: Command): Promise<string[]> => {
   if (!isAdmin(cmd.access)) throw new Error('--all requires administrator access');
-  const accounts = (await cmd.sys.vfs.children(cmd.access, USERS_PATH)).filter((entry) => entry.node.type === 'user').map((entry) => entry.name);
-  const staged = await Promise.all(accounts.map((user) => cmd.sys.vfs.exists(cmd.access, stagingRoots(user).stagingPath, { follow: false })));
-  return accounts.filter((_, i) => staged[i]);
+  return await stagingUsers(cmd.sys.vfs, cmd.access);
 };
 
 const selectedUsers = async (cmd: Command, flags: Record<string, unknown>): Promise<string[]> => {
@@ -565,7 +558,11 @@ const staging = async (cmd: Command): CmdReturn => {
         await cmd.writeLn(`Undid ${result.undone.length} decision(s): ${result.restoredFiles} file(s) back, ${result.restoredGroups.length} group(s) restored`);
       }
       for (const failure of result.failed) {
-        await cmd.writeError(`staging undo: ${failure.id}: ${failure.reason}${failure.files ? ` (${failure.files.slice(0, 3).join(', ')})` : ''}\n`);
+        await cmd.writeError(
+          `staging undo: ${failure.id}: ${failure.reason}${
+            failure.files ? ` (${failure.files.slice(0, 3).join(', ')}${failure.files.length > 3 ? ` and ${failure.files.length - 3} more` : ''})` : ''
+          }\n`,
+        );
       }
       return result.undone.length === 0 && result.failed.length > 0 ? 1 : 0;
     }
