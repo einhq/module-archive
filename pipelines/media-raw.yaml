@@ -2,8 +2,8 @@ name: media-raw
 description: File a camera RAW under the JPEG of the same shot, as a version
 
 # Subject is a RAW as it arrives (`media.file.discovered`, the first fact a media file gives).
-# `raw --sort` moves it under `<partner>/versions/` when a non-RAW file of the same name is its
-# one best partner, and leaves it as a picture of its own otherwise. Once moved it carries the
+# `raw --sort` moves it under `<partner>/versions/` when a picture of the same name, or taken
+# at the same fraction of the same second, is its one best partner, and leaves it as a picture of its own otherwise. Once moved it carries the
 # partner's id as `sourceId`, so nothing else runs on it: work still queued for it finds its path
 # gone and is dropped, and the regions a detection made in the meantime go with the move.
 trigger:
@@ -41,7 +41,7 @@ announces:
 steps:
   sort:
     command: raw --sort $NODE_PATH
-    description: Move the RAW under its same-named JPEG's versions/ and drop its regions
+    description: Move the RAW under its picture's versions/ and drop its regions
 
 options:
   # An upload sends a shot's RAW and JPEG together, the RAW usually first (`.CR2` sorts before

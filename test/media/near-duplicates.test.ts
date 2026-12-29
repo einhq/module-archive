@@ -17,6 +17,7 @@ import {
   oneCapture,
   parseVector,
   rankPeers,
+  sameCapture,
   sameLength,
 } from '@archive/media/near-duplicates';
 import { assertAlmostEquals, assertEquals } from '@std/assert';
@@ -161,6 +162,20 @@ Deno.test('the lengths a recording is compared with are those sameLength allows,
     assertEquals([sameLength(duration, from + 1e-9), sameLength(duration, to - 1e-9)], [true, true], `${duration} s`);
     assertEquals([sameLength(duration, from - 0.01), sameLength(duration, to + 0.01)], [false, false], `${duration} s`);
   }
+});
+
+Deno.test('a camera RAW is a look-alike of nothing, and one capture is told by its fraction and camera', () => {
+  const raws: Partial<NearFacts>[] = [{ mimetype: 'image/x-canon-cr2' }, { mimetype: 'image/tiff', name: 'IMG_0001.CR2' }];
+  for (const raw of raws) {
+    for (const other of [half, sent, { subSecond: '21' }, raw]) {
+      const [one, two] = [photo('a', { subSecond: '21', ...raw }), photo('b', other)];
+      assertEquals([nearPictures(one, two, 1), nearPictures(two, one, 1)], [false, false]);
+    }
+  }
+  const camera = { subSecond: '21', model: 'Camera A' };
+  assertEquals([sameCapture(camera, camera), sameCapture(camera, { subSecond: '210' })], [true, true]);
+  for (const other of [{ ...camera, model: 'Camera B' }, { ...camera, subSecond: '48' }, { model: 'Camera A' }]) assertEquals(sameCapture(camera, other), false);
+  assertEquals(sameCapture({ subSecond: '00' }, { subSecond: '00' }), false);
 });
 
 Deno.test('look-alikes rank by likeness then id, at most 29; thirty or more make a hub', () => {

@@ -6,7 +6,8 @@
  * Detection is by mimetype (set from a RAW name at upload, and from exiftool in
  * exif-extract) or by file extension. Matching combines metadata and
  * filename: a RAW and its JPEG from the same exposure share a capture timestamp
- * (takenAt) and camera, and usually a base filename.
+ * (takenAt) and camera, and usually a base filename. A picture developed from the
+ * RAW under another name is told by the fraction of a second both were taken at.
  *
  * Path semantics:
  *   (no path)   scan the whole library
@@ -16,7 +17,7 @@
  *               show its RAW partner(s)
  *
  * Default is report-only. With --sort, each RAW whose best partner has the same
- * base name, and no other ties with it, is moved under that partner's
+ * base name or the same capture, and no other ties with it, is moved under that partner's
  * `versions/` directory as a frozen version with a sourceId (the same layout the
  * old-system importer produced): the pipeline skips it, search and albums leave
  * it out, and it stays on the durable disk tier. Softlinks to it follow it, but a
@@ -25,224 +26,20 @@
  * counts beside the same face on its partner. A version of the RAW's name already
  * there is replaced when it holds the same bytes (the RAW is a copy of it, as a
  * resumed import makes), and is an error otherwise. A RAW with no such partner, or
- * with several equally-likely ones, is left as is. Sorting a non-RAW file sorts
- * the RAWs of its name that belong under it.
+ * with several equally-likely ones, is left as is, and so is one in the library whose
+ * partner is still staged. Sorting a non-RAW file sorts the RAWs of its shot that
+ * belong under it.
  *
  * Scan enumerates RAW files by their stored mimetype. Single-file mode also
  * detects by extension.
  */
 
-import type { CmdReturn, Command, NodeChildEntry } from '@ein/client';
-import { COVER_LINK_NAME, isRawExtension, isRawMimetype, parseArgs, RAW_IMAGE_MIMETYPES, setCover } from '@ein/client';
-import { basename, dirname, extname, join } from '@std/path';
-import type { MediaHashes, RawFileReport, RawFileSort, RawPartner, RawScanReport, RawSortOutcome, RawSortReport, RawUnmatchedReport } from '@archive/media/api';
+import type { CmdReturn, Command } from '@ein/client';
+import { parseArgs, RAW_IMAGE_MIMETYPES } from '@ein/client';
+import type { RawFileReport, RawFileSort, RawScanReport, RawSortOutcome, RawSortReport, RawUnmatchedReport } from '@archive/media/api';
 import { albumMembers } from '@archive/media/album-members';
+import { type FileMeta, findPartners, isRaw, isShot, metaFrom, partnerOf, partnerSource, SCAN_LIMIT, sortRaw } from '@archive/media/raw-pairs';
 import { NODE_TYPE_ALBUM } from '@archive/media/types';
-import { dropRegions, VERSIONS_DIR } from '@archive/media/versions';
-
-type FileAttrsView = { mimetype?: string; takenAt?: string; cameraPath?: string; sourceId?: string } & MediaHashes;
-
-type FileMeta = { path: string; name: string } & FileAttrsView;
-
-type Candidate = RawPartner & { meta: FileMeta };
-
-const SCAN_LIMIT = 1_000_000;
-
-/** Basename without extension, lowercased — the pairing key for filename matching. */
-function stem(name: string): string {
-  const base = basename(name);
-  const ext = extname(base);
-  return base.slice(0, base.length - ext.length).toLowerCase();
-}
-
-function isRaw(meta: FileMeta): boolean {
-  return isRawMimetype(meta.mimetype) || isRawExtension(meta.name);
-}
-
-function metaFrom(path: string, attrs: FileAttrsView): FileMeta {
-  return {
-    path,
-    name: basename(path),
-    mimetype: attrs.mimetype,
-    takenAt: attrs.takenAt,
-    cameraPath: attrs.cameraPath,
-    sourceId: attrs.sourceId,
-    sha256: attrs.sha256,
-    sha1: attrs.sha1,
-    md5: attrs.md5,
-  };
-}
-
-/** Whether two files hold the same bytes, by the strongest hash both carry; never when they share none. */
-function sameBytes(a: MediaHashes, b: MediaHashes): boolean {
-  for (const hash of ['sha256', 'sha1', 'md5'] as const) {
-    if (a[hash] && b[hash]) return a[hash] === b[hash];
-  }
-  return false;
-}
-
-const partnerOf = ({ path, score, reasons }: Candidate): RawPartner => ({ path, score, reasons });
-
-/** What pairing reads besides the files paired: the originals of each capture time, and each folder's files. */
-type PartnerSource = {
-  sameTime(takenAt: string): FileMeta[];
-  folder(dir: string): Promise<FileMeta[]>;
-};
-
-/**
- * The partner source for `targets`: the originals sharing a capture time with any of them, read in
- * one query, and each folder listed the first time a target in it asks.
- */
-async function partnerSource(cmd: Command, targets: FileMeta[]): Promise<PartnerSource> {
-  const times = [...new Set(targets.flatMap((t) => t.takenAt ? [t.takenAt] : []))];
-  const byTime = new Map<string, FileMeta[]>();
-  if (times.length > 0) {
-    const rows = await cmd.sys.vfs.query(cmd.access, {
-      types: ['file'],
-      where: [
-        { ref: 'takenAt', op: 'in', value: times },
-        { ref: 'sourceId', op: 'missing' },
-      ],
-      limit: SCAN_LIMIT,
-    });
-    for (const row of rows) {
-      const meta = metaFrom(row.absPath, row.node.attrs as FileAttrsView);
-      byTime.set(meta.takenAt!, [...byTime.get(meta.takenAt!) ?? [], meta]);
-    }
-  }
-
-  const folders = new Map<string, Promise<FileMeta[]>>();
-  const list = async (dir: string): Promise<FileMeta[]> => {
-    let entries: NodeChildEntry[];
-    try {
-      entries = await cmd.sys.vfs.children(cmd.access, dir);
-    } catch {
-      return [];
-    }
-    return entries
-      .filter((entry) => entry.node.type === 'file')
-      .map((entry) => metaFrom(join(dir, entry.name), entry.node.attrs as FileAttrsView));
-  };
-
-  return {
-    sameTime: (takenAt) => byTime.get(takenAt) ?? [],
-    folder: (dir) => {
-      if (!folders.has(dir)) folders.set(dir, list(dir));
-      return folders.get(dir)!;
-    },
-  };
-}
-
-/** Every opposite-class (RAW↔non-RAW) file likely related to `target`, best first. */
-async function findPartners(source: PartnerSource, target: FileMeta): Promise<Candidate[]> {
-  const targetIsRaw = isRaw(target);
-  const dir = dirname(target.path);
-  const targetStem = stem(target.name);
-
-  const candidates = new Map<string, FileMeta>();
-
-  // Metadata candidates: originals sharing the capture timestamp.
-  if (target.takenAt) {
-    for (const meta of source.sameTime(target.takenAt)) {
-      if (meta.path !== target.path) candidates.set(meta.path, meta);
-    }
-  }
-
-  // Filename candidates: siblings in the same directory with the same stem.
-  for (const meta of await source.folder(dir)) {
-    if (stem(meta.name) !== targetStem) continue;
-    if (meta.path === target.path || candidates.has(meta.path)) continue;
-    candidates.set(meta.path, meta);
-  }
-
-  const partners: Candidate[] = [];
-  for (const c of candidates.values()) {
-    if (c.sourceId) continue; // never pair with a rendition/version
-    if (isRaw(c) === targetIsRaw) continue; // RAW pairs only with non-RAW and vice-versa
-
-    let score = 0;
-    const reasons: RawPartner['reasons'] = [];
-    if (stem(c.name) === targetStem) {
-      score += 100;
-      reasons.push('stem');
-    }
-    if (dirname(c.path) === dir) {
-      score += 50;
-      reasons.push('dir');
-    }
-    if (c.takenAt && target.takenAt && c.takenAt === target.takenAt) {
-      score += 40;
-      reasons.push('time');
-    }
-    if (c.cameraPath && target.cameraPath && c.cameraPath === target.cameraPath) {
-      score += 20;
-      reasons.push('camera');
-    }
-    partners.push({ path: c.path, score, reasons, meta: c });
-  }
-
-  partners.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
-  return partners;
-}
-
-/**
- * Move a RAW under its best partner's `versions/` dir as a frozen version and drop its regions.
- * Only a partner of the same base name counts: one matched by time and folder alone is reported,
- * never sorted under. Leaves the RAW untouched when there is no such partner, or when the top
- * two tie (ambiguous).
- */
-async function sortRaw(cmd: Command, source: PartnerSource, target: FileMeta): Promise<RawSortOutcome> {
-  const partners = (await findPartners(source, target)).filter((p) => p.reasons.includes('stem'));
-  if (partners.length === 0) return { action: 'left' };
-  if (partners.length >= 2 && partners[1].score === partners[0].score) {
-    return { action: 'ambiguous', partner: partners[0].path };
-  }
-
-  const best = partners[0];
-  let partnerNode;
-  try {
-    partnerNode = await cmd.sys.vfs.get(cmd.access, best.path);
-  } catch {
-    return { action: 'error', partner: best.path, error: `partner not found: ${best.path}` };
-  }
-
-  const name = basename(target.path);
-  const versionsDir = `${best.path}/${VERSIONS_DIR}`;
-  const dest = `${versionsDir}/${name}`;
-  // A version already there with the same bytes is this RAW filed before, and the RAW a copy of
-  // it: the version goes, children and all (an imported file carries its camera, place and people
-  // links), and the copy takes its path, so softlinks to either path find the copy.
-  let replace = false;
-  if (await cmd.sys.vfs.exists(cmd.access, dest)) {
-    const existing = await cmd.sys.vfs.get(cmd.access, dest, { follow: false });
-    if (!sameBytes(target, existing.attrs as MediaHashes)) {
-      return { action: 'error', partner: best.path, error: `already exists: ${dest}` };
-    }
-    replace = true;
-  }
-
-  try {
-    // Match the importer layout: versions/ dir, then the RAW moved in and marked
-    // frozen + sourceId. frozen keeps it on the durable disk tier despite sourceId,
-    // and both attrs are set in one update so it is never transiently 'volatile'.
-    await cmd.sys.vfs.ensure(cmd.access, 'directory', best.path, VERSIONS_DIR, { props: { mode: 0o770 } });
-    if (replace) {
-      await dropRegions(cmd.sys.vfs, cmd.access, dest);
-      await cmd.sys.vfs.unlink(cmd.access, dest, versionsDir, { recursive: true });
-    }
-    const [moved] = await cmd.sys.vfs.renameMany(cmd.access, [{ from: target.path, to: dest }], { failIfExists: true, relink: true });
-    if (moved.status === 'rejected') throw moved.reason;
-    await cmd.sys.vfs.update(cmd.access, dest, { attrs: { sourceId: partnerNode.id, frozen: true } });
-    // A cover that showed the RAW shows its partner, since the version is left out of every listing.
-    for (const link of await cmd.sys.vfs.findLinks(cmd.access, dest)) {
-      if (basename(link.absPath) === COVER_LINK_NAME) await setCover(cmd.sys.vfs, cmd.access, dirname(link.absPath), best.path, { attrs: link.node.attrs });
-    }
-    const regions = await dropRegions(cmd.sys.vfs, cmd.access, dest);
-    return { action: 'sorted', partner: best.path, dest, regions };
-  } catch (e) {
-    return { action: 'error', partner: best.path, error: e instanceof Error ? e.message : String(e) };
-  }
-}
 
 async function writeSortHuman(cmd: Command, rawPath: string, outcome: RawSortOutcome): Promise<void> {
   await cmd.writeLn(rawPath);
@@ -251,7 +48,7 @@ async function writeSortHuman(cmd: Command, rawPath: string, outcome: RawSortOut
       await cmd.writeLn(`  sorted -> ${outcome.dest}${outcome.regions ? ` (${outcome.regions} region(s) removed)` : ''}`);
       break;
     case 'left':
-      await cmd.writeLn('  left as is (no partner of the same name)');
+      await cmd.writeLn('  left as is (no picture shown to be of its shot)');
       break;
     case 'ambiguous':
       await cmd.writeLn('  left as is (ambiguous — several equally-likely partners)');
@@ -265,9 +62,9 @@ async function writeSortHuman(cmd: Command, rawPath: string, outcome: RawSortOut
 async function single(cmd: Command, target: FileMeta, limit: number, sort: boolean, verbose: boolean): Promise<number> {
   if (!sort) return await report(cmd, target, limit);
   if (!isRaw(target)) {
-    // The RAWs of this file's name, each sorted on its own terms: it goes under this file only
+    // The RAWs of this file's shot, each sorted on its own terms: it goes under this file only
     // when this file is its best partner.
-    const raws = (await findPartners(await partnerSource(cmd, [target]), target)).filter((p) => p.reasons.includes('stem')).map((p) => p.meta);
+    const raws = (await findPartners(await partnerSource(cmd, [target]), target)).filter(isShot).map((p) => p.meta);
     return await sortAll(cmd, target.path, raws, verbose);
   }
   const outcome = await sortRaw(cmd, await partnerSource(cmd, [target]), target);
@@ -305,7 +102,7 @@ async function enumerateRaws(cmd: Command, within: string | null): Promise<FileM
     limit: SCAN_LIMIT,
   });
   return rows
-    .map((r) => metaFrom(r.absPath, r.node.attrs as FileAttrsView))
+    .map((r) => metaFrom(r.id, r.absPath, r.node.attrs))
     .sort((a, b) => a.path.localeCompare(b.path));
 }
 
@@ -313,7 +110,7 @@ async function enumerateRaws(cmd: Command, within: string | null): Promise<FileM
 async function albumRaws(cmd: Command, albumPath: string): Promise<FileMeta[]> {
   const { members } = await albumMembers(cmd, albumPath);
   return members
-    .map((member) => metaFrom(member.path, member.node.attrs as FileAttrsView))
+    .map((member) => metaFrom(member.node.id, member.path, member.node.attrs))
     .filter(isRaw)
     .sort((a, b) => a.path.localeCompare(b.path));
 }
@@ -416,7 +213,7 @@ const raw = async (cmd: Command): CmdReturn => {
       return 1;
     }
     if (node.type === 'file') {
-      return await single(cmd, metaFrom(rawPath, node.attrs as FileAttrsView), limit, sort, flags.v);
+      return await single(cmd, metaFrom(node.id, rawPath, node.attrs), limit, sort, flags.v);
     }
     scope = rawPath.replace(/\/+$/, '') || '/';
     raws = node.type === NODE_TYPE_ALBUM ? await albumRaws(cmd, scope) : await enumerateRaws(cmd, scope);
@@ -440,7 +237,7 @@ raw.spec = {
       writes: true,
       type: 'bool' as const,
       description:
-        'move each RAW under the versions/ dir of its partner of the same name, and delete its regions; a RAW with no such partner is left as is. On a non-RAW file, sort its RAWs under it',
+        'move each RAW under the versions/ dir of its partner of the same name or capture, and delete its regions; a RAW with no such partner is left as is. On a non-RAW file, sort its RAWs under it',
     },
     { name: 'n', type: 'string' as const, description: 'max partner candidates per file (default 5)' },
     { name: 'unmatched', type: 'bool' as const, description: 'scan: list only RAW files with no partner found' },

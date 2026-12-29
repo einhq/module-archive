@@ -59,6 +59,7 @@
     "@archive/media/merge-duplicates": "./lib/media/merge-duplicates.ts",
     "@archive/media/name-quality": "./lib/media/name-quality.ts",
     "@archive/media/near-duplicates": "./lib/media/near-duplicates.ts",
+    "@archive/media/raw-pairs": "./lib/media/raw-pairs.ts",
     "@archive/media/new-album": "./lib/media/new-album.ts",
     "@archive/media/on-this-day": "./lib/media/on-this-day.ts",
     "@archive/media/paired-sidecar": "./lib/media/paired-sidecar.ts",

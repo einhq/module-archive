@@ -1,6 +1,6 @@
 {
   "name": "archive",
-  "version": "0.22.24",
+  "version": "0.22.25",
   "description": "The archive: people and their family tree, locations and the trips devices make, cameras, photos, videos and documents, and finding things among them",
   "license": "MIT",
   "coreApi": "^0.16.79",
@@ -86,6 +86,7 @@
     "@archive/media/merge-duplicates": "./lib/media/merge-duplicates.ts",
     "@archive/media/name-quality": "./lib/media/name-quality.ts",
     "@archive/media/near-duplicates": "./lib/media/near-duplicates.ts",
+    "@archive/media/raw-pairs": "./lib/media/raw-pairs.ts",
     "@archive/media/on-this-day": "./lib/media/on-this-day.ts",
     "@archive/media/paired-sidecar": "./lib/media/paired-sidecar.ts",
     "@archive/media/resolve-time": "./lib/media/resolve-time.ts",
@@ -585,6 +586,12 @@
       "id": "look-alikes",
       "description": "Checks staged photos' look-alikes again, as archive up to 0.22.23 listed different shots, edits and animations among them",
       "command": "look-alike-repair --apply"
+    },
+    {
+      "id": "raw-look-alikes",
+      "description": "Checks staged photos' look-alikes again, as archive up to 0.22.24 listed a camera RAW and its JPEG as two versions to choose between",
+      "command": "look-alike-repair --apply",
+      "after": ["archive/look-alikes"]
     },
     {
       "id": "takeout-albums",

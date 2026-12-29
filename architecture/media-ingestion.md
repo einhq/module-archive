@@ -916,7 +916,8 @@ write, so two twins checked at once cannot overwrite each other's result.
   outside it, whose twins in every inbox may now be copies of a library file. A moved event
   carries the path it came from (`fromPath`), so a move inside an inbox, between categories too,
   reads nothing and announces nothing.
-- **The pipeline.** `media-duplicates` runs `duplicates --record $NODE_PATH`: a staged file's
+- **The pipeline.** `media-duplicates` runs `duplicates --record $NODE_PATH`: a camera RAW among the files,
+  or of the same shot as one, is filed under its picture first (`sortRawsOf`); then a staged file's
   checksum is decided in its inbox and the file checked for look-alikes, a library file's checksum
   in every inbox and the staged files the index finds near it checked with it (the **reverse
   check**), a directory's files one by one, and a file elsewhere loses its finding.
@@ -1238,11 +1239,18 @@ much identity as a hand-drawn one. Also `people/<slug>` softlinks
 softlink (+ `cameraPath` attr), `location` softlink (manual link to a `/locations` node — distinct from the
 lat/lng `position` child), and `versions/<name>` (related originals, e.g. RAW; frozen, with the
 file's id as `sourceId`, so the pipeline, search and the album listings skip them). The import
-brings them in place; a RAW uploaded since is filed there by the `media-raw` pipeline, which runs
-`raw --sort` on it two minutes after it arrives so the JPEG of its name can land first, and by
-**Hide RAW files** in an album's menu (`raw --sort <album>`) for one whose JPEG came later. Only a
-partner of the same base name is sorted under, and the RAW's regions are deleted on the way, so its
-faces never count beside the same faces on its JPEG. Every one of these points _outwards_ only; `vfs.findLinks(target)` is the
+brings them in place; a RAW uploaded since is filed there by three ways to one rule
+([raw-pairs.ts](../lib/media/raw-pairs.ts)): the `media-raw` pipeline, which runs
+`raw --sort` on it two minutes after it arrives so the JPEG of its name can land first; the duplicate check of
+either file once its capture time is read (`media-duplicates`, `sortRawsOf`), which finds the RAW of a picture
+that came later or was filed beside it; and
+**Hide RAW files** in an album's menu (`raw --sort <album>`) for what was there before. A RAW goes only under a
+picture of the same base name, or one taken at the same fraction of the same second by the same camera, whatever
+its name: the second alone shows nothing, as a burst has several frames in one. It never goes from the library into a
+staging area, nor from an album under a picture in another by itself, nor under a library picture the owner of its staging area
+cannot see. The RAW's regions are deleted on the way, so its
+faces never count beside the same faces on its JPEG. A RAW is no look-alike of anything (`nearPictures`): it is a picture's
+negative, and no version to choose between. Every one of these points _outwards_ only; `vfs.findLinks(target)` is the
 backlink lookup that answers "what refers to this person/location?", served by an index on the softlink
 column that stores the target. Archive's `subject-person` / `subject-location`, which `search --subject` asks, are built on it. Manual time/position overrides live in the `whenManual` /
 `positionManual` attrs. A file's `name` attr is its **filename, which is not its node name**: the

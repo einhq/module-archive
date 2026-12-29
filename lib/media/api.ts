@@ -98,8 +98,11 @@ type VersionRestoration = {
   marks?: string;
 };
 
-/** A file `raw` reckons is of the same shot, with the score and the signals behind it. */
-export type RawPartner = { path: string; score: number; reasons: ('stem' | 'dir' | 'time' | 'camera')[] };
+/**
+ * A file `raw` reckons is of the same shot, with the score and the signals behind it: `stem`, the same base name;
+ * `capture`, taken at the same fraction of the same second. Either shows that it is.
+ */
+export type RawPartner = { path: string; score: number; reasons: ('stem' | 'capture' | 'dir' | 'time' | 'camera')[] };
 
 /** `raw <file>`: whether it is a RAW, and the files of the other kind of the same shot, best first. */
 export type RawFileReport = { path: string; raw: boolean; mimetype: string | null; partners: RawPartner[] };
@@ -117,7 +120,7 @@ export type RawUnmatchedReport = { scope: string; count: number; unmatched: stri
 
 /**
  * What `raw --sort` did with one RAW: filed under its partner's `versions/` (with the number of
- * regions it lost), left with no partner of the same name, left between partners that tie, or
+ * regions it lost), left with no partner shown to be of its shot, left between partners that tie, or
  * failed.
  */
 export type RawSortOutcome = {
@@ -894,7 +897,7 @@ export type DuplicateSeparateResult = { ok: true; pairs: number; undone: boolean
 /**
  * `duplicates --record <file|dir>…`: the findings recomputed for the files named and the files
  * within the directories named. `recorded` counts the files whose own finding, or a twin's, was
- * written; `unchanged` those where everything already held; `skipped` what has no finding to
+ * written, and the camera RAWs filed under their pictures; `unchanged` those where everything already held; `skipped` what has no finding to
  * have, and why.
  */
 export type DuplicatesRecorded = { ok: true; recorded: number; unchanged: number; skipped: { path: string; reason: string }[] };
@@ -935,7 +938,7 @@ export type DuplicateRepairResult = { ok: true; users: number; examined: number;
  * Why a duplicate set keeps the file it keeps over a file it drops: the kept one is in the
  * library (`library`), a person chose it (`chosen`, `staging dedupe --keep`), or, between staged
  * files, the first that tells them apart of: more pixels (`pixels`), a better format (`format`:
- * RAW, HEIC, TIFF or PNG, JPEG, WebP, GIF), a capture time from a better source (`capture`:
+ * HEIC, TIFF or PNG, JPEG, WebP, GIF), a capture time from a better source (`capture`:
  * typed, GPS, the camera, a sidecar, the name), more bytes (`bytes`), a name without a copy's
  * suffix (`name`), and arriving first (`earliest`).
  */

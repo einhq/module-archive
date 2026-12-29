@@ -11,6 +11,8 @@
  * not make a look-alike, as the next frame of a burst and an edit of the colours score as high as a
  * copy does. So two pictures as alike as that are one only when:
  *
+ * - neither is a camera RAW, which is the negative of its picture and no version to choose between: it is
+ *   filed under the picture instead (`@archive/media/raw-pairs`);
  * - they have one shape, and neither is an edit of the other: by its name (`isEditOf`), or, at one
  *   size, by the program that wrote it;
  * - neither moves, or both do, with as many frames;
@@ -32,6 +34,7 @@
  * chromaprints, aligned, are at least `NEAR.audio` alike (`@media/chromaprint`) and they
  * last as long. Neither is alike another timed a second or more apart by one kind of clock.
  */
+import { isRawExtension, isRawMimetype } from '@ein/client';
 import { editedStem } from '@archive/media/takeout';
 
 /** The constants of the rules. */
@@ -98,6 +101,8 @@ export type NearFacts = {
   frames?: number | 'several';
   /** The program that wrote the file (EXIF `Software`). */
   software?: string;
+  /** The model of the camera that took it. */
+  model?: string;
   /** A recording's length, in seconds. */
   duration?: number;
 };
@@ -166,8 +171,18 @@ const clockGap = (a: NearFacts, b: NearFacts): number | undefined => {
 const timed = (file: NearFacts): boolean => file.reading !== undefined || CLOCKS.has(file.takenAtSource ?? '');
 
 /** Whether both files say the fraction of a second they were taken at, and it is one: `48` and `480` are. */
-const sameFraction = (a: NearFacts, b: NearFacts): boolean | undefined =>
+const sameFraction = (a: Pick<NearFacts, 'subSecond'>, b: Pick<NearFacts, 'subSecond'>): boolean | undefined =>
   a.subSecond === undefined || b.subSecond === undefined ? undefined : a.subSecond.startsWith(b.subSecond) || b.subSecond.startsWith(a.subSecond);
+
+/** Whether both files say one fraction of a second, and it shows something: one of only zeros does not, as some cameras write it for every frame. */
+const sharesFraction = (a: Pick<NearFacts, 'subSecond'>, b: Pick<NearFacts, 'subSecond'>): boolean => sameFraction(a, b) === true && !/^0*$/.test(a.subSecond!);
+
+/**
+ * Whether two files taken in one second are one capture whatever they are called: at one fraction of that second, and
+ * not by two cameras.
+ */
+export const sameCapture = (a: Pick<NearFacts, 'subSecond' | 'model'>, b: Pick<NearFacts, 'subSecond' | 'model'>): boolean =>
+  sharesFraction(a, b) && (a.model === undefined || b.model === undefined || a.model === b.model);
 
 /**
  * Whether `a` and `b` were taken at two moments: timed by a clock of one kind, a second or more
@@ -185,14 +200,13 @@ const stemOf = (name: string): string => name.replace(/\.[^.]*$/, '').replace(/(
 
 /**
  * Whether `a` and `b` are shown to be one capture: taken in one second by one kind of clock, and,
- * for pictures, at one fraction of it or under one name, as a burst has several in a second. A
- * fraction of only zeros says nothing, as some cameras write it for every frame.
+ * for pictures, at one fraction of it or under one name, as a burst has several in a second.
  */
 export const oneCapture = (a: NearFacts, b: NearFacts): boolean => {
   const gap = clockGap(a, b);
   if (gap === undefined || gap >= NEAR.momentSeconds || sameFraction(a, b) === false) return false;
   if (!STILL.test(a.mimetype ?? '')) return true;
-  if (sameFraction(a, b) === true && !/^0*$/.test(a.subSecond!)) return true;
+  if (sharesFraction(a, b)) return true;
   return a.name !== undefined && b.name !== undefined && stemOf(a.name) === stemOf(b.name);
 };
 
@@ -223,9 +237,11 @@ const edited = (a: NearFacts, b: NearFacts): boolean =>
   (a.name !== undefined && b.name !== undefined && isEditOf(a.name, b.name)) ||
   (a.software !== undefined && b.software !== undefined && a.software !== b.software && !scaled(a, b));
 
+const isRaw = (file: NearFacts): boolean => isRawMimetype(file.mimetype) || isRawExtension(file.name ?? '');
+
 /** Whether two pictures, their fingerprints `score` alike, are one picture. */
 export const nearPictures = (a: NearFacts, b: NearFacts, score: number): boolean =>
-  score >= NEAR.image && (a.frames ?? 1) === (b.frames ?? 1) && sameShape(a, b) && !edited(a, b) && !twoMoments(a, b) &&
+  score >= NEAR.image && !isRaw(a) && !isRaw(b) && (a.frames ?? 1) === (b.frames ?? 1) && sameShape(a, b) && !edited(a, b) && !twoMoments(a, b) &&
   (scaled(a, b) || !timed(a) || !timed(b) || oneCapture(a, b));
 
 /** Whether two recordings last as long, as `NEAR` allows. True when either length is unknown. */

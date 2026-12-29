@@ -51,6 +51,7 @@ import type {
 import { isIndexableMedia, MEDIA_EVENTS, type NodeSnapshot } from '@archive/media/event-rules';
 import { matchChromaprints } from '@media/chromaprint';
 import { cosine, displaySize, keyframeVote, NEAR, type NearFacts, nearPictures, nearRecordings, nearVideos, oneCapture, rankPeers } from '@archive/media/near-duplicates';
+import { metaFrom, sortRawsOf } from '@archive/media/raw-pairs';
 import { isLibraryPath } from '@archive/paths';
 import { chromaprintsOf, exifFactsOf, nearCandidates, nearFilesOf, ownPrints, type PrintKind, printKindOf, recordingsLike } from '@archive/staging/near-candidates';
 import { nodesAt } from '@archive/staging/nodes-at';
@@ -491,16 +492,42 @@ export const refreshReferences = async (cmd: Command, user: string, sha256s: str
 };
 
 /**
+ * File the camera RAWs among `files`, and those `files` are the pictures of, under their pictures (`sortRawsOf`), but
+ * for a staged copy, which is its original's to answer for. A RAW filed loses its finding, being a version now. Answers
+ * the ids of those filed; the checksums of the staged ones, by inbox, whose copies are to be decided again; and those that could not be.
+ */
+const fileRaws = async (cmd: Command, files: Twin[]): Promise<{ filed: Set<string>; left: { sha256: string; user: string }[]; failed: DuplicatesRecorded['skipped'] }> => {
+  const { vfs } = cmd.sys;
+  const originals = files.filter((file) => findingOf(file.attrs)?.of === undefined);
+  const sorted = await sortRawsOf(cmd, originals.map((file) => metaFrom(file.id, file.path, file.attrs)));
+  const done = sorted.flatMap(({ raw, outcome: { dest } }) => dest === undefined ? [] : [{ raw, dest }]);
+  if (done.length > 0) {
+    const refused = (await vfs.updateMany(cmd.access, done.map(({ dest }) => dest), { attrs: { [DUPLICATE_ATTR]: null, [HOLD_ATTR]: null } }))
+      .find((outcome) => outcome.status === 'rejected');
+    if (refused) throw refused.reason;
+  }
+  return {
+    filed: new Set(done.map(({ raw }) => raw.id)),
+    left: done.flatMap(({ raw: { path, sha256 } }) => {
+      const user = inboxOf(path);
+      return user !== undefined && sha256 !== undefined ? [{ sha256, user }] : [];
+    }),
+    failed: sorted.flatMap(({ raw, outcome }) => outcome.error === undefined ? [] : [{ path: raw.path, reason: `not filed under its picture: ${outcome.error}` }]),
+  };
+};
+
+/**
  * `duplicates --record`: the findings involving `paths` and the files within the directories
  * among them, decided again. A staged file's own inbox is decided for its checksum, and the file
  * checked for look-alikes; a library file's checksum is decided in every inbox, and the staged
  * files the index finds alike to it checked with it (the reverse check); a file elsewhere loses a
- * finding it still carries.
+ * finding it still carries. A camera RAW among them, or of the same shot as a picture among them, goes
+ * under its picture first, and has no finding then.
  */
 export const recordPaths = async (cmd: Command, paths: string[]): Promise<DuplicatesRecorded> => {
   const { vfs } = cmd.sys;
   const answer: DuplicatesRecorded = { ok: true, recorded: 0, unchanged: 0, skipped: [] };
-  const files: (Twin & { named: boolean })[] = [];
+  let files: (Twin & { named: boolean })[] = [];
   const found = await nodesAt(vfs, cmd.access, paths);
   for (const path of paths) {
     const node = found.get(path);
@@ -517,8 +544,14 @@ export const recordPaths = async (cmd: Command, paths: string[]): Promise<Duplic
     } else answer.skipped.push({ path, reason: `a ${node.type}, not a file or a directory` });
   }
 
+  const raws = await fileRaws(cmd, files.filter((file) => inboxOf(file.path) !== undefined || isLibraryPath(file.path)));
+  files = files.filter((file) => !raws.filed.has(file.id));
+  answer.recorded += raws.filed.size;
+  answer.skipped.push(...raws.failed);
+
   /** Per checksum, the inboxes to decide: undefined for every one. */
   const work = new Map<string, Set<string> | undefined>();
+  for (const { sha256, user } of raws.left) work.set(sha256, (work.get(sha256) ?? new Set()).add(user));
   const claims: { sha256: string; path: string }[] = [];
   const clear: string[] = [];
   for (const file of files) {

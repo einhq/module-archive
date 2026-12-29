@@ -6,18 +6,22 @@ description: Decide again the duplicate findings of a staged file, or of the sta
 # the step takes one by one; or a file in either whose fingerprints landed once its capture time
 # was read (`@archive/staging/facts`). Every findings write goes through
 # `@archive/staging/duplicates`; a staged file's arrival is checked by its hold (`staging-hold`)
-# itself, so it needs no fact.
+# itself, so it needs no fact. By then a file's capture time is read, which shows a camera RAW and the
+# picture developed from it to be one shot whichever came first: the RAW goes under the picture
+# (`@archive/media/raw-pairs`), and neither is a look-alike of the other.
 trigger:
   on: media.duplicates.stale
   wants: archive
 
 announces:
   - media.file.discovered
+  - media.album.members-changed
+  - staging.category.changed
 
 steps:
   record:
     command: duplicates --record $NODE_PATH
-    description: Decide the exact copies among the file's byte twins in each staging inbox
+    description: File a camera RAW of the file's shot under its picture, and decide the file's copies and look-alikes in each staging inbox
     pool: media
     kind: dedupe
     priority: 20

@@ -184,10 +184,9 @@ type NearSetInput = {
   chosen?: string;
 };
 
-/** A format's rank when two staged look-alikes are compared: RAW above HEIC above TIFF and PNG above JPEG above WebP above GIF. */
+/** A format's rank when two staged look-alikes are compared: HEIC above TIFF and PNG above JPEG above WebP above GIF. */
 const formatRank = (mimetype: string | undefined): number => {
   const type = (mimetype ?? '').toLowerCase();
-  if (/dng|raw|x-(canon|nikon|sony|fuji|olympus|panasonic|pentax)/.test(type)) return 5;
   if (/hei[cf]/.test(type)) return 4;
   if (/tiff|png/.test(type)) return 3;
   if (/webp/.test(type)) return 1;

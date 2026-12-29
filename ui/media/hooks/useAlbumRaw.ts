@@ -4,7 +4,7 @@ import { shq } from '@ein/ui/lib';
 import type { RawScanReport } from '@archive/media/api';
 
 /**
- * How many of an album's camera RAWs have a picture of the same name to be filed under
+ * How many of an album's camera RAWs have a picture of the same shot to be filed under
  * (`raw <album>`), files it links to included; 0 until read, and when it cannot be. Read only
  * when `enabled`, since only someone who may change the album can file them.
  */
@@ -18,7 +18,7 @@ export function useAlbumRaw(path: string, enabled: boolean): { sortable: number;
     if (!path || !enabled) return;
     execCommand<RawScanReport>(`raw ${shq(path)}`)
       .then((report) => {
-        if (!cancelled) setSortable(report.pairs.filter((pair) => pair.partners[0]?.reasons.includes('stem')).length);
+        if (!cancelled) setSortable(report.pairs.filter(({ partners: [best] }) => best?.reasons.includes('stem') || best?.reasons.includes('capture')).length);
       })
       .catch(() => {});
     return () => {

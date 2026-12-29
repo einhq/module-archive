@@ -177,8 +177,8 @@ export const nearCandidates = async (
   });
 };
 
-/** What a file's exif node says that the rules compare (`NearFacts`): its camera's own clock, its frames and the program that wrote it. */
-type ExifFacts = Pick<NearFacts, 'reading' | 'subSecond' | 'frames' | 'software'>;
+/** What a file's exif node says that the rules compare (`NearFacts`): its camera's own clock and model, its frames and the program that wrote it. */
+export type ExifFacts = Pick<NearFacts, 'reading' | 'subSecond' | 'frames' | 'software' | 'model'>;
 
 const factsOfExif = (attrs: Record<string, unknown>): ExifFacts => {
   const raw = (attrs.raw ?? {}) as Record<string, unknown>;
@@ -189,6 +189,7 @@ const factsOfExif = (attrs: Record<string, unknown>): ExifFacts => {
   const device = whenFromExifAttrs(attrs)?.device;
   const subSecond = text('SubSecTimeOriginal');
   const software = text('Software');
+  const model = text('Model');
   // A GIF's frames, an animated PNG's, and an animated WebP's, which is not counted. A still has none of them.
   const count = Number(raw.FrameCount ?? raw.AnimationFrames ?? 1);
   const frames = count > 1 ? count : raw.AnimationLoopCount !== undefined ? 'several' : undefined;
@@ -197,6 +198,7 @@ const factsOfExif = (attrs: Record<string, unknown>): ExifFacts => {
     ...(subSecond !== undefined ? { subSecond } : {}),
     ...(frames !== undefined ? { frames } : {}),
     ...(software !== undefined ? { software } : {}),
+    ...(model !== undefined ? { model } : {}),
   };
 };
 
