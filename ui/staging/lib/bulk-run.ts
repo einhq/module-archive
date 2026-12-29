@@ -1,19 +1,21 @@
-import { journalOf, leftOf, partialAnswer, progressLine } from './bulk.ts';
+import { GROUPS, journalOf, leftOf, type Noun, partialAnswer, progressLine } from './bulk.ts';
 import type { DecisionTask } from './duplicate-decisions.ts';
-import { type Chunk, type GroupRef, undoCommands } from './selection-command.ts';
+import { type Chunk, type DecisionRow, undoCommands } from './selection-command.ts';
 
 /** A decision over many groups, as a run of calls through its category's queue. */
 export type BulkSpec = {
   /** What the progress line calls the work: "Filing", "Discarding". */
   verb: string;
+  /** What it decides on, when that is not groups. */
+  noun?: Noun;
   /** What Z and the Done tab would call it: "Filing 214 groups in “Lake trip 2019”". */
   label: string;
   /** The calls, in order. */
   chunks: Chunk[];
   /** The calls that follow from the first one's answer (the album a new-album run made), counted in `total` already. */
   then?: (answer: unknown) => Chunk[];
-  /** Told what a call that failed part-way had answered: the album it made is there for `last`. */
-  partly?: (answer: unknown) => void;
+  /** Told what each call answered, one that failed part-way too: an album it made is there for `last`. */
+  answered?: (answer: unknown) => void;
   /**
    * Done once every other call is over, the run stopped or not, unless it was undone: what is left
    * to set on the album it made. Answers whether the run can still be undone. Never throws.
@@ -83,8 +85,8 @@ export function createBulkRuns(host: BulkHost): (spec: BulkSpec) => BulkHandle {
   return (spec) => {
     const journal: string[] = [];
     /** Groups the run decided whole, in the order their calls answered. */
-    const decided: GroupRef[] = [];
-    const touched = new Map<string, GroupRef>();
+    const decided: DecisionRow[] = [];
+    const touched = new Map<string, DecisionRow>();
     const queued = new Set<number>();
     const tally = { groups: 0, files: 0 };
     let failures = 0;
@@ -93,9 +95,12 @@ export function createBulkRuns(host: BulkHost): (spec: BulkSpec) => BulkHandle {
     let stopping = false;
     let undone = false;
     let concluded = false;
+    let followed = false;
+    const noun = spec.noun ?? GROUPS;
+    const progressed = () => progressLine(spec.verb, tally, spec.total, noun);
 
     const toast = host.progress({
-      message: progressLine(spec.verb, tally, spec.total),
+      message: progressed(),
       progress: 0,
       action: { label: 'Cancel', onClick: () => cancel() },
     });
@@ -116,7 +121,7 @@ export function createBulkRuns(host: BulkHost): (spec: BulkSpec) => BulkHandle {
     const settle = () => {
       open--;
       const share = spec.total.groups > 0 ? tally.groups / spec.total.groups : spec.total.files > 0 ? tally.files / spec.total.files : 1;
-      toast.update({ message: progressLine(spec.verb, tally, spec.total), progress: Math.min(1, share) });
+      toast.update({ message: progressed(), progress: Math.min(1, share) });
       if (open === 0) conclude();
     };
 
@@ -145,7 +150,7 @@ export function createBulkRuns(host: BulkHost): (spec: BulkSpec) => BulkHandle {
       open++;
       host.hide(names(chunk));
       const id: number = queue.enqueue<unknown>({
-        label: `${spec.verb} ${chunk.decides > 0 ? `${chunk.decides} ${chunk.decides === 1 ? 'group' : 'groups'}` : `${chunk.files} photos`}`,
+        label: `${spec.verb} ${chunk.decides > 0 ? `${chunk.decides} ${chunk.decides === 1 ? noun.one : noun.many}` : `${chunk.files} photos`}`,
         run: () => host.exec<unknown>(chunk.command),
         onDone: (answer) => {
           queued.delete(id);
@@ -160,7 +165,11 @@ export function createBulkRuns(host: BulkHost): (spec: BulkSpec) => BulkHandle {
           const kept = whole.length === chunk.groups.length;
           tally.groups += chunk.decides - (chunk.groups.length - whole.length);
           tally.files += kept ? chunk.files : whole.reduce((sum, group) => sum + (group.memberCount ?? 0), 0);
-          if (!stopping) { for (const next of spec.then?.(answer) ?? []) enqueue(next); }
+          spec.answered?.(answer);
+          if (!stopping && !followed) {
+            followed = true;
+            for (const next of spec.then?.(answer) ?? []) enqueue(next);
+          }
           settle();
         },
         onFail: (error) => {
@@ -169,7 +178,7 @@ export function createBulkRuns(host: BulkHost): (spec: BulkSpec) => BulkHandle {
           failures++;
           firstError ||= error.message;
           const partial = partialAnswer(error);
-          if (partial) spec.partly?.(partial);
+          if (partial) spec.answered?.(partial);
           host.show(names(chunk));
           host.reread([...chunk.groups, ...chunk.touched].map((group) => group.path));
           settle();
@@ -189,7 +198,7 @@ export function createBulkRuns(host: BulkHost): (spec: BulkSpec) => BulkHandle {
       stopping = true;
       let any = false;
       for (const id of [...queued]) any = queue.cancel(id) || any;
-      if (open > 0) toast.update({ message: `${progressLine(spec.verb, tally, spec.total)} · stopping after the one in flight`, action: null });
+      if (open > 0) toast.update({ message: `${progressed()} · stopping after the one in flight`, action: null });
       return any;
     };
 

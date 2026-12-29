@@ -4,6 +4,8 @@
  * to are tested without a page.
  */
 
+import { parseStagedPath } from '@archive/staging/paths';
+
 /** `dir` as the page uses it: its segments joined by `/`, with empty, `.` and `..` segments left out. */
 export const cleanDir = (dir: string | null | undefined): string =>
   (dir ?? '').split('/').filter((segment) => segment !== '' && segment !== '.' && segment !== '..').join('/');
@@ -42,8 +44,37 @@ export const moveBlocked = (target: string, sources: readonly string[]): 'into-i
   return undefined;
 };
 
+/** A category as its folders are named on its page: where it is, and what it is called. */
+export type CategoryPlace = { path: string; label: string };
+
+/**
+ * A staged folder as the page of `category` names it: the folders above it, and its own name. The
+ * category itself goes by its label; a folder of another category has that one's name before it.
+ */
+export const folderTrail = (category: CategoryPlace, path: string): { above: string[]; name: string } => {
+  const parsed = parseStagedPath(path);
+  const inside = dirOf(category.path, path);
+  if (inside === '') return { above: [], name: category.label };
+  const segments = inside === undefined ? [parsed?.category ?? '', ...cleanDir(parsed?.rest).split('/')].filter(Boolean) : inside.split('/');
+  return { above: segments.slice(0, -1), name: segments.at(-1) ?? path };
+};
+
 /** Whether `name` can be a new folder's name: one path segment, not `.` or `..`. */
 export const isFolderName = (name: string): boolean => name !== '' && name !== '.' && name !== '..' && !name.includes('/');
 
 /** The Files tab's `?view=` that shows every entry of the folder, whatever its type; without it, its media. */
 export const NODES_VIEW = 'nodes';
+
+/** The page of `category`: its Files tab, at the folder `dir` below it (none: the category itself), in the Nodes view when asked. */
+export const categoryRoute = (category: string, dir = '', nodes = false): string => {
+  const params = new URLSearchParams({ c: category });
+  if (dir) params.set('dir', dir);
+  if (nodes) params.set('view', NODES_VIEW);
+  return `/staging?${params}`;
+};
+
+/** The page of the staged folder `path`, whichever category it is in, in the Nodes view when asked; undefined for a path that is not one. */
+export const folderRoute = (path: string, nodes = false): string | undefined => {
+  const parsed = parseStagedPath(path);
+  return parsed?.area === 'files' && parsed.category !== undefined ? categoryRoute(parsed.category, parsed.rest, nodes) : undefined;
+};

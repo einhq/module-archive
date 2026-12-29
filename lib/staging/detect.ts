@@ -240,6 +240,17 @@ const signsOf = (seen: Seen): Sign[] => {
   return signs;
 };
 
+/** The folders `path` lies in, the nearest first, each as the path to it, as far up as `path` is given. */
+const foldersAbove = (path: string): string[] => {
+  const folders: string[] = [];
+  for (let end = path.lastIndexOf('/'); end > 0; end = path.lastIndexOf('/', end - 1)) folders.push(path.slice(0, end));
+  return folders;
+};
+
+/** Whether `path` lies in a Google Photos export, however deep, such as in an album's folder of a Takeout. */
+export const inGooglePhotos = (path: string): boolean =>
+  foldersAbove(path).some((folder) => FOLDER_MARKS.some((mark) => mark.source === 'google-photos' && mark.pattern.test(folder)));
+
 /**
  * The source a file's name says it came from, else the one the nearest folder it lies in does
  * (`path` is read as far up as it is given), or undefined when neither has a source's marks.
@@ -248,7 +259,7 @@ export const sourceByName = (path: string): Source | undefined => {
   const name = basename(path);
   const named = NAME_MARKS.find((mark) => mark.pattern.test(name));
   if (named) return named.source;
-  for (let folder = path.slice(0, -name.length - 1); folder; folder = folder.slice(0, Math.max(folder.lastIndexOf('/'), 0))) {
+  for (const folder of foldersAbove(path)) {
     const mark = FOLDER_MARKS.find((each) => each.pattern.test(folder));
     if (mark) return mark.source;
   }

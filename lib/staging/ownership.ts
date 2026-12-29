@@ -1,26 +1,23 @@
 /**
  * Whose the files of a staging area are: always its owner's, whose home it lies in. Filing into a
  * new album gives the files to the library's default owner, so one that comes back has to be given
- * back (`giveBack`), with everything stored under it: a file its owner may not change can be
- * neither filed nor discarded.
- *
- * A journal entry lies in that home as well, so it proves nothing: the server records whose the files
- * of each filing were (`recordFiling`), and an undo gives a member back only what a record says was theirs
- * (`filedBy`), as `staging init` does with what an undo cut off left (`everFiledBy`). What has no record,
- * from an undo of a filing by archive up to 0.22.22 say, an administrator gives them (`staging-owner-repair`).
- * The record also says what the entry's plan was (`filingOf`): only by that plan does an administrator's
- * undo of someone else's entry go with the administrator's authority.
+ * back, with everything stored under it: a file its owner may not change can be neither filed nor discarded.
+ * The undo of a filing does so by the audit trail. What the undo of one by archive up to 0.22.23 left when it was cut off,
+ * `staging init` gives back (`giveBack`), as far as a record of the server's says it was theirs (`everFiledBy`). What has no
+ * record an administrator gives them (`staging-owner-repair`).
  *
  * Who made the album may only look at it when the default access says so. The server records who made
  * it and what they put in it (`recordFiled`); an undo then takes the album back for them as long
  * as it is as they made it (`takeBack`).
  */
-import type { SharedAlike, StagedAccess, StagingUndoPlan } from '@archive/staging/api';
-import { ADMIN_ACCESS, type Command, isAdmin, isHiddenMode, MODE_HIDDEN, type Node, resolveDefaultOwnership, shq, verifyAccess } from '@ein/client';
+import type { StagedAccess } from '@archive/staging/api';
+import { ADMIN_ACCESS, type Command, isAdmin, isHiddenMode, type Node, resolveDefaultOwnership, verifyAccess } from '@ein/client';
 import { withAlbumLock } from '@archive/media/album-lock';
 import { PROFILE_NAME } from '@archive/media/album-profile';
 import { NON_MEMBER_LINK_NAMES } from '@archive/media/types';
-import { stagingRoots } from '@archive/staging/paths';
+import { sweepLeft } from '@archive/staging/left-groups';
+import { READER } from '@archive/staging/trail';
+import { dropServerRecord, readServerRecord, recordsPath, sweepServerRecords, writeServerRecord } from '@archive/staging/server-records';
 import { basename, dirname, join } from '@std/path';
 import { decodeTime } from '@std/ulid';
 
@@ -37,7 +34,7 @@ type Others = Returning & { props: Node['props'] };
 export const PINNED_ATTR = 'accessPinned';
 
 /** The bits of a mode that say what its group and everyone else may do. */
-const SHARED_BITS = 0o077;
+export const SHARED_BITS = 0o077;
 
 /** Entries read from a folder per page. */
 const PAGE = 1000;
@@ -48,14 +45,11 @@ const TRAILS_AT_ONCE = 8;
 /** Moves of one node read from the audit trail; one moved as often counts as brought from elsewhere. */
 const MOVES_READ = 100;
 
-/** Files and folders whose contents are listed at a time while a filing is recorded. */
-const LISTED_AT_ONCE = 200;
-
 /**
  * The mode of a node stored under a file shared as `shared`: its own owner's bits, and the group's
  * and everyone's as the file has them, with the right to enter a directory wherever they may read it.
  */
-const modeUnder = (node: Node, shared: number): number => {
+export const modeUnder = (node: Node, shared: number): number => {
   const bits = shared & SHARED_BITS;
   return (node.props.mode & ~SHARED_BITS) | bits | (node.type === 'directory' ? (bits & 0o044) >> 2 : 0);
 };
@@ -65,17 +59,17 @@ const modeUnder = (node: Node, shared: number): number => {
  * (when the file was made, if the record does not say), and what was stored under them (`under`), by node id.
  * What a filed folder held counts as filed itself.
  */
-type Filed = { files: Map<string, number>; under: Set<string> };
+export type Filed = { files: Map<string, number>; under: Set<string> };
 
 /** One node's change: where it is, which node that must be, and what to set on it. */
-type Change = { path: string; id: string; props: Partial<Pick<Node['props'], 'uid' | 'gid' | 'mode' | 'acl'>> };
+export type Change = { path: string; id: string; props: Partial<Pick<Node['props'], 'uid' | 'gid' | 'mode' | 'acl'>> };
 
 /**
  * Make `changes` as `writer`, the server, those with the same props together. A path may lie where a
  * member can put something else at it, so each write is refused unless one of `changes`' nodes is
  * there. Answers one result per change, in order.
  */
-const changeEach = async (vfs: Vfs, writer: Access, changes: Change[]): Promise<PromiseSettledResult<Node>[]> => {
+export const changeEach = async (vfs: Vfs, writer: Access, changes: Change[]): Promise<PromiseSettledResult<Node>[]> => {
   const alike = new Map<string, number[]>();
   changes.forEach(({ props }, i) => {
     const key = JSON.stringify(props);
@@ -129,7 +123,7 @@ const broughtIn = async (vfs: Vfs, nodes: Under[]): Promise<Set<string>> => {
  * of someone else's under a file, so with `recorded` what is there is given only when it is named as
  * theirs, or is theirs, or is the default owner's and was made there after the file was filed, as a face found in it since is:
  * neither it nor a folder it lies in was put there since (`broughtIn`).
- * A folder is given back alone; `shareInsideAgain` sees to what is in it. The server
+ * A folder is given back alone, without what is in it. The server
  * writes as the administrator, since nobody else gives a node to another user: the caller has
  * checked that each lies in `owner`'s staging area and is theirs to have.
  *
@@ -224,132 +218,6 @@ export const giveBack = async (
   return { given, failed };
 };
 
-/** One sharing as a key: its group, the bits of its mode in `bits`, and its access list. */
-const sharingKey = ({ gid, mode, acl }: StagedAccess, bits: number): string => JSON.stringify([gid, mode & bits, acl ?? []]);
-
-/** Whether only its owner may do anything with what is shared so. */
-export const isPrivate = ({ mode, acl }: StagedAccess): boolean => (mode & SHARED_BITS) === 0 && !acl?.length;
-
-/** Whether `a` and `b` have the same sharing, their owners' bits included, whether hidden or not. */
-export const isSharedAlike = (a: StagedAccess, b: StagedAccess): boolean => sharingKey(a, ~MODE_HIDDEN) === sharingKey(b, ~MODE_HIDDEN);
-
-/**
- * The sharing of what `folders` hold at any depth, as the caller sees it, those alike together. What
- * holds its own access (`access-set --pin`) is left out with all below it, as filing passes it over,
- * and so is what is stored under a file.
- */
-export const sharingInside = async (vfs: Vfs, access: Access, folders: string[]): Promise<SharedAlike[]> => {
-  const alike = new Map<string, SharedAlike>();
-  const seen = new Set<string>();
-  let level = folders;
-  while (level.length > 0) {
-    const listings = await vfs.childrenMany(access, level, { all: true });
-    const below: string[] = [];
-    listings.forEach((listing, i) => {
-      for (const { name, node } of listing.status === 'fulfilled' ? listing.value : []) {
-        // A node can hang in several folders, itself included.
-        if (node.attrs[PINNED_ATTR] === true || seen.has(node.id)) continue;
-        seen.add(node.id);
-        const { mode, gid, acl } = node.props;
-        const shared: StagedAccess = { mode, gid, ...(acl && acl.length > 0 ? { acl } : {}) };
-        const key = sharingKey(shared, ~0);
-        const same = alike.get(key);
-        if (same) same.ids.push(node.id);
-        else alike.set(key, { ids: [node.id], ...shared });
-        if (node.type !== 'file' && node.props.softlink === undefined) below.push(join(level[i], name));
-      }
-    });
-    level = below;
-  }
-  return [...alike.values()];
-};
-
-/**
- * A file or folder back in staging: where it is, itself as it was filed, the sharing it had before, and the uid of the
- * staging area's owner. With `resumed` an undo that was cut off had moved it, so what is in it may have been shared otherwise since.
- */
-type Back = { path: string; node: Node; access: StagedAccess; owner?: number; resumed?: boolean };
-
-/** Paths per `access-set`, so a command line stays short. */
-const HIDE_CHUNK = 200;
-
-/**
- * Give what is in each of `back` the sharing it had before it was filed, with the caller's own
- * authority: what `inside` names, that; anything else still shared as its file or folder was in the
- * album, and of the same owner, no more than what holds it had, with a file's access list and
- * hidden as the file was when it is under one. What holds its own access (`access-set --pin`) or has a
- * name elsewhere too stays as it is, with all below it, and what is hidden stays hidden. What was
- * hidden before, and shown again with a folder that had been filed into a hidden album, is hidden again.
- * In what is `resumed`, only what is still shared as in the album, or was just given back (`given`, paths), gets its sharing.
- *
- * `inside` is of a file the staging area's owner may write, so an administrator goes by it only for
- * what is that owner's.
- */
-export const shareInsideAgain = async (cmd: Command, back: Back[], inside: SharedAlike[], given: ReadonlySet<string>): Promise<void> => {
-  const { vfs } = cmd.sys;
-  const reader: Access = { ...cmd.access, admin: true, seesHidden: true };
-  const before = new Map(inside.flatMap(({ ids, ...shared }) => ids.map((id) => [id, shared] as const)));
-  const levels: Change[][] = [];
-  const hide: string[] = [];
-  const seen = new Set(back.map((each) => each.node.id));
-  let level = back.filter((each) => each.node.props.softlink === undefined).map(({ path, node, access, owner, resumed }) => ({
-    path,
-    asFiled: resumed ? node.props : undefined,
-    owner,
-    shared: access,
-    uid: node.props.uid,
-    filed: sharingKey(node.props, SHARED_BITS),
-    inFile: node.type === 'file',
-  }));
-  while (level.length > 0) {
-    const listings = await vfs.childrenMany(cmd.access, level.map((each) => each.path), { all: true });
-    const names = await vfs.getParentLinksByIds(reader, listings.flatMap((listing) => listing.status === 'fulfilled' ? listing.value.map((child) => child.node.id) : []));
-    const below: typeof level = [];
-    const changes: Change[] = [];
-    listings.forEach((listing, i) => {
-      const { path: parent, asFiled, owner, shared, uid, filed, inFile } = level[i];
-      for (const { name, node } of listing.status === 'fulfilled' ? listing.value : []) {
-        if (node.attrs[PINNED_ATTR] === true || seen.has(node.id) || (names.get(node.id)?.length ?? 0) > 1) continue;
-        seen.add(node.id);
-        const path = join(parent, name);
-        const { mode } = node.props;
-        const isLink = node.props.softlink !== undefined;
-        const had = !isAdmin(cmd.access) || node.props.uid === owner ? before.get(node.id) : undefined;
-        if (had) {
-          // A link is hidden with what it leads to, whatever it was before.
-          const own = isLink ? had.mode & ~MODE_HIDDEN : had.mode;
-          // What the owner may do tells more, but filing leaves that as it was on what is another owner's.
-          const isAsFiled = asFiled === undefined || given.has(path) ||
-            (node.props.uid === uid ? isSharedAlike(node.props, asFiled) : sharingKey(node.props, SHARED_BITS) === filed);
-          if (isAsFiled) changes.push({ path, id: node.id, props: { gid: had.gid, mode: own | (mode & MODE_HIDDEN), acl: had.acl ?? [] } });
-          if (isHiddenMode(own) && !isHiddenMode(mode)) hide.push(path);
-        } else if (node.props.uid === uid && sharingKey(node.props, SHARED_BITS) === filed) {
-          const hidden = inFile ? shared.mode & MODE_HIDDEN : 0;
-          changes.push({
-            path,
-            id: node.id,
-            props: isLink ? { gid: shared.gid } : { gid: shared.gid, mode: (mode & modeUnder(node, shared.mode)) | hidden, acl: inFile ? shared.acl ?? [] : [] },
-          });
-        }
-        if (!isLink) below.push({ path, asFiled, owner, shared: had ?? shared, uid, filed, inFile: inFile || node.type === 'file' });
-      }
-    });
-    levels.push(changes);
-    level = below;
-  }
-  // The deepest first: what holds them may be closed to the caller too once it has its own sharing.
-  for (const changes of levels.reverse()) {
-    const settled = await changeEach(vfs, cmd.access, changes);
-    // A group the caller is not in is not theirs to give: closed to the group it has instead.
-    const refused = changes.filter(({ props }, i) => settled[i].status === 'rejected' && props.mode !== undefined);
-    await changeEach(vfs, cmd.access, refused.map(({ path, id, props }) => ({ path, id, props: { mode: props.mode! & ~0o070, acl: props.acl } })));
-  }
-  // `access-set` hides the links to what it hides as well.
-  for (let i = 0; i < hide.length; i += HIDE_CHUNK) {
-    await cmd.execute(`access-set ${hide.slice(i, i + HIDE_CHUNK).map(shq).join(' ')} --hide --no-recursive`);
-  }
-};
-
 /**
  * The files and folders at any depth under the folder `root` that are someone else's than
  * `owner`'s, each with the sharing it is to be given back with: its owner's alone. Folders are read a page at a time and files not
@@ -395,12 +263,12 @@ export const returnable = (others: Others[], filed: Filed, defaultOwner: number,
   );
 
 /**
- * Where the server records who filed what, a file per new album and per journal entry of a filing,
- * named by its node id. It is the administrator's alone: what it says decides whose an album or a file
+ * Where the server records who filed what, a file per new album, named by its node id, and per journal entry of a filing
+ * by archive 0.22.22 and 0.22.23. It is the administrator's alone: what it says decides whose an album or a file
  * may become, so no member may write it.
  */
-const FILED_ROOT = ['/var', 'lib', 'archive', 'filed'] as const;
-const FILED_PATH = FILED_ROOT.join('/');
+const FILED = 'filed';
+const FILED_PATH = recordsPath(FILED);
 
 /**
  * What else than filed files the maker of a new album put in it, whose owner that does not change: a
@@ -413,15 +281,16 @@ export type AlbumStep = { placed: Placed[]; journal: { user: string; id: string 
 
 /**
  * One record. An album's: the uid of who made it, the ids of the files of theirs they filed into it, and
- * the step that made it, which an album `staging promote` made has none of. A journal entry's: the uid of the
- * staging area's owner, and the ids of the files filed, with what the folders among them held, and of what was stored
- * under them (`under`), that were theirs. `at` is when it was written, which archive up to 0.22.22 left out.
- * `filing` is what the entry said, which archive up to 0.22.22 left out too. `kept`: the area's owner was the
- * default owner, so whose the files were is not recorded.
+ * the step that made it, which an album `staging promote` made has none of. `at` is when it was written, which archive up
+ * to 0.22.22 left out.
+ *
+ * A journal entry's, which archive up to 0.22.23 wrote: the uid of the staging area's owner, and the ids of the files filed,
+ * with what the folders among them held, and of what was stored under them (`under`), that were theirs. `filing` is what the
+ * entry said. `kept`: the area's owner was the default owner, so whose the files were is not recorded.
  */
-type FiledRecord = { uid: number; at?: number; files: string[]; under?: string[]; step?: AlbumStep; filing?: Filing; kept?: true };
+export type FiledRecord = { uid: number; at?: number; files: string[]; under?: string[]; step?: AlbumStep; filing?: Filing; kept?: true };
 
-/** What the journal entry of a filing said when it was made: the digest of its body, the album filed into, and that album again when the filing made it. */
+/** What the journal entry of a filing by archive 0.22.23 said when it was made: the digest of its body, the album filed into, and that album again when the filing made it. */
 export type Filing = { digest: string; albums: string[]; created: string[] };
 
 /** What a new album has beside its files: `files/` itself, and the links to its labels and other relations. */
@@ -435,109 +304,12 @@ export const RELATIONS_DIR = 'relations';
 export const defaultOwnerOf = async (vfs: Vfs, access: Access): Promise<number> => (await resolveDefaultOwnership({ sys: { vfs } }, access)).uid;
 
 /** Write the record of the node `id`. */
-const writeRecord = async (vfs: Vfs, id: string, record: FiledRecord): Promise<void> => {
-  const own = { uid: ADMIN_ACCESS.uid, gid: ADMIN_ACCESS.gid };
-  let at: string = FILED_ROOT[0];
-  for (const name of FILED_ROOT.slice(1)) {
-    await vfs.ensure(ADMIN_ACCESS, 'directory', at, name, { props: { ...own, mode: name === 'filed' ? 0o700 : 0o755 } });
-    at = `${at}/${name}`;
-  }
-  await vfs.ensure(ADMIN_ACCESS, 'file', FILED_PATH, id, { props: { ...own, mode: 0o600, tier: 'db' }, attrs: { mimetype: 'application/json' } });
-  await vfs.rewrite(ADMIN_ACCESS, `${FILED_PATH}/${id}`, () => JSON.stringify(record));
-};
+const writeRecord = (vfs: Vfs, id: string, record: FiledRecord): Promise<void> => writeServerRecord(vfs, FILED, id, record);
 
 /** Those of `files` (node ids) that are `uid`'s now: one of someone else's that lay in staging is no one's to be given. */
 const ownedBy = async (vfs: Vfs, uid: number, files: string[]): Promise<string[]> => {
   const nodes = await vfs.getNodesByIds({ ...ADMIN_ACCESS, seesHidden: true }, files);
   return files.filter((id) => nodes.get(id)?.props.uid === uid);
-};
-
-/** The body of a journal entry whose plan is `plan`. */
-export const planBody = (plan: StagingUndoPlan): string => JSON.stringify(plan);
-
-const digestOf = async (body: string): Promise<string> =>
-  [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body)))].map((byte) => byte.toString(16).padStart(2, '0')).join('');
-
-/**
- * Record which of `files`, about to be filed out of `user`'s staging area, and of what is stored under
- * them are its owner's, for the undo of the journal entry whose node is `entry`: once filed they may become the
- * library's default owner's. What a folder holds, whosever it is, is recorded as files are. Not needed while that is the area's owner.
- * With them, what the entry says: its `plan`, and the album filed into (`album`), if it is there yet
- * (`recordMade`). One that cannot be written leaves the files the undo brings back to an administrator
- * (`staging-owner-repair`), so it fails nothing.
- */
-export const recordFiling = async (
-  cmd: Command,
-  user: string,
-  entry: string,
-  plan: Extract<StagingUndoPlan, { kind: 'filed' }>,
-  album?: { id: string; created: boolean },
-): Promise<void> => {
-  const { vfs } = cmd.sys;
-  const at = Date.now();
-  const files = plan.moves;
-  try {
-    const { uid } = (await vfs.get(cmd.access, stagingRoots(user).homePath)).props;
-    // An administrator's own area: whoever undoes there has the authority anyway.
-    if (uid === ADMIN_ACCESS.uid) return;
-    const filing: Filing = { digest: await digestOf(planBody(plan)), albums: album ? [album.id] : [], created: album?.created ? [album.id] : [] };
-    if ((await defaultOwnerOf(vfs, cmd.access)) === uid) {
-      await writeRecord(vfs, entry, { uid, at, files: [], filing, kept: true });
-      return;
-    }
-    const reader: Access = { ...ADMIN_ACCESS, seesHidden: true };
-    const theirs: string[] = [];
-    const under: string[] = [];
-    const inFolders = new Set<string>();
-    for (let start = 0; start < files.length; start += PAGE) {
-      const page = files.slice(start, start + PAGE);
-      const nodes = await vfs.getNodesByIds(reader, page.map((file) => file.id));
-      const own = page.filter((file) => nodes.get(file.id)?.props.uid === uid);
-      for (const file of own) theirs.push(file.id);
-      const level = own.filter((file) => nodes.get(file.id)!.type !== 'directory').map((file) => file.from);
-      const folders = page.filter((file) => nodes.get(file.id)?.type === 'directory' && nodes.get(file.id)!.props.softlink === undefined).map((file) => file.from);
-      while (folders.length > 0) {
-        const some = folders.splice(-LISTED_AT_ONCE);
-        const listings = await vfs.childrenMany(reader, some, { all: true, follow: false });
-        listings.forEach((listing, i) => {
-          for (const { name, node } of listing.status === 'fulfilled' ? listing.value : []) {
-            // A node can hang in several folders, itself included.
-            if (node.props.softlink !== undefined || inFolders.has(node.id)) continue;
-            inFolders.add(node.id);
-            const path = join(some[i], name);
-            if (node.type === 'directory') folders.push(path);
-            if (node.props.uid !== uid) continue;
-            theirs.push(node.id);
-            if (node.type !== 'directory') level.push(path);
-          }
-        });
-      }
-      while (level.length > 0) {
-        const some = level.splice(-LISTED_AT_ONCE);
-        const listings = await vfs.childrenMany(reader, some, { all: true, follow: false });
-        listings.forEach((listing, i) => {
-          for (const { name, node } of listing.status === 'fulfilled' ? listing.value : []) {
-            if (node.props.uid !== uid) continue;
-            under.push(node.id);
-            if (node.props.softlink === undefined) level.push(join(some[i], name));
-          }
-        });
-      }
-    }
-    await writeRecord(vfs, entry, { uid, at, files: theirs, under, filing });
-  } catch {
-    // An administrator gives them back.
-  }
-};
-
-/** Add the album `album` (its id), which the filing whose journal entry's node is `entry` made, to that filing's record. */
-export const recordMade = async (vfs: Vfs, entry: string, album: string): Promise<void> => {
-  try {
-    const record = await recordOf(vfs, entry);
-    if (record?.filing) await writeRecord(vfs, entry, { ...record, filing: { ...record.filing, albums: [album], created: [album] } });
-  } catch {
-    // An administrator's undo leaves the album, empty.
-  }
 };
 
 /**
@@ -550,6 +322,7 @@ export const recordMade = async (vfs: Vfs, entry: string, album: string): Promis
 export const recordFiled = async (cmd: Command, album: string, files: string[], step?: AlbumStep): Promise<void> => {
   const { vfs } = cmd.sys;
   try {
+    await sweepLeft(vfs);
     // A group of someone else's that lay in the caller's staging area is no more theirs as an album.
     const theirs = (await ownedBy(vfs, cmd.access.uid, [album])).length === 1;
     if (!theirs || (!step && (isAdmin(cmd.access) || (await defaultOwnerOf(vfs, cmd.access)) === cmd.access.uid))) {
@@ -558,44 +331,34 @@ export const recordFiled = async (cmd: Command, album: string, files: string[], 
     }
     await writeRecord(vfs, album, { uid: cmd.access.uid, at: Date.now(), files: await ownedBy(vfs, cmd.access.uid, files), ...(step ? { step } : {}) });
 
-    const recorded = (await vfs.children(ADMIN_ACCESS, FILED_PATH, { attrs: [] })).map((child) => child.name);
-    const there = await vfs.getParentLinksByIds({ ...ADMIN_ACCESS, seesHidden: true }, recorded);
-    const gone = recorded.filter((id) => !there.get(id)?.length).map((id) => `${FILED_PATH}/${id}`);
-    if (gone.length > 0) await vfs.unlinkMany(ADMIN_ACCESS, gone);
+    await sweepServerRecords(vfs, FILED);
   } catch {
     // Undoing the album is an administrator's.
   }
 };
 
-/** A node id, which names a record: an undo's ids come from files members may write, and must lead nowhere else. */
-const NODE_ID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+/**
+ * Record what the caller put in the new album `album` (its id) at `path`: of the files `ids` those they
+ * filed, their own alone, which an undo gives back to them, and beside them whatever else of `ids` is
+ * there and their own links to the paths `linked`, which stay whose they are.
+ */
+export const recordMade = async (
+  cmd: Command,
+  { id: album, path }: { id: string; path: string },
+  { ids, linked, journal }: { ids: ReadonlySet<string>; linked: ReadonlySet<string>; journal: AlbumStep['journal'] },
+): Promise<void> => {
+  const children = await cmd.sys.vfs.children(cmd.access, path);
+  const isFiled = (node: Node) => ids.has(node.id) && node.type === 'file' && node.props.uid === cmd.access.uid;
+  const isLinked = ({ softlink, uid }: Node['props']) => softlink !== undefined && linked.has(softlink) && uid === cmd.access.uid;
+  const placed = children.filter(({ node }) => (ids.has(node.id) && !isFiled(node)) || isLinked(node.props));
+  await recordFiled(cmd, album, children.filter(({ node }) => isFiled(node)).map(({ node }) => node.id), {
+    placed: placed.map(({ name, node }) => ({ id: node.id, name, uid: node.props.uid, ...(ids.has(node.id) ? {} : { link: true as const }) })),
+    journal,
+  });
+};
 
 /** The record of the node `id`; one that cannot be read is none. */
-const recordOf = async (vfs: Vfs, id: string): Promise<FiledRecord | undefined> => {
-  const path = `${FILED_PATH}/${id}`;
-  if (!NODE_ID.test(id) || !(await vfs.exists(ADMIN_ACCESS, path))) return undefined;
-  try {
-    const handle = await vfs.open(ADMIN_ACCESS, path, { mode: 'r' });
-    try {
-      return JSON.parse(await new Response(handle.readable).text()) as FiledRecord;
-    } finally {
-      await handle.close();
-    }
-  } catch {
-    return undefined;
-  }
-};
-
-/**
- * What the server recorded of the filing out of `uid`'s staging area whose journal entry's node is `entry`, as long as the entry's
- * `body` is what it was then. Undefined for one written since, by whoever may write the entry, and for
- * a filing by archive up to 0.22.22.
- */
-export const filingOf = async (vfs: Vfs, uid: number, entry: string, body: string): Promise<Filing | undefined> => {
-  const record = await recordOf(vfs, entry);
-  const filing = record?.uid === uid ? record.filing : undefined;
-  return filing?.digest === await digestOf(body) ? filing : undefined;
-};
+export const recordOf = (vfs: Vfs, id: string): Promise<FiledRecord | undefined> => readServerRecord<FiledRecord>(vfs, FILED, id);
 
 /** The record of the node `id`, when it is the caller's. */
 export const filedByCaller = async (vfs: Vfs, access: Access, id: string): Promise<FiledRecord | undefined> => {
@@ -609,19 +372,8 @@ export const contentOf = async (vfs: Vfs, id: string): Promise<Set<string>> => {
   return new Set([...record?.files ?? [], ...(record?.step?.placed ?? []).map((each) => each.id)]);
 };
 
-/**
- * The ids of the files, and of what was stored under them, that were `uid`'s when they were filed, by
- * the records of the nodes `ids`: a journal entry and the albums it made. Undefined when none of them has
- * a record: a filing by archive up to 0.22.22, which recorded only the files of a new album, or one made
- * while its owner was the default owner. When a file is in several, the first of `ids` says when it was filed.
- */
-export const filedBy = async (vfs: Vfs, uid: number, ids: string[]): Promise<Filed | undefined> => {
-  const records = (await Promise.all(ids.map((id) => recordOf(vfs, id)))).filter((record) => record !== undefined && !record.kept) as FiledRecord[];
-  return records.length === 0 ? undefined : filedIn(records, uid);
-};
-
 /** What `records` say was `uid`'s when it was filed; when a file is in several, the first says when that was. */
-const filedIn = (records: FiledRecord[], uid: number): Filed => {
+export const filedIn = (records: FiledRecord[], uid: number): Filed => {
   const filed: Filed = { files: new Map(), under: new Set() };
   for (const record of records.filter((each) => each.uid === uid)) {
     for (const id of record.files) if (!filed.files.has(id)) filed.files.set(id, record.at ?? decodeTime(id));
@@ -634,25 +386,25 @@ const filedIn = (records: FiledRecord[], uid: number): Filed => {
 const RECORDS_AT_ONCE = 100;
 
 /**
- * What any record says was `uid`'s when it was filed: for what an undo that was cut off left in their
- * staging area. A record goes once its entry is undone and all it names is given back, so these are of filings that
- * stand. When a file is in several, the latest says when it was filed.
+ * What a record of a filing by archive up to 0.22.23 says was `uid`'s when it was filed: for what an undo that was cut off
+ * left in their staging area. A record goes once its entry is undone and all it names is given back, so these are of filings that
+ * stand. When a file is in several, the latest says when it was filed. The record of an album made since counts for nothing here:
+ * an undo by the audit trail gives back all a file had when it is run again, as long as nobody else changed it meanwhile.
  */
 export const everFiledBy = async (vfs: Vfs, uid: number): Promise<Filed> => {
   const ids = (await vfs.exists(ADMIN_ACCESS, FILED_PATH)) ? (await vfs.children(ADMIN_ACCESS, FILED_PATH, { attrs: [], all: true })).map((child) => child.name) : [];
   const records: FiledRecord[] = [];
   for (let start = 0; start < ids.length; start += RECORDS_AT_ONCE) {
     const read = await Promise.all(ids.slice(start, start + RECORDS_AT_ONCE).map((id) => recordOf(vfs, id)));
-    records.push(...read.filter((record) => record?.uid === uid) as FiledRecord[]);
+    // Of a journal entry, or of an album by archive 0.22.22, which kept none of the entry.
+    records.push(...read.filter((record) => record?.uid === uid && (record.filing !== undefined || record.at === undefined)) as FiledRecord[]);
   }
   return filedIn(records.sort((a, b) => (b.at ?? 0) - (a.at ?? 0)), uid);
 };
 
 /** Drop the record of the node `id`, undone by the caller: whose it is, or an administrator. */
 export const forgetFiled = async (vfs: Vfs, access: Access, id: string): Promise<void> => {
-  if (!NODE_ID.test(id)) return;
-  const path = `${FILED_PATH}/${id}`;
-  if (isAdmin(access) ? await vfs.exists(ADMIN_ACCESS, path) : await filedByCaller(vfs, access, id)) await vfs.unlink(ADMIN_ACCESS, path, FILED_PATH);
+  if (isAdmin(access) || await filedByCaller(vfs, access, id)) await dropServerRecord(vfs, FILED, id);
 };
 
 /** An undo to take an album back for: what of it `takeBack` checks. */
@@ -691,10 +443,10 @@ type TakenBack = {
 /**
  * Give the caller back the new album `id`, at `path`, which they made and may only look at since it
  * became the library's default owner's: the album and the files they filed, for an undo to move with
- * the caller's own authority. Nothing is given when the caller may write the album. What is stored under
+ * the caller's own authority. Nothing is given when the caller may write the album and its `files/`. What is stored under
  * the files stays as it is, for `giveBack`, and so does whose anything else put there is.
  *
- * The undo's plan is a file the caller may write, so it alone gives them nothing: the server's record
+ * An undo may go by a plan the caller may write, so it alone gives them nothing: the server's record
  * must name them and everything in the album (`recordFiled`). Throws, with nothing changed, unless
  *
  * - the album and the files filed are the default owner's or the caller's, readable to the caller, not
@@ -709,7 +461,12 @@ export const takeBack = async (cmd: Command, id: string, path: string, undoing: 
   const { access } = cmd;
   const nothing = () => Promise.resolve();
   if (isAdmin(access)) return { files: new Set(), handBack: nothing };
-  if (verifyAccess(access, (await vfs.get(access, path)).props, 'w')) return { files: new Set((await filedByCaller(vfs, access, id))?.files), handBack: nothing };
+  // A promote cut off while it handed the album over may have given its `files/` alone.
+  const folders = [
+    await vfs.get(access, path),
+    ...(await vfs.children(READER, path, { all: true })).flatMap(({ name, node }) => name === FILES_DIR && node.type === 'directory' ? [node] : []),
+  ];
+  if (folders.every((folder) => verifyAccess(access, folder.props, 'w'))) return { files: new Set((await filedByCaller(vfs, access, id))?.files), handBack: nothing };
 
   const writer: Access = { ...access, admin: true, seesHidden: true };
   const defaultOwner = await defaultOwnerOf(vfs, access);

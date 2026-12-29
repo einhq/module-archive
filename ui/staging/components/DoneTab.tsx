@@ -1,6 +1,6 @@
 import type { StagingJournalEntry, StagingJournalPage, StagingUndoResult } from '@archive/staging/api';
 import { EmptyState, PageLoader, TablerIcon } from '@ein/ui/components';
-import { formatDateTime, shq } from '@ein/ui/lib';
+import { countOf, formatDateTime, shq } from '@ein/ui/lib';
 import { execCommand, notify } from '@ein/ui/signals';
 import { Alert, Anchor, Badge, Box, Button, Group, SegmentedControl, Stack, Text, Tooltip } from '@mantine/core';
 import { useCallback, useEffect, useState } from 'react';
@@ -16,6 +16,7 @@ const ENTRY_ICONS: Record<StagingJournalEntry['action'], string> = {
   file: 'photo-check',
   discard: 'trash',
   dedupe: 'copy',
+  replace: 'replace',
   edit: 'pencil',
   reject: 'circle-x',
 };
@@ -27,6 +28,10 @@ type Props = {
   onUndone: (ids: string[]) => void;
 };
 
+/** What went into the album: "12 files", "12 files and 30 from the library". */
+const movedWords = ({ files, linked = 0 }: StagingJournalEntry): string =>
+  [...(files > 0 || linked === 0 ? [countOf(files, 'file', 'files')] : []), ...(linked > 0 ? [`${linked.toLocaleString()} from the library`] : [])].join(' and ');
+
 const time = (at: string) => formatDateTime(at, { dateStyle: 'medium', timeStyle: 'short' });
 
 /** Everything decided, or only the changes of the groups (`--action edit`). */
@@ -34,7 +39,7 @@ type Shown = 'all' | 'edit';
 
 /**
  * The Done tab: what was decided in a category, newest first, a page at a time
- * (`staging journal <category>`) — what was filed and discarded, and how the groups were changed:
+ * (`staging journal <category>`) — what was filed, put in a library photo's place and discarded, and how the groups were changed:
  * split, moved between, merged, made, renamed, said to be no group — each with Undo while it can
  * be undone. **Regrouping** shows the changes of the groups alone. Its totals are those of every
  * decision not undone.
@@ -113,10 +118,10 @@ export function DoneTab({ category, onUndone }: Props) {
               <Text size='xs' c='dimmed' style={{ flexShrink: 0 }}>{time(entry.at)}</Text>
               <Box style={{ minWidth: 0 }}>
                 <Text size='sm' truncate td={entry.undoneAt ? 'line-through' : undefined}>
-                  {entry.destination && entry.action !== 'discard'
+                  {entry.destination && entry.action !== 'discard' && entry.action !== 'replace'
                     ? (
                       <>
-                        {entry.files.toLocaleString()} {entry.files === 1 ? 'file' : 'files'} →{' '}
+                        {movedWords(entry)} →{' '}
                         <Anchor
                           component='button'
                           type='button'

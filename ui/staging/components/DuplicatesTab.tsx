@@ -1,224 +1,231 @@
-import type { DuplicateKind, DuplicatePage, DuplicateSet } from '@archive/media/api';
+import type { DuplicateFolders, DuplicatePage, DuplicateSet } from '@archive/media/api';
 import type { StagingCategoryStatus } from '@archive/staging/api';
-import { Dialog, DialogActions, EmptyState, PageLoader, TablerIcon } from '@ein/ui/components';
-import { useLoadMoreSentinel } from '@ein/ui/hooks';
-import { dialogPath, execCommand, isLightboxOpen } from '@ein/ui/signals';
-import { Alert, Box, Button, Group, SegmentedControl, Stack, Text } from '@mantine/core';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { EmptyState, PageLoader, TablerIcon } from '@ein/ui/components';
+import { usePhone, useShortcutHelp } from '@ein/ui/hooks';
+import { countOf, shq } from '@ein/ui/lib';
+import { execCommand, notify } from '@ein/ui/signals';
+import { Alert, Button, Stack, Text } from '@mantine/core';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useDecisionList } from '../hooks/useDecisionList.ts';
 import type { DuplicateDecisionsHandle } from '../hooks/useDuplicateDecisions.ts';
-import { appendSets, countWord, DUPLICATE_CLASSES, type DuplicateClass, pageCommand, withoutSets } from '../lib/duplicate-sets.ts';
-import { keysAllowed, type KeyTarget } from '../lib/triage-keys.ts';
-import { CompareDialog } from './CompareDialog.tsx';
-import { DuplicateSetView } from './DuplicateSetView.tsx';
+import { usePageKeys } from '../hooks/usePageKeys.ts';
+import {
+  canKeepIn,
+  copiesLeft,
+  copiesLine,
+  type CopyRow,
+  copyRows,
+  type InboxRow,
+  type LibraryRow,
+  NO_CHOICE,
+  peekKeys,
+  removePlan,
+  removes,
+  type RowChoice,
+} from '../lib/copy-rows.ts';
+import { COPY_HELP, COPY_KEYS, type CopyAction, matchKey, placeOf } from '../lib/duplicate-keys.ts';
+import { countWord, FILE_SETS_READ, inRuns, mergeRead, namedSetsCommand } from '../lib/duplicate-sets.ts';
+import { CopiesRow } from './CopiesRow.tsx';
+import { Decided } from './DecisionRow.tsx';
+import { DecisionSection } from './DecisionSection.tsx';
+import './duplicates.css';
 
 type Props = {
-  /** What the tab lists: exact copies (Duplicates), or the same picture in other bytes (Look-alikes). */
-  kind: DuplicateKind;
-  /** The category whose files are listed and resolved. */
+  /** The category whose copies are listed and removed. */
   category: StagingCategoryStatus;
-  /** The page's decisions about the category's sets, which go on when the tab is left. */
+  /** The page's decisions about them, which go on when the tab is left. */
   decisions: DuplicateDecisionsHandle;
 };
 
-const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
+type Rows = { library: LibraryRow[]; inbox: InboxRow[]; lost: number };
+
+const idOf = (row: CopyRow) => row.id;
 
 /**
- * The Duplicates tab, the category's exact copies, or the Look-alikes tab, its pictures that are
- * another in other bytes, as `kind` says: read from the findings each staged photo carries
- * (`staging duplicates`), one class at a time — of library photos, or within this import — a page
- * of sets at a time as the list scrolls. Each set shows the file kept, why, what it would gain, and
- * the files it drops; **Remove** drops them (`staging dedupe`), at once off the list, through the
- * page's `decisions`, with Undo in the message, on Z and on the Done tab. **Compare** shows a
- * set's files side by side (`CompareDialog`), where another can be kept; **Not the same picture**
- * records that look-alikes are not (`staging separate`). **Remove all** resolves every set of the
- * class that resolves unasked — copies, and smaller versions of library photos — and undoes as
- * one; the page shows its progress, and no set is decided on meanwhile. J and K move between
- * sets, Enter removes what the one marked drops, C compares it.
+ * The Duplicates tab: the category's files that are byte for byte another one, a row per folder
+ * they lie in (`staging duplicates --by folder`), as which file of a photo is kept makes no
+ * difference and only where it lies does. Those the library has are listed by staging folder, with
+ * the albums they are in, and **Remove all** takes them all; those that lie more than once in the
+ * import by the folders they lie in, one of them chosen to keep them. A row opens to show its photos,
+ * each of which can be left out. What a row removes (`staging dedupe`) goes through the page's
+ * `decisions`: the row becomes a line saying what it did, with Undo.
  */
-export function DuplicatesTab({ kind, category, decisions }: Props) {
-  const classes = DUPLICATE_CLASSES[kind];
-  const counts = (tab: DuplicateClass) => (kind === 'exact' ? category.counts.copies : category.counts.near)[tab.where];
-  const { bulk, hidden, backlog } = decisions;
-  // Opened during a run of its own kind, the tab is on the class the run is of.
-  const [current, setCurrent] = useState<string>(() => (bulk?.tab.kind === kind ? bulk.tab : classes.find((tab) => counts(tab) > 0) ?? classes[0]).where);
-  const tab = classes.find((each) => each.where === current) ?? classes[0];
-  const [comparing, setComparing] = useState<DuplicateSet | null>(null);
+export function DuplicatesTab({ category, decisions }: Props) {
   const scope = category.path;
+  const phone = usePhone();
+  useShortcutHelp(COPY_HELP.group, COPY_HELP.entries);
+  const { open, reads, decisions: made } = decisions;
+  useEffect(() => open('exact'), [open]);
 
-  const [sets, setSets] = useState<DuplicateSet[]>([]);
-  const [cursor, setCursor] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [focus, setFocus] = useState<string | null>(null);
-  const [confirming, setConfirming] = useState(false);
-  const latest = useRef<AbortController | null>(null);
-  /** Whether the list is being read from its start. */
-  const rereading = useRef(false);
-  const { open, reading } = decisions;
-
-  /** Read the first page of the class, or the page after `after`; only the latest read is kept. */
-  const load = useCallback(async (after: string | null) => {
-    latest.current?.abort();
-    const run = new AbortController();
-    latest.current = run;
-    rereading.current = after === null;
-    const landed = after === null ? reading() : undefined;
-    setLoading(true);
-    setError(null);
-    try {
-      const page = await execCommand<DuplicatePage>(pageCommand(scope, tab, after), { signal: run.signal });
-      if (run !== latest.current) return;
-      setSets((held) => after === null ? page.sets : appendSets(held, page.sets));
-      setCursor(page.cursor);
-      landed?.();
-    } catch (err) {
-      if (run === latest.current) setError(messageOf(err));
-    } finally {
-      if (run === latest.current) {
-        rereading.current = false;
-        setLoading(false);
-      }
-    }
-  }, [scope, kind, current, reading]);
-
-  useEffect(() => {
-    setSets([]);
-    setCursor(null);
-    void load(null);
-  }, [load]);
-  useEffect(() => () => latest.current?.abort(), []);
-
-  const loadMore = useCallback(() => {
-    if (cursor !== null) void load(cursor);
-  }, [cursor, load]);
-  const sentinelRef = useLoadMoreSentinel(cursor !== null && error === null, loading, loadMore);
-
-  const visible = withoutSets(sets, hidden);
-  const setsRef = useRef(sets);
-  setsRef.current = sets;
-  // A list being read from its start may come without a set it holds now, so it holds none.
-  useEffect(
-    () => open({ kind, where: tab.where, has: (key) => !rereading.current && setsRef.current.some((set) => set.key === key), reload: () => void load(null) }),
-    [open, kind, tab.where, load],
+  const latest = useRef(made);
+  latest.current = made;
+  const { list, error, again } = useDecisionList<Rows>(
+    useCallback(async (signal) => {
+      const read = await execCommand<DuplicateFolders>(`staging duplicates ${shq(scope)} --by folder`, { signal });
+      return { ...copyRows(read), lost: read.lost };
+    }, [scope]),
+    (held, now) => {
+      const stays = (row: CopyRow) => latest.current.get(row.id)?.partial === false;
+      return { library: mergeRead(held.library, now.library, idOf, stays), inbox: mergeRead(held.inbox, now.inbox, idOf, stays), lost: now.lost };
+    },
+    reads,
   );
+  const rows = useMemo<CopyRow[]>(() => list ? [...list.library, ...list.inbox] : [], [list]);
 
-  /** Remove what a set drops, and mark the set after it. */
-  const resolve = (set: DuplicateSet, keep?: string) => {
-    const index = visible.findIndex((each) => each.key === set.key);
-    setFocus(visible[index + 1]?.key ?? visible[index - 1]?.key ?? null);
-    decisions.remove(set, keep);
+  const [choices, setChoices] = useState<ReadonlyMap<string, RowChoice>>(() => new Map());
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
+  const [current, setCurrent] = useState<string | null>(null);
+  const [repairing, setRepairing] = useState(false);
+  const photos = usePeeks(scope, rows);
+
+  const choiceOf = (row: CopyRow) => choices.get(row.id) ?? NO_CHOICE;
+  const choose = (row: CopyRow, choice: RowChoice) => setChoices((before) => new Map(before).set(row.id, choice));
+  const undecided = (row: CopyRow) => made.get(row.id)?.partial ?? true;
+  const toggle = (row: CopyRow) =>
+    setOpened((before) => {
+      const next = new Set(before);
+      if (!next.delete(row.id)) next.add(row.id);
+      return next;
+    });
+
+  /** Remove what a row removes, and put the keys on the row after it. */
+  const remove = (row: CopyRow) => {
+    const waiting = rows.filter((each) => each === row || undecided(each));
+    const at = waiting.indexOf(row);
+    if (current === row.id) setCurrent((waiting[at + 1] ?? waiting[at - 1])?.id ?? null);
+    decisions.decide(removePlan(category, row, choiceOf(row)));
   };
 
-  const startBulk = () => {
-    setConfirming(false);
-    decisions.startBulk(tab, counts(tab));
+  const repair = async () => {
+    setRepairing(true);
+    try {
+      await execCommand(`staging duplicates ${shq(scope)} --repair`);
+      again();
+    } catch (err) {
+      notify({ message: `Couldn't look for them again: ${err instanceof Error ? err.message : String(err)}`, color: 'red' });
+    } finally {
+      setRepairing(false);
+    }
   };
 
-  // J and K move between sets, Enter removes what the marked one drops, Z undoes this visit's last removal.
-  const keyRef = useRef<(event: KeyboardEvent) => void>(() => {});
-  keyRef.current = (event: KeyboardEvent) => {
-    const context = { lightboxOpen: isLightboxOpen.peek(), dialogOpen: dialogPath.peek() !== null, modalOpen: confirming || comparing !== null };
-    if (event.ctrlKey || event.metaKey || event.altKey || !keysAllowed(event.target as KeyTarget | null, context, event.key)) return;
-    const key = event.key.toLowerCase();
-    const at = visible.findIndex((set) => set.key === focus);
-    if (key === 'j' || key === 'k') {
-      const next = visible[key === 'j' ? at + 1 : Math.max(0, at - 1)];
-      if (next) setFocus(next.key);
-    } else if (event.key === 'Enter' && at >= 0 && bulk === null && (visible[at].bulk || visible[at].blocked === 'needs-review')) resolve(visible[at]);
-    else if (key === 'c' && at >= 0 && bulk === null) setComparing(visible[at]);
-    else if (key === 'z') decisions.undoLast();
-    else return;
-    event.preventDefault();
+  const act = (action: CopyAction) => {
+    if (action === 'undo') return decisions.undoLast();
+    const waiting = rows.filter(undecided);
+    const at = waiting.findIndex((row) => row.id === current);
+    if (action === 'next' || action === 'previous') {
+      const to = waiting[action === 'next' ? at + 1 : Math.max(0, at - 1)];
+      if (to) setCurrent(to.id);
+      return;
+    }
+    const row = waiting[at];
+    if (!row) return;
+    if (action === 'open') return toggle(row);
+    if (action === 'apply') {
+      if (removes(row, choiceOf(row)) > 0) remove(row);
+      return;
+    }
+    const folder = row.place === 'inbox' ? row.set.folders[placeOf(action) ?? -1] : undefined;
+    if (row.place === 'inbox' && folder && canKeepIn(row, folder)) choose(row, { ...choiceOf(row), keepIn: folder.path });
   };
+  const noDialog = useRef(false);
+  usePageKeys(!phone, (event) => matchKey(event, COPY_KEYS), act, noDialog);
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => keyRef.current(event);
-    globalThis.addEventListener('keydown', onKey);
-    return () => globalThis.removeEventListener('keydown', onKey);
-  }, []);
-  useEffect(() => {
-    if (focus === null) return;
-    document.querySelector(`[data-duplicate-set="${CSS.escape(focus)}"]`)?.scrollIntoView({ block: 'nearest' });
-  }, [focus]);
+    if (current !== null) document.querySelector(`[data-decision="${CSS.escape(current)}"]`)?.scrollIntoView({ block: 'nearest' });
+  }, [current]);
 
-  const all = counts(tab);
+  if (!list) return error ? <Alert color='red' mx='md'>{error}</Alert> : <PageLoader label='Reading the copies…' />;
+
+  const listed = new Set(rows.map(idOf));
+  /** Decisions about rows that are no longer listed: made before the tab was opened, or with nothing left of the row. */
+  const loose = [...made.values()].filter((decision) => decision.kind === 'exact' && !listed.has(decision.id));
+  if (rows.length === 0 && loose.length === 0 && list.lost === 0) {
+    return <EmptyState title='No duplicates'>A file that is byte for byte one in the library, or another in this import, is listed here.</EmptyState>;
+  }
+  const left = copiesLeft(rows.map((row) => ({ row, choice: choiceOf(row), decided: !undecided(row) })));
+
+  const removeAll = (all: CopyRow[], done: (files: number) => string) => {
+    const waiting = all.filter(undecided);
+    const files = waiting.reduce((sum, row) => sum + removes(row, choiceOf(row)), 0);
+    return { waiting, files, run: () => decisions.decideAll(waiting.map((row) => removePlan(category, row, choiceOf(row))), done) };
+  };
+  const inLibrary = removeAll(list.library, (files) => `${countWord('exact', files)} of library photos removed`);
+  const inImport = removeAll(list.inbox, (files) => `${countWord('exact', files)} removed, each photo kept in the folder chosen for it`);
+  const allButton = ({ waiting, files, run }: typeof inLibrary, primary: boolean) =>
+    waiting.length > 1 && files > 0 && (
+      <Button size='xs' w={{ base: '100%', xs: 'auto' }} variant={primary ? 'filled' : 'default'} leftSection={<TablerIcon name='trash' size={14} />} onClick={run}>
+        Remove all {files.toLocaleString()}
+      </Button>
+    );
+
+  const drawn = (row: CopyRow) => (
+    <Decided key={row.id} id={row.id} decisions={decisions}>
+      <CopiesRow
+        category={category}
+        row={row}
+        choice={choiceOf(row)}
+        onChoose={(choice) => choose(row, choice)}
+        photos={photos}
+        current={row.id === current}
+        opened={opened.has(row.id)}
+        onToggle={() => toggle(row)}
+        onRemove={() => remove(row)}
+      />
+    </Decided>
+  );
 
   return (
-    <Stack gap='md' px='md'>
-      <Group justify='space-between' gap='xs'>
-        <SegmentedControl
-          size='xs'
-          value={current}
-          onChange={setCurrent}
-          disabled={bulk?.tab.kind === kind}
-          data={classes.map((each) => ({ value: each.where, label: `${each.label} ${counts(each).toLocaleString()}` }))}
-        />
-        <Group gap='xs'>
-          {backlog > 0 && bulk === null && <Text size='xs' c='dimmed'>◌ {backlog.toLocaleString()} applying</Text>}
-          {all > 0 && bulk === null && tab.bulk && (
-            <Button
-              size='xs'
-              variant='light'
-              color='red'
-              leftSection={<TablerIcon name='trash' size={14} />}
-              onClick={() => setConfirming(true)}
-            >
-              Remove all {kind === 'exact' ? countWord(kind, all) : 'smaller versions'}…
-            </Button>
-          )}
-        </Group>
-      </Group>
-
-      {error && visible.length === 0
-        ? <Alert color='red'>{error}</Alert>
-        : loading && sets.length === 0
-        ? <PageLoader label={kind === 'exact' ? 'Reading the copies…' : 'Reading the look-alikes…'} />
-        : visible.length === 0 && cursor === null
-        ? <EmptyState title={kind === 'exact' ? 'No copies here' : 'No look-alikes here'}>{tab.empty}</EmptyState>
-        : (
-          <Stack gap='sm'>
-            {visible.map((set) => (
-              <Box key={set.key} data-duplicate-set={set.key}>
-                <DuplicateSetView
-                  set={set}
-                  focused={set.key === focus}
-                  disabled={bulk !== null}
-                  onResolve={resolve}
-                  onFocus={(each) => setFocus(each.key)}
-                  onCompare={setComparing}
-                  onSeparate={decisions.keepApart}
-                />
-              </Box>
-            ))}
-            {error && <Alert color='red'>{error}</Alert>}
-            <Box ref={sentinelRef} h={1} />
-            {loading && sets.length > 0 && <PageLoader label={kind === 'exact' ? 'Reading more copies…' : 'Reading more look-alikes…'} />}
-          </Stack>
-        )}
-
-      <Dialog opened={confirming} onClose={() => setConfirming(false)} title={`Remove all ${tab.bulk}?`} icon='trash' pattern='staging' size='sm'>
-        <Text size='sm'>
-          {kind === 'exact' ? countWord(kind, all) : 'The staged photos that are smaller versions of library photos'}{' '}
-          go to your trash, each once the file kept is filled in with what the dropped one has and it lacks. A set whose kept file is gone or that you cannot fill in is left
-          as it is{kind === 'near' ? ', and so is any that may be two shots rather than one picture twice' : ''}. One message undoes it all, and so does the Done tab.
+    <Stack gap='xl' px='md' className='mrx-decisions'>
+      <Text size='sm'>
+        {left.files > 0
+          ? (
+            <>
+              <b>{countWord('exact', left.files)}</b> {copiesLine(left)}
+            </>
+          )
+          : 'No copies left.'}
+      </Text>
+      {loose.length > 0 && <Stack gap='xs'>{loose.map(({ id }) => <Decided key={id} id={id} decisions={decisions} />)}</Stack>}
+      {list.library.length > 0 && (
+        <DecisionSection
+          title='Already in the library'
+          about='The library’s photo is always the one kept, so there is nothing to choose.'
+          action={allButton(inLibrary, true)}
+        >
+          {list.library.map(drawn)}
+        </DecisionSection>
+      )}
+      {list.inbox.length > 0 && (
+        <DecisionSection title='Twice in this import' about='Choose the folder to keep each photo in.' action={allButton(inImport, false)}>
+          {list.inbox.map(drawn)}
+        </DecisionSection>
+      )}
+      {list.lost > 0 && (
+        <Text size='sm' c='dimmed'>
+          {countOf(list.lost, 'file was a copy of a photo that has moved or gone.', 'files were copies of photos that have moved or gone.')}
+          <Button size='compact-sm' variant='subtle' ml={6} loading={repairing} onClick={() => void repair()}>
+            Look for {list.lost === 1 ? 'its original' : 'their originals'} again
+          </Button>
         </Text>
-        <DialogActions>
-          <Button variant='default' onClick={() => setConfirming(false)}>Cancel</Button>
-          <Button color='red' onClick={startBulk}>Remove {kind === 'exact' ? countWord(kind, all) : 'them'}</Button>
-        </DialogActions>
-      </Dialog>
-
-      <CompareDialog
-        set={comparing}
-        onClose={() => setComparing(null)}
-        onResolve={(set, keep) => {
-          setComparing(null);
-          resolve(set, keep === set.keep ? undefined : keep);
-        }}
-        onSeparate={(set) => {
-          setComparing(null);
-          decisions.keepApart(set);
-        }}
-      />
+      )}
+      {error && <Alert color='red'>{error}</Alert>}
     </Stack>
   );
+}
+
+/** The photos that stand for the rows while they are closed, by key, read once each. */
+function usePeeks(scope: string, rows: readonly CopyRow[]): ReadonlyMap<string, DuplicateSet> {
+  const [photos, setPhotos] = useState<ReadonlyMap<string, DuplicateSet>>(() => new Map());
+  const asked = useRef(new Set<string>());
+  useEffect(() => {
+    const wanted = [...new Set(rows.flatMap(peekKeys))].filter((key) => !asked.current.has(key));
+    for (const keys of inRuns(wanted, FILE_SETS_READ)) {
+      for (const key of keys) asked.current.add(key);
+      // Without them a row only lacks its pictures.
+      execCommand<DuplicatePage>(namedSetsCommand(scope, keys)).then(
+        (page) => setPhotos((held) => new Map([...held, ...page.sets.map((set) => [set.key, set] as const)])),
+        () => {},
+      );
+    }
+  }, [scope, rows]);
+  return photos;
 }

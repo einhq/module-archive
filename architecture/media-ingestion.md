@@ -78,6 +78,9 @@ waits for rather than by a shared DAG:
    bridge announces `staging.sidecars.arrived` for the folder when an unpaired sidecar's bytes land
    or it is moved in, when a media file lands where one waits (asked with a one-row query, kept ten
    seconds), and when a directory is moved into a category, in every category. The pipeline coalesces a folder's facts behind a 30-second hold.
+   Of a Google Photos album's folder it also notes which photos the album holds
+   ([takeout-albums.ts](../lib/staging/takeout-albums.ts)), since a cleanup of copies may leave
+   them in the year's folder alone ([staging.md](staging.md)).
 
    **The organizer.** The bridge announces `staging.category.changed` for a category's directory
    whenever a staged file in it is created, deleted, moved or updated in what grouping reads (its
@@ -936,11 +939,18 @@ write, so two twins checked at once cannot overwrite each other's result.
   size). A recording has no index: it is compared with the 200 recordings nearest it in length of
   at most 2,000 within the lengths it may have (off the mimetype index, its `duration` filtered
   there), each chromaprint read once (`chromaprintsOf`), and one without a known length only with
-  those a caller names. Each is verified by `@archive/media/near-duplicates`: a picture is near another when their
-  SSCD cosine is at least 0.75 — a re-encode, a downscale or a mild crop — unless they are two shots:
-  capture times from one kind of clock a second or more apart, or one size from one camera in one
-  second with sub-second times (`SubSecTimeOriginal`, read from the exif node for those pairs
-  only) that differ, or without them less alike than a re-save (0.95). A video is near another when
+  those a caller names. Each is verified by `@archive/media/near-duplicates`: a picture is near another when it is
+  the same picture scaled down or compressed again. Their SSCD cosine is at least 0.95, which every
+  copy of 960 pixels or more reached of 30 pictures measured (EIN-2617), but likeness is not enough,
+  since the next frame of a burst and an edit of the colours score as high. They must also have one shape, neither
+  be an edit of the other (by its name, or at one size by its `Software`), have as many frames (an
+  animation is near no still), and not be timed at two moments by one kind of clock: a second or
+  more apart, or in one second at two fractions of it (`SubSecTimeOriginal`). And something must
+  say that one is a version of the other: fewer pixels, no capture time, or one capture, which is
+  one second with one fraction or one name. The clock is the camera's own reading (`when.device`),
+  whatever source `takenAtSource` names, since a Takeout's instant or a GPS fix may have decided the
+  time of either. All of this is read from the exif nodes of the files alike enough, and of no
+  others. A peer shown to be one capture is marked `capture` in the finding. A video is near another when
   three in four of its keyframes match one of the other's at 0.80 and they last as long, and a
   recording when their chromaprints, aligned, are at least 0.70 alike and they last as long;
   neither when they were timed a second or more apart by one kind of clock. A candidate counts when it is a media original in the library or staged in the same inbox, readable
@@ -965,7 +975,10 @@ write, so two twins checked at once cannot overwrite each other's result.
   changed or whose original is gone, unreadable or other bytes is decided again, and a look-alike's
   file whose peers are not all in the library or the inbox any more is checked again.
   `staging duplicates --refresh` announces the staged media whose finding is missing or stale
-  (`withPrints` counts those with fingerprints).
+  (`withPrints` counts those with fingerprints). When the rules themselves change, the findings
+  they made are checked again by `look-alike-repair --apply`, declared as the repair `look-alikes`:
+  every finding with peers and every hub, in every inbox, and no other file, as the rules it is for
+  only take fewer files for one picture.
 - **Before an upload**, `duplicates --checksum <sha256>…` names the media originals carrying each
   checksum that the caller reads in the library or their own inbox, so a client can skip a file.
 
@@ -973,9 +986,13 @@ The findings are read through archive's `duplicate_found` index over `duplicate.
 and `.where`, partial on `kind`, so markers and trashed forms are not in it.
 `@archive/staging/duplicate-read` pages one class at a time off it — exact copies of library
 photos, exact copies within the inbox, look-alikes of library photos, look-alikes within the inbox
-— in node-id order (a near set is anchored at its smallest-id staged member of the class that its
-look-alikes list back, so a chain shows one set at a time; a suggested group is read whole, its
-members' sets at once) (within a
+— in node-id order. A near set is the staged files that list each other, one through another, with
+every library file they list, read outward a batch at a time for all the rows of a page; it is
+anchored at its smallest-id staged file of the class in the folder read, so a series alike in a
+chain is one set. Resolving it drops only the files alike to the one kept (`decideNearSet`), and it
+is flagged `several-originals` when one of those is as likely a version of another file that stays.
+`staging separate --mutual` keeps them all, recording every pair at once. A suggested group is read
+whole, its members' sets at once (within a
 category or folder by `within`; for a whole inbox straight off the index), builds the sets of a
 batch of copies from one `sha256 in` lookup (which PostgreSQL reads as an indexed lookup per
 checksum, so the plan never depends on how many), and answers a set on the page of its first copy

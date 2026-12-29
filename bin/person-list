@@ -2,19 +2,20 @@
 /**
  * person-list — the named people, each with how many files of the library show or let you hear them.
  *
- * One listing of `/people` and the aggregates of `picturesByPerson`, so the answer costs the
- * same for a handful of people as for thousands. `--sort count` puts the most pictured first;
- * `--sort name` (the default) is alphabetical, with placeholder names (`? Surname`, someone known
- * only from a family record) after everyone with a real first name.
+ * One listing of `/people`, one read of their covers and the aggregates of `picturesByPerson`, so the
+ * answer costs the same for a handful of people as for thousands. `--sort count` puts the most pictured first;
+ * `--sort name` (the default) is alphabetical, as the archive's language (`CFG_LANGUAGE`) orders names,
+ * with placeholder names (`? Surname`, someone known only from a family record) after everyone with a
+ * real first name.
  *
  * `--sort family` is the People page's: the reader and their close family (`closeFamily`), then the
  * others by name, or everyone by name when the reader's account names no person. What each is to
- * the reader is said in the archive's language (`CFG_LANGUAGE`). It counts no files, which reads
- * every face in the library, unless `--min` asks.
+ * the reader is said in that language. It counts no files, which reads every face in the library,
+ * unless `--min` asks.
  */
 import { PEOPLE_ROOT } from '@archive/paths';
 import type { CmdReturn, Command } from '@ein/client';
-import { collectUnknownFlags, parseArgs, readSettings, reportUnknownFlags } from '@ein/client';
+import { collectUnknownFlags, coverPaths, parseArgs, readSettings, reportUnknownFlags } from '@ein/client';
 import { USERS_PATH } from '@ein/paths';
 import type { PersonListEntry } from '@archive/people/api';
 import { type PersonAttrs, picturesByPerson } from '@archive/people/person';
@@ -27,7 +28,11 @@ const string = (value: unknown): string | undefined => typeof value === 'string'
 /** A name that stands in for an unknown first name. */
 const placeholder = (name: string): boolean => name.startsWith('?');
 
-const byName = (a: PersonListEntry, b: PersonListEntry): number => Number(placeholder(a.name)) - Number(placeholder(b.name)) || a.name.localeCompare(b.name);
+/** By name as `language` orders names, the placeholders last. */
+const byNameIn = (language: Lang) => {
+  const { compare } = new Intl.Collator(language);
+  return (a: PersonListEntry, b: PersonListEntry): number => Number(placeholder(a.name)) - Number(placeholder(b.name)) || compare(a.name, b.name);
+};
 
 /** What an entry is made of, and the gender a relation is named by: a listing of these alone costs no counting. */
 const ATTRS = ['name', 'fullname', 'birthname', 'born', 'died', 'bornQualifier', 'diedQualifier', 'gender'];
@@ -40,12 +45,11 @@ const readersPerson = async (cmd: Command): Promise<string | undefined> => {
 };
 
 /** `people`, by name as they are, with the reader and their close family first and named as such. */
-const familyFirst = async (cmd: Command, people: PersonListEntry[], children: { name: string; node: { attrs: PersonAttrs } }[]): Promise<PersonListEntry[]> => {
+const familyFirst = async (cmd: Command, people: PersonListEntry[], children: { name: string; node: { attrs: PersonAttrs } }[], lang: Lang): Promise<PersonListEntry[]> => {
   const byPath = new Map(people.map((person) => [person.path, person]));
   const reader = await readersPerson(cmd);
   if (!reader || !byPath.has(reader)) return people;
 
-  const lang: Lang = (await readSettings(cmd, cmd.access, { user: false })).CFG_LANGUAGE === 'sv' ? 'sv' : 'en';
   const you = lang === 'sv' ? 'du' : 'you';
   const ctx = makeCtx(cmd.sys.vfs, cmd.access);
   for (const { name, node } of children) ctx.genderCache.set(`${PEOPLE_ROOT}/${name}`, node.attrs.gender ?? 'unknown');
@@ -76,10 +80,17 @@ const personList = async (cmd: Command): CmdReturn => {
 
   try {
     const [children, pictures] = await Promise.all([
-      cmd.sys.vfs.children<PersonAttrs>(cmd.access, PEOPLE_ROOT, { types: ['person'], attrs: ATTRS }),
+      cmd.sys.vfs.children<PersonAttrs>(cmd.access, PEOPLE_ROOT, { types: ['person'], attrs: ATTRS, childLinks: true }),
       sort === 'family' && min === 0 ? undefined : picturesByPerson(cmd),
     ]);
+    const covers = await coverPaths(
+      cmd.sys.vfs,
+      cmd.access,
+      children.map((entry) => ({ path: `${PEOPLE_ROOT}/${entry.name}`, id: entry.node.id, children: entry.children ?? [] })),
+    );
 
+    const lang: Lang = (await readSettings(cmd, cmd.access, { user: false })).CFG_LANGUAGE === 'sv' ? 'sv' : 'en';
+    const byName = byNameIn(lang);
     const people = children
       .map((entry): PersonListEntry => {
         const attrs = entry.node.attrs;
@@ -93,12 +104,13 @@ const personList = async (cmd: Command): CmdReturn => {
           died: string(attrs.died),
           ...lifeQualifiers(attrs),
           ...(pictures ? { pictures: pictures.get(entry.node.id) ?? 0 } : {}),
+          cover: covers.get(`${PEOPLE_ROOT}/${entry.name}`),
         };
       })
       .filter((person) => (person.pictures ?? 0) >= min)
       .toSorted(sort === 'count' ? (a, b) => b.pictures! - a.pictures! || byName(a, b) : byName);
 
-    const listed = sort === 'family' ? await familyFirst(cmd, people, children) : people;
+    const listed = sort === 'family' ? await familyFirst(cmd, people, children, lang) : people;
     const answer = limit === undefined ? listed : listed.slice(0, limit);
 
     if (cmd.json) {
@@ -128,7 +140,7 @@ personList.spec = {
     { name: 'limit', type: 'number' as const, description: 'at most this many people' },
     { name: 'min', type: 'number' as const, description: 'only people in at least this many files' },
   ],
-  returns: 'the named people with the number of files each is in, as JSON (PersonListEntry[]).',
+  returns: 'the named people with the number of files each is in and where their portrait is, as JSON (PersonListEntry[]).',
 };
 
 export default personList;

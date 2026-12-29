@@ -44,11 +44,15 @@ export function leftOf(answer: unknown): string[] {
 
 const count = (value: number, one: string, many: string) => `${value.toLocaleString('en')} ${value === 1 ? one : many}`;
 
+/** What a run decides on, in words: one, and several. */
+export type Noun = { one: string; many: string };
+export const GROUPS: Noun = { one: 'group', many: 'groups' };
+
 /** How far a run has come: "Filing 1,840 of 9,830 photos · 37 of 214 groups". */
-export function progressLine(verb: string, done: { groups: number; files: number }, total: { groups: number; files: number }): string {
+export function progressLine(verb: string, done: { groups: number; files: number }, total: { groups: number; files: number }, noun = GROUPS): string {
   const parts = [];
   if (total.files > 0) parts.push(`${done.files.toLocaleString('en')} of ${count(total.files, 'photo', 'photos')}`);
-  if (total.groups > 0) parts.push(`${done.groups.toLocaleString('en')} of ${count(total.groups, 'group', 'groups')}`);
+  if (total.groups > 0) parts.push(`${done.groups.toLocaleString('en')} of ${count(total.groups, noun.one, noun.many)}`);
   return `${verb} ${parts.join(' · ')}`;
 }
 

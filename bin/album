@@ -1,7 +1,7 @@
 #!ts
 import { basename, dirname, join, resolve } from '@std/path';
-import type { CmdReturn, Command, Node, NodeChildEntry } from '@ein/client';
-import { collectUnknownFlags, matchLinkAccess, NodeAccessDeniedError, NodeNotFoundError, parseArgs, reportUnknownFlags, shq } from '@ein/client';
+import type { CmdReturn, Command, Node, NodeChild, NodeChildEntry } from '@ein/client';
+import { collectUnknownFlags, coverPaths, matchLinkAccess, NodeAccessDeniedError, NodeNotFoundError, parseArgs, reportUnknownFlags, shq } from '@ein/client';
 import { albumAbove, albumMembers } from '@archive/media/album-members';
 import { ACCESS_CHOICES, completeAlbum, createAlbum, type NewAlbum, settleAlbum } from '@archive/media/new-album';
 import { NEXT_LINK_NAME, NON_MEMBER_LINK_NAMES, PREVIOUS_LINK_NAME } from '@archive/media/types';
@@ -19,10 +19,11 @@ import type {
 } from '@archive/media/api';
 import { followName, freePathFor, isTaken } from '@archive/rename';
 import type { StagingAlbumRef } from '@archive/staging/api';
+import { takeName } from '@archive/media/free-name';
 import { leavesStaging } from '@archive/staging';
 import { isStagedPath } from '@archive/staging/paths';
-import { fileStagedMany, freeName } from '@archive/staging/file';
-import { type AlbumStep, recordFiled } from '@archive/staging/ownership';
+import { assertNoLinks, fileStagedMany } from '@archive/staging/file';
+import { type AlbumStep, recordFiled, recordMade } from '@archive/staging/ownership';
 import { undoNewAlbum } from '@archive/staging/undo-album';
 import { takenNames } from '@archive/sources';
 import { idsAt } from '@archive/staging/nodes-at';
@@ -210,7 +211,7 @@ const listItem = (
   path: string,
   node: { props: { modtime?: { timestamp: number } }; attrs: AlbumListAttrs },
   hasFilesDir: boolean,
-  itemCount: number,
+  itemCount: number | undefined,
   refs: ReadonlyMap<string, StagingAlbumRef>,
 ): AlbumListItem => {
   const attrs = node.attrs;
@@ -257,15 +258,19 @@ const readableIds = async (cmd: Command, ids: string[]): Promise<{ readable: Set
 /**
  * Whether each album keeps its media in `files/`, and how many members it has as the reader sees
  * them: its children and those of its `files/` that are neither the cover, a series link, a dot
- * name nor `files/` itself, from two batched child-edge reads, counting only those the reader may
+ * name nor `files/` itself, from the albums' child edges (`childLinks`) and one batched read of those
+ * of their `files/`, counting only those the reader may
  * read and, of a link, only one whose target the reader may read too — a link is open to everyone,
  * the hidden media it may point at is not. Only the links are read, to find their targets. So a
  * document or a folder an album holds counts as well, which the card's own count
  * (`useAlbumCover`) leaves out.
  */
-const albumLayouts = async (cmd: Command, albums: { id: string; path: string }[]): Promise<Map<string, { hasFilesDir: boolean; itemCount: number }>> => {
+const albumLayouts = async (
+  cmd: Command,
+  albums: { id: string; path: string }[],
+  childLinks: ReadonlyMap<string, NodeChild[]>,
+): Promise<Map<string, { hasFilesDir: boolean; itemCount: number }>> => {
   const vfs = cmd.sys.vfs;
-  const childLinks = await vfs.getChildLinksByIds(cmd.access, albums.map((album) => album.id));
   const filesDirs = new Map<string, string>();
   for (const [id, children] of childLinks) {
     const files = children.find((child) => child.name === FILES_DIR_NAME);
@@ -361,10 +366,12 @@ const albumInfo = async (cmd: Command, paths: string[]): Promise<number> => {
   }
 
   const found = reads.filter((read): read is Read => read !== null);
-  const layouts = await albumLayouts(cmd, found.map((read) => ({ id: read.node.id, path: read.path })));
+  const childLinks = await cmd.sys.vfs.getChildLinksByIds(cmd.access, found.map((read) => read.node.id));
+  const layouts = await albumLayouts(cmd, found.map((read) => ({ id: read.node.id, path: read.path })), childLinks);
   const refs = await matchRefs(cmd, found.map((read) => read.node.attrs));
   const albums = found.map((read): AlbumInfo => ({
-    ...listItem(basename(read.path), read.path, read.node, layouts.get(read.node.id)?.hasFilesDir ?? false, layouts.get(read.node.id)?.itemCount ?? 0, refs),
+    ...listItem(basename(read.path), read.path, read.node, layouts.get(read.node.id)?.hasFilesDir ?? false, undefined, refs),
+    itemCount: layouts.get(read.node.id)?.itemCount ?? 0,
     id: read.node.id,
     coverPhoto: read.coverPhoto,
     previous: read.previous,
@@ -393,12 +400,13 @@ const albumInfo = async (cmd: Command, paths: string[]): Promise<number> => {
 
 /**
  * A page of the albums and directories under `path`, as the albums grid and the staging stream
- * show them (`listItem`): each one's own metadata, whether its media sits in a `files/` child and
- * how many members it has, rather than every node property and every child's edges. Paged through
+ * show them (`listItem`): each one's own metadata, whether its media sits in a `files/` child, how
+ * many members it has and where its cover is, rather than every node property and every child's edges. Paged through
  * the store in its name order, after `--cursor`; dot names are left out, so a page is read on past
- * them until it is full. Whether an album has `files/` and its member count come from batched
- * child-edge reads for the whole page (`albumLayouts`), and the albums its suggested albums are
- * matched to from one more.
+ * them until it is full. Whether an album has `files/`, its cover and its member count come from batched
+ * reads for the whole page (`albumLayouts`), and the albums its suggested albums are
+ * matched to from one more. With `--uncounted` the member counts are left out: they are what takes
+ * the time, since every member of every album is looked at.
  */
 const albumList = async (cmd: Command, path: string, flags: Record<string, unknown>): Promise<number> => {
   const requested = parseInt(flags.limit as string) || LIST_PAGE_SIZE;
@@ -413,12 +421,25 @@ const albumList = async (cmd: Command, path: string, flags: Record<string, unkno
     after = read[read.length - 1].name;
   }
   const selected = listed.slice(0, limit);
-  const layouts = await albumLayouts(cmd, selected.map((entry) => ({ id: entry.node.id, path: join(path, entry.name) })));
+  const albums = selected.map((entry) => ({ id: entry.node.id, path: join(path, entry.name) }));
+  const childLinks = await cmd.sys.vfs.getChildLinksByIds(cmd.access, albums.map((album) => album.id));
+  const [layouts, covers] = await Promise.all([
+    flags.uncounted ? undefined : albumLayouts(cmd, albums, childLinks),
+    coverPaths(cmd.sys.vfs, cmd.access, albums.map((album) => ({ ...album, children: childLinks.get(album.id) ?? [] }))),
+  ]);
   const refs = await matchRefs(cmd, selected.map((entry) => entry.node.attrs));
 
-  const items = selected.map((entry) =>
-    listItem(entry.name, join(path, entry.name), entry.node, layouts.get(entry.node.id)?.hasFilesDir ?? false, layouts.get(entry.node.id)?.itemCount ?? 0, refs)
-  );
+  const items = selected.map((entry, index): AlbumListItem => ({
+    ...listItem(
+      entry.name,
+      albums[index].path,
+      entry.node,
+      childLinks.get(entry.node.id)?.some((child) => child.name === FILES_DIR_NAME) ?? false,
+      layouts && (layouts.get(entry.node.id)?.itemCount ?? 0),
+      refs,
+    ),
+    cover: covers.get(albums[index].path),
+  }));
   const nextCursor = listed.length > limit ? selected[selected.length - 1].name : null;
 
   if (cmd.json) {
@@ -505,7 +526,7 @@ const albumSet = async (cmd: Command, path: string, key: string, value: string):
  * Put files in an album, where it keeps its members (the album itself, or an imported album's
  * `files/`). A file is linked there, except a staged one going to an album outside staging, which
  * is filed there and shared as the album is (`fileStagedMany`, all of them in one go, journaled so
- * `staging undo` puts them back). A file the album already holds or links is left alone. With
+ * `staging undo` puts them back); a staged link is refused (`assertNoLinks`). A file the album already holds or links is left alone. With
  * `create`, an album that is not there is made first (`albumFor`), titled `name`, with the
  * access `access` asks for, and handed to its default owner once the files are in; what was filed there
  * stays its uploader's. The span is refreshed at once, since a member arriving in `files/` raises no membership
@@ -517,6 +538,8 @@ const albumAdd = async (cmd: Command, wanted: string, files: string[], flags: Re
     return 1;
   }
   const targets = [...new Set(files.map((file) => resolve(cmd.cwd, file)))];
+  // Before the album is made, and before a link that leads nowhere is said to be missing.
+  await assertNoLinks(cmd.sys.vfs, cmd.access, targets.filter((target) => leavesStaging(target, resolve(cmd.cwd, wanted))));
   const ids = new Set<string>();
   for (const target of targets) ids.add((await cmd.sys.vfs.get(cmd.access, target)).id);
   const linked = new Set(targets);
@@ -524,18 +547,8 @@ const albumAdd = async (cmd: Command, wanted: string, files: string[], flags: Re
 
   const { path, made } = await albumFor(cmd, wanted, flags);
   const fill = () => addTo(cmd, path, targets, made !== undefined, journal);
-  // What the caller put in the new album is what lets them undo it: the staged files they filed, their
-  // own alone, are given back to them, and the rest stays whose it is.
-  const record = async (album: string) => {
-    const children = await cmd.sys.vfs.children(cmd.access, path);
-    const isFiled = (node: Node) => ids.has(node.id) && node.type === 'file' && node.props.uid === cmd.access.uid;
-    const isLinked = ({ softlink, uid }: Node['props']) => softlink !== undefined && linked.has(softlink) && uid === cmd.access.uid;
-    const placed = children.filter(({ node }) => (ids.has(node.id) && !isFiled(node)) || isLinked(node.props));
-    await recordFiled(cmd, album, children.filter(({ node }) => isFiled(node)).map(({ node }) => node.id), {
-      placed: placed.map(({ name, node }) => ({ id: node.id, name, uid: node.props.uid, ...(ids.has(node.id) ? {} : { link: true as const }) })),
-      journal,
-    });
-  };
+  // What the caller put in the new album is what lets them undo it.
+  const record = (album: string) => recordMade(cmd, { id: album, path }, { ids, linked, journal });
   const result = made ? await filling(cmd, made, fill, record) : await fill();
 
   if (cmd.json) {
@@ -570,8 +583,7 @@ const addTo = async (cmd: Command, path: string, targets: string[], created: boo
       staged.push(target);
       continue;
     }
-    const name = freeName(basename(target), used);
-    used.add(name);
+    const name = takeName(basename(target), used);
     await cmd.sys.vfs.create(cmd.access, NODE_TYPE_SOFTLINK, containerPath, name, {
       props: { uid: cmd.access.uid, gid: cmd.access.gid, mode: 0o777, softlink: target },
     });
@@ -684,9 +696,7 @@ const moveTo = async (cmd: Command, path: string, sources: string[], nodes: Node
         held.delete(picture);
         replaced = { link: holding.path, target: picture };
       }
-      const name = freeName(basename(source), used);
-      used.add(name);
-      moves.push({ from: source, to: join(containerPath, name), replaced });
+      moves.push({ from: source, to: join(containerPath, takeName(basename(source), used)), replaced });
     } catch (error) {
       result.failed.push({ path: source, error: error instanceof Error ? error.message : String(error) });
     }
@@ -738,7 +748,7 @@ const album = async (cmd: Command): CmdReturn => {
   const unknown: string[] = [];
   const flags = parseArgs(cmd.args, {
     string: ['name', 'description', 'cover', 'limit', 'cursor', 'access'],
-    boolean: ['create'],
+    boolean: ['create', 'uncounted'],
     unknown: collectUnknownFlags(unknown),
   });
 
@@ -818,6 +828,7 @@ album.spec = {
     { name: 'cover', type: 'string' as const, description: 'cover media path (create)' },
     { name: 'limit', type: 'string' as const, description: `albums per list page (max ${LIST_MAX_PAGE_SIZE})` },
     { name: 'cursor', type: 'string' as const, description: "list: the last name of the page before (pages are in the store's name order)" },
+    { name: 'uncounted', type: 'bool' as const, description: 'list: leave out how many members each album has, which is quicker' },
   ],
   examples: [
     'album info /archive/albums/Exempelalbum_2019',

@@ -29,6 +29,7 @@ import type { AttrCondition, NodeQueryEntry, NodeType } from '@ein/client';
 import type { Command } from '@ein/client';
 import { unlistedRoots } from '@ein/client';
 import type { DatedMedia, DayInHistory } from './api.ts';
+import { albumOfEach } from './album-members.ts';
 
 const NODE_TYPE_FILE: NodeType = 'file';
 
@@ -65,6 +66,8 @@ type OnThisDayOptions = {
   years: number;
   /** How many pictures to keep per year. */
   perYear: number;
+  /** Say each picture's description and album too. */
+  captions?: boolean;
 };
 
 const utc = (date: string): number => Date.parse(`${date}T00:00:00Z`);
@@ -120,7 +123,7 @@ export const datedMediaOf = (row: NodeQueryEntry, fallback: string): DatedMedia 
   };
 };
 
-const mediaOn = async (cmd: Command, date: string, limit: number, notWithin: string[]): Promise<DatedMedia[]> => {
+const mediaOn = async (cmd: Command, date: string, limit: number, notWithin: string[], captions: boolean): Promise<DatedMedia[]> => {
   const nextDay = new Date(utc(date) + MS_PER_DAY).toISOString().slice(0, 10);
 
   const rows = await cmd.sys.vfs.query(cmd.access, {
@@ -135,7 +138,10 @@ const mediaOn = async (cmd: Command, date: string, limit: number, notWithin: str
     limit,
   });
 
-  return rows.map((row) => datedMediaOf(row, `${date}T00:00:00Z`));
+  return rows.map((row) => {
+    const description = captions ? attrString(row.node.attrs as Record<string, unknown>, 'description') : undefined;
+    return { ...datedMediaOf(row, `${date}T00:00:00Z`), ...(description ? { description } : {}) };
+  });
 };
 
 export const onThisDay = async (cmd: Command, opts: OnThisDayOptions): Promise<DayInHistory> => {
@@ -155,11 +161,23 @@ export const onThisDay = async (cmd: Command, opts: OnThisDayOptions): Promise<D
   const years: DayInHistory['years'] = [];
   for (let at = 0; at < probed.length && years.length < opts.years; at += PROBES_AT_ONCE) {
     const batch = probed.slice(at, at + PROBES_AT_ONCE);
-    const found = await Promise.all(batch.map((year) => mediaOn(cmd, `${year}-${monthDay}`, opts.perYear, notWithin)));
+    const found = await Promise.all(batch.map((year) => mediaOn(cmd, `${year}-${monthDay}`, opts.perYear, notWithin, opts.captions === true)));
     batch.forEach((year, i) => {
       if (found[i].length > 0) years.push({ year, items: found[i] });
     });
   }
 
-  return { monthDay, years: years.slice(0, opts.years) };
+  const kept = years.slice(0, opts.years);
+  if (!opts.captions) return { monthDay, years: kept };
+  const albums = await albumOfEach(cmd, kept.flatMap((year) => year.items.map((item) => item.path)));
+  return {
+    monthDay,
+    years: kept.map(({ year, items }) => ({
+      year,
+      items: items.map((item) => {
+        const album = albums.get(item.path);
+        return album ? { ...item, album } : item;
+      }),
+    })),
+  };
 };

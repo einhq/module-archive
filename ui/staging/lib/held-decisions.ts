@@ -1,17 +1,14 @@
 /**
- * The decisions about one category's duplicate sets (`createDuplicateDecisions`), held apart from
- * the category's page: leaving the page during a bulk run hands the run to a progress message with
- * Stop, and coming back takes it over again. Pure: the hook `useDuplicateDecisions` keeps one per
- * category.
+ * The decisions about one category's copies and look-alikes (`createDuplicateDecisions`), held
+ * apart from the category's page: what waits or runs while no open tab lists it is followed by one
+ * progress message, with Stop. Pure: the hook `useDuplicateDecisions` keeps one per category.
  */
 import { createDuplicateDecisions, type DuplicateDecisionHost, type DuplicateDecisions, type DuplicateDecisionState } from './duplicate-decisions.ts';
-import { bulkLine, bulkPercent } from './duplicate-sets.ts';
 
 /** What a progress message says and offers; `action: null` takes its button away. */
 type Progress = { message: string; progress: number; action?: { label: string; onClick: () => void } | null };
 
-type HeldDecisionsHost = Pick<DuplicateDecisionHost, 'scope' | 'exec' | 'say' | 'changed'> & {
-  queue: DuplicateDecisionHost['queue'] & { backlog: () => number };
+type HeldDecisionsHost = Omit<DuplicateDecisionHost, 'update'> & {
   /** Raise a progress message. */
   progress: (progress: Progress & { action: { label: string; onClick: () => void } }) => { update: (change: Progress) => void; dismiss: () => void };
 };
@@ -21,40 +18,28 @@ export type HeldDecisions = {
   state: () => DuplicateDecisionState;
   /** Be told whenever the state is another; returns the unsubscribe. */
   subscribe: (listener: () => void) => () => void;
-  /**
-   * The category's page is on screen; returns how to say it was left. It is the same visit as the
-   * last when something is still waiting or running.
-   */
-  visit: () => () => void;
 };
 
-export function holdDecisions({ scope, queue, exec, say, changed, progress }: HeldDecisionsHost): HeldDecisions {
-  let state: DuplicateDecisionState = { bulk: null, hidden: new Set() };
+export function holdDecisions({ progress, ...host }: HeldDecisionsHost): HeldDecisions {
+  let state: DuplicateDecisionState = { decisions: new Map(), away: null, reads: 0 };
   const listeners = new Set<() => void>();
-  /** The visit whose page is on screen. */
-  let page: symbol | null = null;
-  /** The message that follows the run while no page does. */
   let message: ReturnType<HeldDecisionsHost['progress']> | null = null;
 
   const follow = () => {
-    const { bulk } = state;
-    if (page || !bulk) {
+    const { away } = state;
+    if (!away) {
       message?.dismiss();
       message = null;
       return;
     }
-    const says = { message: bulkLine(bulk), progress: bulkPercent(bulk.dropped, bulk.remaining) / 100 };
-    if (!message) message = progress({ ...says, action: { label: 'Stop', onClick: () => decisions.stopBulk() } });
-    if (bulk.stopping) message.update({ ...says, message: `${says.message} · stopping…`, action: null });
-    else message.update(says);
+    const line = `Removing ${away.what}: ${away.dropped.toLocaleString()} of ${away.files.toLocaleString()}`;
+    const says = { message: line, progress: away.dropped / away.files };
+    message ??= progress({ ...says, action: { label: 'Stop', onClick: () => decisions.stopAll() } });
+    message.update(away.stopping ? { ...says, message: `${line}, stopping…`, action: null } : says);
   };
 
   const decisions = createDuplicateDecisions({
-    scope,
-    queue,
-    exec,
-    say,
-    changed,
+    ...host,
     update: (next) => {
       state = next;
       follow();
@@ -68,18 +53,6 @@ export function holdDecisions({ scope, queue, exec, say, changed, progress }: He
     subscribe: (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
-    },
-    visit: () => {
-      if (queue.backlog() === 0) decisions.newVisit();
-      const visit = Symbol();
-      page = visit;
-      follow();
-      return () => {
-        // The next visit may have begun already.
-        if (page !== visit) return;
-        page = null;
-        follow();
-      };
     },
   };
 }

@@ -1,13 +1,9 @@
 import { assertEquals } from '@std/assert';
-import { compareByDate, dateKeyOf, facetsFromItems, indexAtDate, sectionsForItems } from '../album-facets.ts';
+import { byDate, dateKeyOf, facetsFromItems, indexAtDate, sectionsForItems } from '../album-facets.ts';
 
-Deno.test('a date comes from timeStart, and falls back to modtime', () => {
+Deno.test('a date comes from timeStart, and what is no date is none', () => {
   assertEquals(dateKeyOf({ timeStart: '2021-07-04T09:00:00Z' }), '2021-07-04');
-  assertEquals(dateKeyOf({ modtime: Date.UTC(2019, 2, 9) }), '2019-03-09');
-  // timeStart wins when both are there.
-  assertEquals(dateKeyOf({ timeStart: '2021-07-04T09:00:00Z', modtime: Date.UTC(2019, 2, 9) }), '2021-07-04');
-  // Unparseable falls through to modtime rather than producing a bad key.
-  assertEquals(dateKeyOf({ timeStart: 'not a date', modtime: Date.UTC(2019, 2, 9) }), '2019-03-09');
+  assertEquals(dateKeyOf({ timeStart: 'not a date' }), undefined);
   assertEquals(dateKeyOf({}), undefined);
 });
 
@@ -21,7 +17,7 @@ Deno.test('a date is the one written, at the precision it was written with', () 
   // A partial date gains no day or month.
   assertEquals(dateKeyOf({ timeStart: '1975-06' }), '1975-06');
   assertEquals(dateKeyOf({ timeStart: '1975' }), '1975');
-  assertEquals(dateKeyOf({ timeStart: '19750', modtime: Date.UTC(2019, 2, 9) }), '2019-03-09');
+  assertEquals(dateKeyOf({ timeStart: '19750' }), undefined);
 });
 
 Deno.test('facets count years, months and days, ascending', () => {
@@ -46,7 +42,7 @@ Deno.test('a partial date counts in its year and month, not in a day', () => {
   assertEquals(facets.days, [{ key: '1975-06-14', count: 1 }]);
 });
 
-Deno.test('date order follows the written date, partial dates first', () => {
+Deno.test('date order follows the written date, and undated is last either way', () => {
   const items = [
     { timeStart: '1975-06-14T12:00:00' },
     { timeStart: '1975-06' },
@@ -57,14 +53,9 @@ Deno.test('date order follows the written date, partial dates first', () => {
     { timeStart: '1975-06-13T23:30:00-05:00' },
   ];
 
-  assertEquals(items.toSorted(compareByDate).map((item) => item.timeStart), [
-    undefined,
-    '1975',
-    '1975-06',
-    '1975-06-13T23:30:00-05:00',
-    '1975-06-14T08:00:00',
-    '1975-06-14T12:00:00',
-  ]);
+  const oldest = ['1975', '1975-06', '1975-06-13T23:30:00-05:00', '1975-06-14T08:00:00', '1975-06-14T12:00:00'];
+  assertEquals(items.toSorted(byDate('oldest')).map((item) => item.timeStart), [...oldest, undefined]);
+  assertEquals(items.toSorted(byDate('newest')).map((item) => item.timeStart), [...oldest.toReversed(), undefined]);
 });
 
 Deno.test('a seek lands on the first item inside or past the date, either way round', () => {

@@ -50,15 +50,16 @@ import type {
 } from '@archive/media/api';
 import { isIndexableMedia, MEDIA_EVENTS, type NodeSnapshot } from '@archive/media/event-rules';
 import { matchChromaprints } from '@media/chromaprint';
-import { cosine, displaySize, keyframeVote, NEAR, type NearFacts, nearPictures, nearRecordings, nearVideos, rankPeers, sameShot } from '@archive/media/near-duplicates';
+import { cosine, displaySize, keyframeVote, NEAR, type NearFacts, nearPictures, nearRecordings, nearVideos, oneCapture, rankPeers } from '@archive/media/near-duplicates';
 import { isLibraryPath } from '@archive/paths';
-import { chromaprintsOf, nearCandidates, nearFilesOf, ownPrints, type PrintKind, printKindOf, recordingsLike, subSecondsOf } from '@archive/staging/near-candidates';
+import { chromaprintsOf, exifFactsOf, nearCandidates, nearFilesOf, ownPrints, type PrintKind, printKindOf, recordingsLike } from '@archive/staging/near-candidates';
 import { nodesAt } from '@archive/staging/nodes-at';
 import { parseStagedPath, stagingRoots } from '@archive/staging/paths';
 import type { AttrRef, Command, NodeProps } from '@ein/client';
 import { type FileHold, HOLD_ATTR } from '@media/file-rules';
 import { accessOfUser, EVENTS_NODE_PATH, isHiddenMode, NOT_DERIVED, wallClockOf, withoutHidden } from '@ein/client';
 import { HOMES_PATH, isTrashPath } from '@ein/paths';
+import { basename } from '@std/path';
 import { ulid } from '@std/ulid';
 
 type Vfs = Command['sys']['vfs'];
@@ -116,7 +117,7 @@ export const findingOf = (attrs: Record<string, unknown>): DuplicateFinding | un
 
 const samePeers = (a: DuplicatePeer[] | undefined, b: DuplicatePeer[] | undefined): boolean =>
   (a?.length ?? 0) === (b?.length ?? 0) &&
-  (a ?? []).every((peer, i) => peer.id === b![i].id && peer.method === b![i].method && peer.score === b![i].score);
+  (a ?? []).every((peer, i) => peer.id === b![i].id && peer.method === b![i].method && peer.score === b![i].score && peer.capture === b![i].capture);
 
 /** Whether two findings say the same, whenever each was computed. */
 export const sameFinding = (a: DuplicateFinding | undefined, b: DuplicateFinding | undefined): boolean =>
@@ -792,16 +793,16 @@ type NearOutcome = { written?: NearWritten; joined: string[]; left: string[] };
 /** A candidate as the rules read it: its node, its path, and how alike it is. */
 type Seen = { id: string; path: string; attrs: Record<string, unknown>; score: number; facts: NearFacts };
 
-const factsOf = (id: string, attrs: Record<string, unknown>): NearFacts => {
+const factsOf = (id: string, path: string, attrs: Record<string, unknown>): NearFacts => {
   const size = displaySize(attrs.width, attrs.height, attrs.angle);
   return {
     id,
+    name: basename(path),
     ...(typeof attrs.mimetype === 'string' ? { mimetype: attrs.mimetype } : {}),
     ...size,
     ...(typeof attrs.takenAtUtc === 'string' ? { takenAtUtc: attrs.takenAtUtc } : {}),
     ...(typeof attrs.takenAtSource === 'string' ? { takenAtSource: attrs.takenAtSource } : {}),
     ...(typeof attrs.takenAt === 'string' ? { clock: wallClockOf(attrs.takenAt) } : {}),
-    ...(typeof attrs.cameraPath === 'string' ? { camera: attrs.cameraPath } : {}),
     ...(typeof attrs.duration === 'number' ? { duration: attrs.duration } : {}),
   };
 };
@@ -811,14 +812,21 @@ const roundScore = (score: number): number => Math.round(score * 1000) / 1000;
 /** How a look-alike of each kind of file is found alike. */
 const METHODS: Record<PrintKind, DuplicatePeer['method']> = { image: 'sscd', video: 'keyframes', audio: 'chromaprint' };
 
+/** The formats of an animation; a frame count in another says something else. */
+const ANIMATED = new Set(['image/gif', 'image/png', 'image/apng', 'image/webp']);
+
+/** The likeness below which the rules take no two files of a kind for one, so nothing more of them is read. */
+const FLOORS: Record<PrintKind, number> = { image: NEAR.image, video: NEAR.keyframeShare, audio: NEAR.audio };
+
 /**
  * The near check of the staged file `id`: its look-alikes found and verified, and its finding
  * written when that changed, under its checksum's turn (`withChecksums`) and only while the file is
  * still the original these bytes were decided for in its inbox. Nothing is checked for a file that
  * is not a staged media original with a finding for its bytes (its exact check comes first), or
- * whose inbox's owner has no account. A file without fingerprints yet keeps no look-alikes.
+ * whose inbox's owner has no account. A file without fingerprints yet keeps no look-alikes. A
+ * `dryRun` answers what it would write, and writes nothing.
  */
-const nearOne = async (cmd: Command, id: string, extra: string[]): Promise<NearOutcome | undefined> => {
+const nearOne = async (cmd: Command, id: string, extra: string[], dryRun = false): Promise<NearOutcome | undefined> => {
   const { vfs } = cmd.sys;
   const [node, paths] = await Promise.all([vfs.getNodesByIds(cmd.access, [id]).then((found) => found.get(id)), vfs.resolveIdPaths(cmd.access, [id])]);
   const path = paths.get(id)?.[0];
@@ -835,7 +843,7 @@ const nearOne = async (cmd: Command, id: string, extra: string[]): Promise<NearO
   // A file made hidden is checked again by each staged look-alike, so none lists it any more.
   const hiddenSelf = isHiddenMode(node.props.mode);
 
-  const self = factsOf(id, attrs);
+  const self = factsOf(id, path, attrs);
   const own = kind === 'audio' ? undefined : await ownPrints(vfs, cmd.access, id, kind);
   const ownSound = kind === 'audio' ? (await chromaprintsOf(vfs, cmd.access, [{ id, path }])).get(id) : undefined;
   const printed = own !== undefined || ownSound !== undefined;
@@ -868,7 +876,7 @@ const nearOne = async (cmd: Command, id: string, extra: string[]): Promise<NearO
         : kind === 'image'
         ? Math.max(...own.vectors.flatMap((mine) => candidate.vectors.map((vector) => cosine(mine.vector, vector))))
         : keyframeVote(own.vectors.map((mine) => mine.vector), candidate.vectors).share;
-      seen.push({ id: candidate.id, path: at, attrs: theirs, score, facts: factsOf(candidate.id, theirs) });
+      seen.push({ id: candidate.id, path: at, attrs: theirs, score, facts: factsOf(candidate.id, at, theirs) });
     }
     if (ownSound) {
       const sounds = await chromaprintsOf(vfs, owner, seen);
@@ -877,14 +885,21 @@ const nearOne = async (cmd: Command, id: string, extra: string[]): Promise<NearO
         each.score = theirs ? matchChromaprints(ownSound, theirs)?.similarity ?? 0 : 0;
       }
     }
-    // Two frames that could be one burst are told apart by their sub-second times, read only for them.
-    const burst = kind === 'image' ? seen.filter((each) => each.score >= NEAR.image && sameShot(self, each.facts)) : [];
-    if (burst.length > 0) {
-      const fractions = await subSecondsOf(vfs, owner, [id, ...burst.map((each) => each.id)]);
-      if (fractions.has(id)) self.subSecond = fractions.get(id);
-      for (const each of burst) if (fractions.has(each.id)) each.facts.subSecond = fractions.get(each.id);
+    // What their metadata says decides only between files alike enough, so it is read only for them.
+    const close = seen.filter((each) => each.score >= FLOORS[kind]);
+    if (close.length > 0) {
+      const read = await exifFactsOf(vfs, owner, [id, ...close.map((each) => each.id)]);
+      const tell = (facts: NearFacts, from: Record<string, unknown>) => {
+        const { reading, frames, ...rest } = read.get(facts.id) ?? {};
+        Object.assign(facts, rest);
+        // A scan's clock is the scanner's, and says nothing of the picture.
+        if (reading && from.digitized !== true) facts.reading = reading;
+        if (frames !== undefined && ANIMATED.has(facts.mimetype ?? '')) facts.frames = frames;
+      };
+      tell(self, attrs);
+      for (const each of close) tell(each.facts, each.attrs);
     }
-    const verified = seen.filter((each) =>
+    const verified = close.filter((each) =>
       kind === 'image'
         ? nearPictures(self, each.facts, each.score)
         : kind === 'video'
@@ -893,7 +908,8 @@ const nearOne = async (cmd: Command, id: string, extra: string[]): Promise<NearO
     );
     const ranked = rankPeers(verified.map((each) => ({ id: each.id, score: roundScore(each.score) })));
     hub = ranked.hub;
-    peers = ranked.peers.map((peer) => ({ id: peer.id, method: METHODS[kind], score: peer.score }));
+    const captured = new Set(verified.filter((each) => oneCapture(self, each.facts)).map((each) => each.id));
+    peers = ranked.peers.map((peer) => ({ id: peer.id, method: METHODS[kind], score: peer.score, ...(captured.has(peer.id) ? { capture: true as const } : {}) }));
     const library = new Set(verified.filter((each) => isLibraryPath(each.path)).map((each) => each.id));
     where = peers.some((peer) => library.has(peer.id)) ? 'library' : 'inbox';
     const kept = new Set(peers.map((peer) => peer.id));
@@ -917,7 +933,7 @@ const nearOne = async (cmd: Command, id: string, extra: string[]): Promise<NearO
     const fingerprinted = (now.attrs as Record<string, unknown>).fingerprintedAt;
     const checked = !printed || typeof fingerprinted !== 'string' || fingerprinted <= current.at;
     if (sameFinding(current, desired) && checked) return { joined, left };
-    await vfs.update(cmd.access, path, { attrs: { [DUPLICATE_ATTR]: desired, [HOLD_ATTR]: holdOfFinding(path, desired) } });
+    if (!dryRun) await vfs.update(cmd.access, path, { attrs: { [DUPLICATE_ATTR]: desired, [HOLD_ATTR]: holdOfFinding(path, desired) } });
     return { written: { id, path }, joined, left };
   });
 };
@@ -951,38 +967,96 @@ const recordNear = async (
   return written;
 };
 
+/** What `recheckLookAlikes` found: the findings checked again, those that changed (or would), and whether it got through them all. */
+type LookAlikeRecheck = { checked: number; changed: number; failed: { path: string; error: string }[]; complete: boolean };
+
+/** Findings checked at once by `recheckLookAlikes`. */
+const RECHECKS_AT_ONCE = 4;
+
 /**
- * `staging separate <file> <other>…`: record that `file` is not the same picture as each of `others`
- * (`undo`: no longer), on each staged file of a pair — a library file is never written — and check
- * the staged ones again, so a look-alike recorded apart leaves both findings, and one no longer
- * apart can come back. Refused for byte twins, which are copies whatever a person says, and for a
- * pair with no staged file.
+ * Check every finding of `user`'s inbox that lists look-alikes, or that calls its file alike to too
+ * many, by the rules as they are now. A staged file that comes to look like one whose finding does
+ * not list it has that one checked again too. Without `apply` nothing is written, and the findings
+ * that would change are counted. Stops between two files once `signal` is aborted; each check stands
+ * by itself, so it can be run again from the start.
  */
-export const separate = async (cmd: Command, file: string, others: string[], undo: boolean): Promise<DuplicateSeparateResult> => {
+export const recheckLookAlikes = async (cmd: Command, user: string, options: { apply: boolean; signal: AbortSignal }): Promise<LookAlikeRecheck> => {
   const { vfs } = cmd.sys;
-  const found = await nodesAt(vfs, cmd.access, [file, ...others]);
-  const node = (path: string) => {
-    const each = found.get(path);
-    if (!each || each.type !== 'file') throw new Error(`not a file: ${path}`);
-    return each;
+  const answer: LookAlikeRecheck = { checked: 0, changed: 0, failed: [], complete: false };
+  const holding = (condition: { ref: AttrRef; op: 'eq'; value: string } | { ref: AttrRef; op: 'exists' }) =>
+    vfs.aggregate(cmd.access, { types: ['file'], where: [{ ref: field('inbox'), op: 'eq', value: user }, condition], group: [{ column: 'id' }] });
+  const [near, hubs] = await Promise.all([holding({ ref: field('kind'), op: 'eq', value: 'near' }), holding({ ref: field('hub'), op: 'exists' })]);
+  const queue = [...new Set([...near, ...hubs].map((bucket) => bucket.key[0] as string))].sort();
+  const again = new Map<string, Set<string>>();
+  const check = async (id: string, alongside: string[]) => {
+    try {
+      const outcome = await nearOne(cmd, id, alongside, !options.apply);
+      if (outcome?.written) answer.changed++;
+      for (const peer of outcome?.joined ?? []) again.set(peer, (again.get(peer) ?? new Set()).add(id));
+    } catch (error) {
+      const path = (await vfs.resolveIdPaths(cmd.access, [id])).get(id)?.[0] ?? id;
+      answer.failed.push({ path, error: error instanceof Error ? error.message : String(error) });
+    }
   };
-  const first = node(file);
+  const drain = async () => {
+    while (!options.signal.aborted) {
+      const id = queue.shift();
+      if (id === undefined) return;
+      await check(id, []);
+      answer.checked++;
+    }
+  };
+  await Promise.all(Array.from({ length: RECHECKS_AT_ONCE }, drain));
+  if (options.apply) {
+    for (const [peer, alongside] of [...again]) {
+      if (options.signal.aborted) break;
+      await check(peer, [...alongside]);
+    }
+  }
+  answer.complete = !options.signal.aborted;
+  return answer;
+};
+
+/**
+ * `staging separate <file> <other>…`: record that the first of `files` is not the same picture as
+ * each of the others, or with `mutual` that no two of them are (`undo`: no longer), on each staged
+ * file of a pair — a library file is never written, and two of them are no pair — and check the
+ * staged ones again, so a look-alike recorded apart leaves both findings, and one no longer apart
+ * can come back. Refused for byte twins, which are copies whatever a person says, and for a file
+ * with no staged one to be apart from.
+ */
+export const separate = async (cmd: Command, files: string[], options: { undo: boolean; mutual: boolean }): Promise<DuplicateSeparateResult> => {
+  const { vfs } = cmd.sys;
+  const { undo } = options;
+  const found = await nodesAt(vfs, cmd.access, files);
+  const members = files.map((path) => {
+    const node = found.get(path);
+    if (!node || node.type !== 'file') throw new Error(`not a file: ${path}`);
+    return { path, id: node.id, attrs: node.attrs as Record<string, unknown>, staged: inboxOf(path) !== undefined };
+  });
   /** Per staged file, by path, the ids its decision gains or loses. */
   const changes = new Map<string, { id: string; attrs: Record<string, unknown>; ids: Set<string> }>();
-  const note = (path: string, at: typeof first, other: string) => {
-    if (inboxOf(path) === undefined) return;
-    const change = changes.get(path) ?? { id: at.id, attrs: at.attrs as Record<string, unknown>, ids: new Set<string>() };
+  const note = (at: typeof members[number], other: string) => {
+    if (!at.staged) return;
+    const change = changes.get(at.path) ?? { id: at.id, attrs: at.attrs, ids: new Set<string>() };
     change.ids.add(other);
-    changes.set(path, change);
+    changes.set(at.path, change);
   };
-  for (const other of others) {
-    const second = node(other);
-    if (second.id === first.id) throw new Error(`${other} is ${file}`);
-    if (inboxOf(file) === undefined && inboxOf(other) === undefined) throw new Error(`neither ${file} nor ${other} is staged`);
-    const sum = checksumOf(first.attrs as Record<string, unknown>);
-    if (sum !== undefined && sum === checksumOf(second.attrs as Record<string, unknown>)) throw new Error(`${file} and ${other} are the same bytes: copies, not look-alikes`);
-    note(file, first, second.id);
-    note(other, second, first.id);
+  let pairs = 0;
+  for (const [i, one] of members.entries()) {
+    if (i > 0 && !options.mutual) break;
+    for (const other of members.slice(i + 1)) {
+      if (one.id === other.id) throw new Error(`${other.path} is ${one.path}`);
+      if (!one.staged && !other.staged) {
+        if (options.mutual && members.some((each) => each.staged)) continue;
+        throw new Error(`neither ${one.path} nor ${other.path} is staged`);
+      }
+      const sum = checksumOf(one.attrs);
+      if (sum !== undefined && sum === checksumOf(other.attrs)) throw new Error(`${one.path} and ${other.path} are the same bytes: copies, not look-alikes`);
+      note(one, other.id);
+      note(other, one.id);
+      pairs++;
+    }
   }
 
   const writes = [...changes].flatMap(([path, change]) => {
@@ -998,5 +1072,5 @@ export const separate = async (cmd: Command, file: string, others: string[], und
   }
   const extra = new Map([...changes.values()].map((change) => [change.id, undo ? [...change.ids] : []] as const));
   await recordNear(cmd, [...extra.keys()], { extra });
-  return { ok: true, pairs: others.length, undone: undo };
+  return { ok: true, pairs, undone: undo };
 };

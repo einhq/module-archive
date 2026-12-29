@@ -42,7 +42,8 @@ const WHEEL_SENSITIVITY = 0.0025;
 const ZOOMED_EPSILON = 0.001;
 export const DOUBLE_TAP_MS = 300;
 const DOUBLE_TAP_DISTANCE_PX = 40;
-const TAP_MOVE_PX = 12;
+/** A press that moves less than this is a tap. */
+export const TAP_MOVE_PX = 12;
 
 export function isZoomed(state: ZoomState): boolean {
   return state.scale > MIN_ZOOM + ZOOMED_EPSILON;

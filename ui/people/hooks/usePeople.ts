@@ -1,5 +1,5 @@
 import { PEOPLE_ROOT } from '@archive/paths';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { execCommand, onOutsideEdit } from '@ein/ui/signals';
 import { NodeChildEntry, shq } from '@ein/ui/lib';
 import type { PersonInfo as PersonInfoAnswer } from '@archive/people/api';
@@ -79,6 +79,8 @@ type UsePersonResult = {
   error: Error | null;
   /** Re-read the person — after an edit that changes the header. */
   refetch: () => void;
+  /** Re-read the person with the page left as it is meanwhile. */
+  refresh: () => void;
 };
 
 /**
@@ -91,6 +93,8 @@ export function usePerson(id: string | undefined): UsePersonResult {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  // Whether the read asked for last is a `refresh`.
+  const quiet = useRef(false);
 
   // The chat drawer may change this person while the page shows them.
   useEffect(() => onOutsideEdit(() => setReloadKey((key) => key + 1)), []);
@@ -103,9 +107,11 @@ export function usePerson(id: string | undefined): UsePersonResult {
     }
 
     let cancelled = false;
+    const showLoading = !quiet.current;
+    quiet.current = false;
     (async () => {
       try {
-        setLoading(true);
+        if (showLoading) setLoading(true);
         setError(null);
         const info = await execCommand<PersonInfoAnswer>(`person-info ${shq(`${PEOPLE_ROOT}/${id}`)}`);
         if (cancelled) return;
@@ -132,5 +138,10 @@ export function usePerson(id: string | undefined): UsePersonResult {
     };
   }, [id, reloadKey]);
 
-  return { person, loading, error, refetch: useCallback(() => setReloadKey((key) => key + 1), []) };
+  const refetch = useCallback(() => setReloadKey((key) => key + 1), []);
+  const refresh = useCallback(() => {
+    quiet.current = true;
+    refetch();
+  }, [refetch]);
+  return { person, loading, error, refetch, refresh };
 }

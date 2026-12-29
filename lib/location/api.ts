@@ -22,6 +22,12 @@ export type LocationEntry = {
   candidateCount: number;
   lat?: number;
   lng?: number;
+  /** The town it is in, as the geocoder says. */
+  city?: string;
+  /** Where the photo chosen for it is. */
+  cover?: string;
+  /** With `--count`: how many pictures are linked to it. */
+  pictures?: number;
 };
 
 /**

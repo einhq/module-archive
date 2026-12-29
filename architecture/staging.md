@@ -13,7 +13,7 @@ Archive's `staging` area (the `staging` module until ein/core#442) owns a privat
                                        attrs hold the summary staging status shows
   journal/<ulid>                       one entry per decision: a db-tier JSON file, 0600, whose
                                        attrs.stagingJournal say what was decided and whose body
-                                       is the plan that undoes it
+                                       is the plan that undoes it, where the audit trail does not
 ```
 
 A category is a directory under `files/`, a bucket for one source of files: its name is its key
@@ -35,8 +35,8 @@ directories, the default category, a category's settings for any other directory
 `files/`, and with every link following (`renameMany`) a loose entry of `files/` into the
 default category's loose batch, and a loose group of `albums/` into `albums/inbox/`. Run by an
 administrator, as the service does hourly, it also gives back to the area's owner the staged files and folders
-of the library's default owner that a record says were theirs when they were filed, which an undo that was cut off
-leaves ([`lib/staging/ownership.ts`](../lib/staging/ownership.ts)). Whatever else is someone else's stays so:
+of the library's default owner that a record says were theirs when they were filed, which an undo of a filing by archive up to 0.22.23
+leaves when it is cut off ([`lib/staging/ownership.ts`](../lib/staging/ownership.ts)). Whatever else is someone else's stays so:
 a member may have moved a picture there that they can write but do not own. `staging-owner-repair --apply` gives them all of it:
 declared as the repair `staging-owners`, it runs once after the update, for the photos an undo by archive up to
 0.22.21 left, and an administrator runs it for what undoing an entry with no record leaves, which the undo tells.
@@ -91,29 +91,72 @@ decision in [`lib/staging/decide.ts`](../lib/staging/decide.ts) —
 `staging discard`, and `album add` of staged files — and is journaled by
 [`lib/staging/journal.ts`](../lib/staging/journal.ts), the one writer
 of `journal/`: the entry (`stagingJournal`: inbox, category, time, action, files, summary,
-albums, groups, trash batches, state) is made `planned` with its whole undo plan before
-the first change, and finished `done` or `partial` however the decision ends. The plan
-names every file by node id with where it was staged, where it goes and its sharing
-before, with that of what a staged folder holds (`inside`; what is stored under a file has the file's), and every group link that leaves (`GroupSnapshot`); entries are listed by an
+albums, groups, trash batches, state) is made `planned` before
+the first change, and finished `done` or `partial` however the decision ends. It is the listing alone, with no body: what
+was done is in the audit trail. Only a grouping edit's and a rejection's holds a plan that undoes it. Entries are listed by an
 indexed keyset query (`staging_journal`, on inbox, category and time) and never deleted.
-`staging undo` ([`lib/staging/undo.ts`](../lib/staging/undo.ts))
+
+**A filing and a promote are undone by the audit trail** ([`lib/staging/trail-undo.ts`](../lib/staging/trail-undo.ts)). Each makes a decision id
+(`Command.forDecision`) that every write of it carries, those of the commands it runs too, the entry's own `create` record first. `staging undo` reads the
+records of that id ([`lib/staging/trail.ts`](../lib/staging/trail.ts)), which no member can write, and turns them back; the entry is not read. So who decided it, and an
+administrator, undo it whole whatever the entry says now, and anyone else as far as their own authority goes. Files move with the caller's
+authority; what they and all they hold were before is put back by the server
+([`lib/staging/trail-values.ts`](../lib/staging/trail-values.ts)):
+
+- A value goes back only while it is still what the filing gave it. For sharing and owner that includes what the album gave it since: a change made by
+  whoever gave the folder filed into that same sharing is the album's. Any other is somebody's own, stays, and is told in `failed` as `<path> (sharing)`.
+  Who may write the album could otherwise share it as an owner has closed their file, and have the undo open that again.
+- What was made under a file since, such as a face found in it, goes to whom the file goes to, unless somebody closed it, or it or a folder it lies in has another
+  name or was brought there, or the caller may not read it: a member may link a folder of someone else's under their photo, and what is put in that is not theirs.
+- A file that is only named by the decision's records for another value, such as the finding of a copy left in staging, gets that value back and nothing else.
+- An album the filing made goes once nothing else is in it. A group that became the album moves back and is that group again; when something else is in the
+  album, the album stays and the group is made again.
+- The groups get their members back. The trail does not say all of what a group was: a value over 8 KiB is recorded as its size, and a refresh
+  since may have dropped the stacks of the photos that left. So a filing, and a discard, first writes the groups it takes from to
+  `/var/lib/archive/left-groups/<node id of the entry>` ([`lib/staging/left-groups.ts`](../lib/staging/left-groups.ts)), the administrator's alone, which goes with the undo. A group that is
+  gone is made again of the photos that are back, the older of two filings undone first too. A member key has each member that came or went XOR-ed
+  in or out, so a key that says a person edited the group still does.
+
+An undo is a decision of its own, with the record that made the entry as the `cause` of its writes. One cut off anywhere is finished by running it
+again: its own records say what it did, and are nobody's change. The category's lock is held throughout, so the organizer finds the files back and in
+no group only after one that was cut off, and the next takes them out of the group it made of them. No command runs while the lock is held, since it
+would run in the caller's shell, where a function of theirs may have its name: the album's share links are taken off after. A filing into an album on another mount made new files and removed the old: its undo is refused, saying so. One that cannot put
+a file back since its folder in staging is gone, or can move none of them since their names are taken, is refused too, and not marked undone.
+
+**A discard is undone by the audit trail too** ([`lib/staging/trail-undo-discard.ts`](../lib/staging/trail-undo-discard.ts)), those of `staging dedupe` included.
+Its decision's moves say which files went to which trash and batch, and where each was. The files come back through `trash restore`, entry by entry where the batch holds
+anything else, after what the trash says of each (`origPath`, `origParentId`) is put right by the trail: whose trash it is may write that. It runs with the caller's
+authority, so a member's own discard, in their own trash, is undone as them (`runas`) for an administrator too, and an administrator's comes only out of the
+trash of the administrator who made it (`mayRestoreFrom`): a member's shell functions can put writes of their own under a decision's id, in somebody else's journal too. A folder in staging that is gone, or whose path leads through a link now, a trash the caller cannot reach and a file hidden from them
+refuse the undo with nothing changed. What was emptied is told in `failed` by batch. `trash restore` runs in the caller's shell, so with no lock held; the groups then get their
+members back as after a filing, holding it. A group follows its files to where they came back, such as a folder renamed since. What a discard or an undo that
+was cut off left empty in the trash goes. What `dedupe` filled in on the files it kept stays.
+
+**A grouping edit or a rejection is undone by the plan in its entry** ([`lib/staging/undo.ts`](../lib/staging/undo.ts), `undoMatches` in
+[`journal.ts`](../lib/staging/journal.ts)): the groups get their links back with their member keys XOR-ed right, never pinned, and one the
+edit emptied is made again under its slug. The entry is a file its owner may write, so an administrator undoes a member's as the member (`runas`).
+
+**A filing or a discard by archive up to 0.22.23**, whose entry's `create` record has no decision id, **is undone by the plan in its entry**
+([`lib/staging/undo-older.ts`](../lib/staging/undo-older.ts), which goes once no supported version can have made one). It
 resolves each file by id, moves back the ones still where the decision put them (with
 `renameMany`, so links follow back), restores trash batches, gives the groups their
-links back with their member keys XOR-ed right — never pinned — and makes a group the
-decision emptied again under its slug; then it sets `undoneAt`. A new album gave its files to the
+links back and makes a group the decision emptied again; then it sets `undoneAt`. A new album gave its files to the
 library's default owner, so the server gives those back to the staging area's owner, with what is
 stored under them (`giveBack`): they could not file them again otherwise. The plan and the entry are files
-they may write, so a record of the server's decides which: before a filing moves anything it writes
-which of the files, of what the folders among them hold, and of what is stored under them, are the area's owner's (`recordFiling`) to `/var/lib/archive/filed/<node id of the entry>`,
+they may write, so a record of the server's decides which. Archive 0.22.23 wrote which of the files, of what the folders among them held, and of what was
+stored under them, were the area's owner's to `/var/lib/archive/filed/<node id of the entry>`,
 the administrator's alone, and the record goes once the entry is undone and all it names is given back. What was made under a file since
 it was filed, such as a face found in it, is given back too. An undo that was cut off is finished by running it again: a file back where
 it was staged that still has the album's sharing gets its own, and one shared otherwise since keeps that. Anything else the record does not name comes back as it
 is, the default owner's, as from an entry of archive up to 0.22.22, whose group, when the album has no record either, is made again beside the album
 instead of taken back with it. The record also keeps a digest of the plan and the album filed into (`filingOf`): an
 administrator undoing a member's entry goes by its plan, with their own authority, only while that is what the server recorded.
-Any other entry of a filing, one changed since or without such a record, and every grouping edit, rejection and discard into the member's own
-trash, is undone as the member (`runas`), who may have written it: a filing that names a file they may not move is refused with nothing changed
-(`closedToOwner`). A discard into another trash comes out of it with the administrator's authority, and its groups with the member's. When the default access
+Any other such entry, one changed since or without such a record, and every discard into the member's own
+trash, is undone as the member, who may have written it: a filing that names a file they may not move is refused with nothing changed
+(`closedToOwner`). Of a discard, one into a trash outside the member's home is undone only when that is the administrator's own, its groups with the member's authority: nothing shows that
+the entry names the trash its files went to.
+
+Whichever way an entry is undone, when the default access
 lets who made the album only look at it, the server first gives them the album and its files
 (`takeBack`), and the undo runs with their own authority. A record decides here too: before the album
 is given away the promote writes who made it and the ids of the files of theirs it filed (`recordFiled`)
@@ -152,10 +195,25 @@ where the organizer would leave it, and a group whose other members all go is de
 promote of a group with nothing else in it is refused. Archive
 up to 0.22.22 left those links in the new album; `staging-link-repair --apply`, declared as the repair
 `staging-links`, takes out the hidden ones older than the album's `files/`, which the promote made.
+
+**The albums of a Google Photos export** are kept apart from its files. An export has a folder per album, whose `metadata.json` names it, and puts an
+album's photo in that folder and in its year's folder, so a cleanup of copies may take the one in the album's folder. `media-sidecars` therefore writes,
+as it pairs a folder in staging, `attrs.takeoutAlbum` on its `metadata.json` ([`lib/staging/takeout-albums.ts`](../lib/staging/takeout-albums.ts)): the
+sha256 of every photo in the folder, and in the same folder of the export's other parts. It only ever grows. `merge-duplicates` adds to `same` which file was kept for
+a photo it drops, so a look-alike's place in the album goes to the one kept; it is written without the decision's id, since undoing the decision leaves both.
+A photo is then found by those bytes wherever it is, in the library or in the user's own staging area ([`takeout-photos.ts`](../lib/staging/takeout-photos.ts)).
+
+`takeout-album create` and `add` ([`takeout-file.ts`](../lib/staging/takeout-file.ts)) file those only in staging, with `planFiling` and `applyFiling`, and put
+a softlink in the album to those the library has. It is one decision with one entry (`linked` beside `files`), undone by the audit trail as a promote is: the links it made go too
+(`unlinked`). `attrs.takeoutAlbumDecision` beside the record says which library album it became, or that it is `ignored`; undoing the decision
+takes it off. A group Sort made of the folder, filed as an album, settles it as well once that album holds all of its photos that are to be found.
+Exports staged by archive up to 0.22.23 have no record of the photos that had left their folder; `takeout-album-repair --apply`, declared as the repair `takeout-albums`,
+reads from the audit trail which photos lay in it ([`takeout-repair.ts`](../lib/staging/takeout-repair.ts)).
+
 The module's `/staging` route opens a category's page on Files, its folders and files, beside
 Sort, the stream of its groups with its destination column (the group's candidate albums and the
-highlighted one's compare strip from `album info`), Duplicates (exact copies), Look-alikes, Done and Info tabs
-over this command surface — the decisions of Sort, and those of Duplicates and Look-alikes, each
+highlighted one's compare strip from `album info`), Duplicates (exact copies), Look-alikes, Google albums (`takeout-album list`, shown while the category has any), Done and Info tabs
+over this command surface — the decisions of Sort, those of Duplicates and Look-alikes, and those of Google albums, each
 through a serial queue of the category's that no component holds (the kit's
 `createGuardedCommandQueue`), the Done tab `staging journal <category>`;
 its Upload, and the Media page's, go to today's upload folder of the default

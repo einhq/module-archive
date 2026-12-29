@@ -104,3 +104,6 @@ export async function finishAlbum(setup: AlbumSetup, path: string): Promise<{ go
   tellSetUp(setup.title, outcome);
   return { gone: outcome.gone === true };
 }
+
+/** `finishAlbum` on the album a decision made at `path`, if it made one; answers whether that leaves the decision to undo, which finds no pictures hidden from the reader. */
+export const finishMade = async (setup: AlbumSetup, path: string | undefined): Promise<boolean> => path === undefined || !(await finishAlbum(setup, path)).gone;

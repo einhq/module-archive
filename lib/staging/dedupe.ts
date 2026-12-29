@@ -12,13 +12,16 @@
  * members. A set of look-alikes is resolved when a person names it; `--apply` takes only those the
  * rules say are safe unasked (`bulk`).
  */
-import type { DuplicateCounts, DuplicateKind, DuplicateResolveResult, DuplicateSet, DuplicateWhere } from '@archive/media/api';
+import type { DuplicateCounts, DuplicateKind, DuplicateResolveResult, DuplicateSet, DuplicateSkip, DuplicateWhere } from '@archive/media/api';
 import { fillKept, type MergedSet, planMerge } from '@archive/media/merge-duplicates';
 import { CATEGORY_ATTR, parseCategorySettings } from '@archive/staging/category';
-import { countDuplicates, type DuplicateScope, duplicateScope, groupScope, readKeyedSets, type ReadSet, readSets } from '@archive/staging/duplicate-read';
+import { type ChooseKept, countDuplicates, type DuplicateScope, duplicateScope, groupScope, readKeyedSets, type ReadSet, readSets } from '@archive/staging/duplicate-read';
+import { isCopyNameOf } from '@archive/staging/duplicate-rules';
 import { discardStagedMany } from '@archive/staging/file';
 import { categoryPath, parseStagedPath } from '@archive/staging/paths';
 import type { Command } from '@ein/client';
+import { basename, dirname } from '@std/path';
+import { monotonicUlid } from '@std/ulid';
 
 /** Sets one call resolves at most, and copies it drops at most. */
 export const DEDUPE_SETS_MAX = 500;
@@ -70,10 +73,16 @@ type Resolved = Pick<DuplicateResolveResult, 'resolved' | 'discarded' | 'journal
 /**
  * Resolve `sets`, all resolvable, as one decision: plan every merge from the files as the sets were
  * read (refusing the whole call before anything changes when one cannot be made), then one journal
- * entry and one batch that first fill the kept files in and then discard the copies. A dry run
- * plans only.
+ * entry and one batch that first fill the kept files in and then discard the copies. The entry says
+ * which folder they were kept in or dropped from, where one was named. A dry run plans only.
  */
-const resolveSets = async (cmd: Command, scope: DedupeScope, reads: ReadSet[], dryRun: boolean): Promise<Resolved> => {
+const resolveSets = async (
+  cmd: Command,
+  scope: DedupeScope,
+  reads: ReadSet[],
+  dryRun: boolean,
+  { keepIn, from }: Pick<DedupeOptions, 'keepIn' | 'from'> = {},
+): Promise<Resolved> => {
   const sets = reads.map((read) => read.set);
   const pairs = sets.map((set) => ({ keep: pathIn(set, set.keep), drops: set.discard.map((id) => pathIn(set, id)) }));
   const drops = pairs.flatMap((pair) => pair.drops);
@@ -84,16 +93,23 @@ const resolveSets = async (cmd: Command, scope: DedupeScope, reads: ReadSet[], d
     return { resolved: sets.length, discarded: drops.length, journal: null, batch: null, merged: plan.sets.map((set) => ({ keep: set.keep.path, fields: set.merged })) };
   }
 
-  const category = await cmd.sys.vfs.get<Record<string, unknown>>(cmd.access, categoryPath(scope.user, scope.category));
+  const files = categoryPath(scope.user, scope.category);
+  const category = await cmd.sys.vfs.get<Record<string, unknown>>(cmd.access, files);
   const label = parseCategorySettings(category.attrs[CATEGORY_ATTR], scope.category).label;
+  const folderName = (path: string) => path === files ? label : basename(path);
   const words = droppedWords(sets);
   let merged: MergedSet[] = [];
-  const discarded = await discardStagedMany(cmd, scope.user, scope.category, drops, {
+  const deciding = cmd.forDecision(monotonicUlid());
+  const discarded = await discardStagedMany(deciding, scope.user, scope.category, drops, {
     label: `${words.from} from ${label}: ${words.count(drops.length)}`,
     action: 'dedupe',
-    summary: (files) => `${words.count(files)} of ${sets.length.toLocaleString('en')} ${sets.length === 1 ? 'photo' : 'photos'} removed`,
+    summary: (count) => {
+      if (keepIn !== undefined) return `${words.count(count)} removed, kept in ${folderName(keepIn)}`;
+      if (from !== undefined) return `${words.count(count)} removed from ${folderName(from)}`;
+      return `${words.count(count)} of ${sets.length.toLocaleString('en')} ${sets.length === 1 ? 'photo' : 'photos'} removed`;
+    },
     before: async () => {
-      merged = await fillKept(cmd, plan);
+      merged = await fillKept(deciding, plan);
     },
   });
   if (discarded.failed.length > 0) {
@@ -106,33 +122,61 @@ const resolveSets = async (cmd: Command, scope: DedupeScope, reads: ReadSet[], d
 };
 
 /**
- * `staging dedupe <key>…`: the sets `keys` name, read now, resolved as one decision, keeping
- * `keep` (a staged file's id) in the set holding it. A set that changed since — nothing left to
- * drop in the folder, its kept file gone — or that cannot be resolved as it is, is left alone and
- * said; a set of look-alikes that `--apply` would leave for a person is resolved, as one names it.
+ * The file of a set to keep in `folder`, among those that lie directly in it: one whose name is not
+ * another's of the set with a copy's mark, else any; the original before a copy.
  */
-export const dedupeKeys = async (
-  cmd: Command,
-  scope: DedupeScope,
-  keys: string[],
-  options: { keep?: string; dryRun?: boolean } = {},
-): Promise<DuplicateResolveResult> => {
+const keptIn = (folder: string): ChooseKept => (files) => {
+  const there = files.filter((file) => dirname(file.path) === folder);
+  return (there.find((file) => !files.some((other) => isCopyNameOf(basename(file.path), basename(other.path)))) ?? there[0])?.id;
+};
+
+/** What `dedupeKeys` keeps and drops: at most one of `keep` and `keepIn`, both by default as the rules say. */
+type DedupeOptions = {
+  /** Keep this file, by id, of the one set named: a staged one, or of look-alikes one in the library too. */
+  keep?: string;
+  /** Of each set, which is of exact copies, keep the file that lies directly in this folder. */
+  keepIn?: string;
+  /** Drop only files that lie directly in this folder. */
+  from?: string;
+  dryRun?: boolean;
+};
+
+/**
+ * `staging dedupe <key>…`: the sets `keys` name, read now, resolved as one decision, keeping and
+ * dropping what `options` say. A set that changed since — nothing left to drop in the folder, its
+ * kept file gone — or that cannot be resolved as asked, is left alone and said; a set of
+ * look-alikes that `--apply` would leave for a person is resolved, as one names it.
+ */
+export const dedupeKeys = async (cmd: Command, scope: DedupeScope, keys: string[], options: DedupeOptions = {}): Promise<DuplicateResolveResult> => {
+  const { keep, keepIn, from } = options;
   const unique = [...new Set(keys)];
   if (unique.length > DEDUPE_SETS_MAX) throw new Error(`staging dedupe takes at most ${DEDUPE_SETS_MAX} sets`);
-  if (options.keep !== undefined && unique.length !== 1) throw new Error('--keep is for one set');
-  const read = await readKeyedSets(cmd, scope, unique, options.keep);
+  if (keep !== undefined && keepIn !== undefined) throw new Error('--keep and --keep-in go one at a time');
+  if (keep !== undefined && unique.length !== 1) throw new Error('--keep is for one set');
+  if (keepIn !== undefined && unique.some((key) => !key.startsWith('exact:'))) throw new Error('--keep-in is for sets of copies (exact:<id>)');
+  if (from !== undefined && from !== scope.path && !from.startsWith(`${scope.path}/`)) throw new Error(`--from is a folder in ${scope.path}`);
+  const choose: ChooseKept | undefined = keep !== undefined ? () => keep : keepIn !== undefined ? keptIn(keepIn) : undefined;
+  const read = await readKeyedSets(cmd, { ...scope, ...(from !== undefined ? { only: from } : {}) }, unique, choose);
   const taken: ReadSet[] = [];
   const skipped: DuplicateResolveResult['skipped'] = [];
   for (const key of unique) {
     const found = read.get(key);
     const set = found?.set;
-    if (options.keep !== undefined && set && set.keep !== options.keep) throw new Error(`${options.keep} is not a staged file of ${key}`);
-    if (!found || !set || set.discard.length === 0) skipped.push({ key, reason: 'changed' });
-    else if (set.blocked && set.blocked !== 'needs-review') skipped.push({ key, reason: set.blocked });
-    else taken.push(found);
+    if (keep !== undefined && set && set.keep !== keep) throw new Error(`${keep} is not a file of ${key} that can be kept`);
+    const reason: DuplicateSkip | undefined = !found || !set
+      ? 'changed'
+      : keepIn !== undefined && !set.staged.some((member) => member.id === set.keep && dirname(member.path) === keepIn)
+      ? 'not-in-folder'
+      : set.discard.length === 0
+      ? (choose && set.existing.length > 0 ? 'library-stays' : 'changed')
+      : set.blocked !== 'needs-review'
+      ? set.blocked
+      : undefined;
+    if (reason) skipped.push({ key, reason });
+    else taken.push(found!);
   }
   if (taken.reduce((sum, { set }) => sum + set.discard.length, 0) > DEDUPE_FILES_MAX) throw new Error(`staging dedupe drops at most ${DEDUPE_FILES_MAX} files a call`);
-  const resolved = await resolveSets(cmd, scope, taken, options.dryRun === true);
+  const resolved = await resolveSets(cmd, scope, taken, options.dryRun === true, options);
   return { ok: true, dryRun: options.dryRun === true, ...resolved, skipped, cursor: null, more: false, remaining: null };
 };
 

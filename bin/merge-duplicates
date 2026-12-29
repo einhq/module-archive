@@ -5,11 +5,12 @@
  *   merge-duplicates <keep> <drop>... [--batch [<id>]] [--label <text>] [--dry-run]
  *
  * The kept file is first filled in, never overwritten, with what a person said about a dropped
- * copy: its description, hand-typed time, place, labels and the caller's star, the people named
- * in its boxes and `people/` tags, its comments, and the library albums it was in
- * (`@archive/media/merge-duplicates`). Staged drops then leave their suggested albums, and the
- * drops go to the trash as one batch, the one `--batch` names or a new one, which
- * `trash restore <batch>` brings back. Works on any files, staged or in the library.
+ * copy: its description, hand-typed time, place, camera, labels, photographer, the language of its
+ * text and the caller's star, the people named in its boxes and `people/` tags, its comments, the
+ * files kept under it, and the library albums it was in (`@archive/media/merge-duplicates`). Staged
+ * drops then leave their suggested albums, and the drops go to the trash as one batch, the one
+ * `--batch` names or a new one, which `trash restore <batch>` brings back. Works on any files,
+ * staged or in the library.
  */
 import type { CmdReturn, Command } from '@ein/client';
 import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';

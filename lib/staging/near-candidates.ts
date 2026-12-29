@@ -14,7 +14,8 @@
  * compared with the recordings nearest it in length, read off the mimetype index, one read each.
  */
 import { decodeChromaprint } from '@media/chromaprint';
-import { lengthWindow, NEAR, parseVector } from '@archive/media/near-duplicates';
+import { partsToWallClock, whenFromExifAttrs } from '@archive/media/capture-resolve';
+import { lengthWindow, NEAR, type NearFacts, parseVector } from '@archive/media/near-duplicates';
 import { FINGERPRINT_TYPES } from '@media/fingerprints';
 import type { Command } from '@ein/client';
 import { NOT_DERIVED } from '@ein/client';
@@ -176,17 +177,36 @@ export const nearCandidates = async (
   });
 };
 
-/** The fraction of a second each of `fileIds` was taken at, from its exif node's raw tags, when it has one. */
-export const subSecondsOf = async (vfs: Vfs, access: Access, fileIds: string[]): Promise<Map<string, string>> => {
-  const found = new Map<string, string>();
+/** What a file's exif node says that the rules compare (`NearFacts`): its camera's own clock, its frames and the program that wrote it. */
+type ExifFacts = Pick<NearFacts, 'reading' | 'subSecond' | 'frames' | 'software'>;
+
+const factsOfExif = (attrs: Record<string, unknown>): ExifFacts => {
+  const raw = (attrs.raw ?? {}) as Record<string, unknown>;
+  const text = (key: string): string | undefined => {
+    const value = raw[key];
+    return value === undefined || value === null || String(value).trim() === '' ? undefined : String(value).trim();
+  };
+  const device = whenFromExifAttrs(attrs)?.device;
+  const subSecond = text('SubSecTimeOriginal');
+  const software = text('Software');
+  // A GIF's frames, an animated PNG's, and an animated WebP's, which is not counted. A still has none of them.
+  const count = Number(raw.FrameCount ?? raw.AnimationFrames ?? 1);
+  const frames = count > 1 ? count : raw.AnimationLoopCount !== undefined ? 'several' : undefined;
+  return {
+    ...(device ? { reading: { at: partsToWallClock(device), written: `${device.timezone ?? ''}${device.quicktime ? ' container' : ''}` } } : {}),
+    ...(subSecond !== undefined ? { subSecond } : {}),
+    ...(frames !== undefined ? { frames } : {}),
+    ...(software !== undefined ? { software } : {}),
+  };
+};
+
+/** What the exif node of each of `fileIds` that has one says for the rules: three batched reads. */
+export const exifFactsOf = async (vfs: Vfs, access: Access, fileIds: string[]): Promise<Map<string, ExifFacts>> => {
+  const found = new Map<string, ExifFacts>();
   const prints = await printsOf(vfs, access, fileIds);
   const exifOf = new Map([...prints].flatMap(([id, each]) => each.exif ? [[each.exif, id] as const] : []));
   if (exifOf.size === 0) return found;
-  for (const [exif, node] of await vfs.getNodesByIds(access, [...exifOf.keys()])) {
-    const raw = (node.attrs as { raw?: Record<string, unknown> }).raw;
-    const value = raw?.SubSecTimeOriginal;
-    if (value !== undefined && value !== null && String(value).trim() !== '') found.set(exifOf.get(exif)!, String(value).trim());
-  }
+  for (const [exif, node] of await vfs.getNodesByIds(access, [...exifOf.keys()])) found.set(exifOf.get(exif)!, factsOfExif(node.attrs as Record<string, unknown>));
   return found;
 };
 

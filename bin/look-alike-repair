@@ -1,0 +1,63 @@
+#!ts
+/**
+ * look-alike-repair — check the look-alikes found among staged photos again, by the rules as they are now.
+ *
+ * Archive up to 0.22.23 took two shots seconds apart for one picture when a Google Takeout had a say in
+ * their time, an animation for a version of the photos it was made of, and a crop or another edit for a
+ * version of its original. Their findings stay on the staged photos until something else checks them. This
+ * checks every finding that lists look-alikes, and every photo called alike to too many, in every user's
+ * staging area (`recheckLookAlikes`); a pair a person said are not the same picture stays apart.
+ *
+ * It says what it would do; `--apply` writes. It can be stopped, and run again at any time.
+ */
+
+import type { CmdReturn, Command } from '@ein/client';
+import { parseArgs } from '@ein/client';
+import type { LookAlikeRepairAnswer } from '@archive/staging/api';
+import { recheckLookAlikes } from '@archive/staging/duplicates';
+import { stagingUsers } from '@archive/staging/init';
+
+const lookAlikeRepair = async (cmd: Command): CmdReturn => {
+  const flags = parseArgs(cmd.args, { boolean: ['apply'] });
+  const apply = Boolean(flags.apply);
+  const interrupt = new AbortController();
+  cmd.onInterrupt(() => interrupt.abort());
+
+  const answer: LookAlikeRepairAnswer = { checked: 0, changed: 0, failed: 0, complete: true, applied: apply };
+  for (const user of await stagingUsers(cmd.sys.vfs, cmd.access)) {
+    const found = await recheckLookAlikes(cmd, user, { apply, signal: interrupt.signal });
+    answer.checked += found.checked;
+    answer.changed += found.changed;
+    answer.failed += found.failed.length;
+    for (const { path, error } of found.failed) await cmd.writeError(`look-alike-repair: ${path}: ${error}\n`);
+    if (!found.complete) break;
+  }
+  answer.complete = !interrupt.signal.aborted;
+
+  if (cmd.json) {
+    await cmd.writeJSON(answer satisfies LookAlikeRepairAnswer);
+  } else {
+    await cmd.writeLn(
+      `${answer.checked} staged file(s) with look-alikes checked${answer.complete ? '' : ', not all: run it again'}: ` +
+        `${answer.changed} ${apply ? 'changed' : 'would change'}` +
+        `${answer.failed > 0 ? `, ${answer.failed} failed` : ''}${apply ? '' : ' (nothing written: --apply writes)'}`,
+    );
+  }
+  if (interrupt.signal.aborted) return 130;
+  return answer.failed > 0 ? 1 : 0;
+};
+
+lookAlikeRepair.spec = {
+  name: 'look-alike-repair',
+  effect: 'read' as const,
+  admin: true,
+  description: "Check staged photos' look-alikes again, so those an earlier version found among different shots, edits and animations are no longer listed",
+  args: [],
+  flags: [
+    { name: 'apply', writes: true, type: 'bool' as const, description: 'write what changed (default is a dry run)' },
+  ],
+  examples: ['look-alike-repair', 'look-alike-repair --apply'],
+  returns: 'how many staged files with look-alikes it checked, how many of their findings changed, or would, and how many could not be checked.',
+};
+
+export default lookAlikeRepair;

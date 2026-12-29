@@ -16,22 +16,23 @@ import { editRoute } from '../components/CategoryCard.tsx';
 import { DiscardDialog } from '../components/DiscardDialog.tsx';
 import { FilesTab } from '../components/FilesTab.tsx';
 import { GenealogyCard } from '../components/GenealogyCard.tsx';
+import { GoogleAlbumsTab } from '../components/GoogleAlbumsTab.tsx';
 import { GroupStream, type SortBar } from '../components/GroupStream.tsx';
 import { InfoTab } from '../components/InfoTab.tsx';
-import { DuplicateBulkProgress } from '../components/DuplicateBulkProgress.tsx';
 import { DuplicatesTab } from '../components/DuplicatesTab.tsx';
+import { LookAlikesTab } from '../components/LookAlikesTab.tsx';
 import { MoveDialog } from '../components/MoveDialog.tsx';
 import { RoutesCard } from '../components/RoutesCard.tsx';
 import { useDuplicateDecisions } from '../hooks/useDuplicateDecisions.ts';
-import { useGroupDecisions } from '../hooks/useGroupDecisions.ts';
+import { useGroupDecisions, useTakeoutDecisions } from '../hooks/useGroupDecisions.ts';
 import { useStagingStatus } from '../hooks/useStagingStatus.ts';
-import { cleanDir, crumbs, folderPath, NODES_VIEW, parentDir } from '../lib/folders.ts';
+import { categoryRoute, cleanDir, crumbs, folderPath, NODES_VIEW, parentDir } from '../lib/folders.ts';
 import { heldFiles } from '../lib/overview.ts';
 import type { StagingLane } from '../lib/lanes.ts';
 import { mediaMoved } from '../../media/signals/album.ts';
 
 /** The tabs in the order they stand; the first is the one a category's page opens on. */
-const TABS = ['files', 'sort', 'duplicates', 'look-alikes', 'done', 'info'] as const;
+const TABS = ['files', 'sort', 'duplicates', 'look-alikes', 'google-albums', 'done', 'info'] as const;
 type StagingTab = typeof TABS[number];
 const isTab = (value: string | null): value is StagingTab => TABS.includes(value as StagingTab);
 
@@ -42,14 +43,6 @@ const SUBTITLE = 'New media to sort before it joins the shared library. Only you
 
 const LANE_ICONS: Record<StagingLane, string> = { sort: 'arrows-sort', everyday: 'calendar', undated: 'calendar-question', clutter: 'photo-x' };
 
-/** The page of `category`: its Files tab, at the folder `dir` below it (none: the category itself), in the Nodes view when asked. */
-const categoryRoute = (category: string, dir = '', nodes = false): string => {
-  const params = new URLSearchParams({ c: category });
-  if (dir) params.set('dir', dir);
-  if (nodes) params.set('view', NODES_VIEW);
-  return `/staging?${params}`;
-};
-
 export const handle = { fullBleed: true, signedIn: true };
 
 /**
@@ -58,9 +51,11 @@ export const handle = { fullBleed: true, signedIn: true };
  * Files, its folders and files (`?dir=`), the tab it opens on; Sort, the stream of its suggested
  * groups to decide one by one (`?tab=sort`, `?g=` the group under the cursor), whose lane
  * (`?lane=`) and order (`?order=new`) are chosen at the right of the header's tabs; Duplicates, its
- * exact copies to resolve; Look-alikes, the same picture in other bytes, for a person to judge;
- * Done, what was decided in it, with Undo; and Info, how files get into it. Its header's back link leads to Staging, and on Files inside a folder to the folder above
- * the one on screen, which then names the page; its Upload adds files to today's folder of the
+ * exact copies by the folders they lie in; Look-alikes, the same picture in other bytes, by what is to decide;
+ * Google albums, those of the Google Photos exports in it, while it has any to decide on or ignored;
+ * Done, what was decided in it, with Undo; and Info, how files get into it. Its header's back link
+ * leads to Staging, and on Files inside a folder to the folder above the one on screen, which then
+ * names the page; its Upload adds files to today's folder of the
  * category, and a drop on it folders and all; its Edit renames or removes the category. The
  * overview has no Upload: its one action is New category, and files dropped on it go into the
  * category whose tile they are dropped on.
@@ -188,13 +183,16 @@ function CategoryPage({ user, status, category, refetchStatus }: CategoryPagePro
     refetchGroups();
   }, [refetchStatus, refetchGroups]);
 
-  // The Duplicates and Look-alikes tabs' decisions, followed here so that a run shows its progress and Stop on every tab.
+  // The Duplicates and Look-alikes tabs' decisions, held here so that one undone on the Done tab is no longer offered there.
   const duplicates = useDuplicateDecisions(category.path);
   // The Sort tab's, held here so that leaving the tab is not leaving the visit.
   const groups = useGroupDecisions(category.albumsPath, changed);
+  // The Google albums tab's, likewise.
+  const takeouts = useTakeoutDecisions(category.path, changed);
   const undone = (ids: string[]) => {
     duplicates.undone(ids);
     groups.undone(ids);
+    takeouts.undone(ids);
     changed();
   };
 
@@ -307,6 +305,13 @@ function CategoryPage({ user, status, category, refetchStatus }: CategoryPagePro
                 Look-alikes <Count value={counts.near.library + counts.near.inbox} />
               </Group>
             </Tabs.Tab>
+            {(category.takeoutAlbums.open + category.takeoutAlbums.ignored > 0 || tab === 'google-albums') && (
+              <Tabs.Tab value='google-albums' leftSection={<TablerIcon name='library-photo' size={16} />}>
+                <Group gap={6}>
+                  Google albums <Count value={category.takeoutAlbums.open} />
+                </Group>
+              </Tabs.Tab>
+            )}
             <Tabs.Tab value='done' leftSection={<TablerIcon name='checks' size={16} />}>
               <Group gap={6}>
                 Done <Count value={category.decided.filed + category.decided.discarded} />
@@ -369,9 +374,7 @@ function CategoryPage({ user, status, category, refetchStatus }: CategoryPagePro
         actions={actions}
       />
 
-      {duplicates.bulk && <DuplicateBulkProgress bulk={duplicates.bulk} onStop={duplicates.stopBulk} />}
-
-      {/* On a wider screen the Sort tab's stream reaches from the header, or a run's progress below it, to the window's foot. */}
+      {/* On a wider screen the Sort tab's stream reaches from the header to the window's foot. */}
       <Box
         pt={tab === 'sort' && fill ? 0 : 'lg'}
         pb={tab === 'sort' && fill ? 0 : fill ? 'md' : 'lg'}
@@ -398,10 +401,13 @@ function CategoryPage({ user, status, category, refetchStatus }: CategoryPagePro
           />
         </Tabs.Panel>
         <Tabs.Panel value='duplicates'>
-          <DuplicatesTab kind='exact' category={category} decisions={duplicates} />
+          <DuplicatesTab category={category} decisions={duplicates} />
         </Tabs.Panel>
         <Tabs.Panel value='look-alikes'>
-          <DuplicatesTab kind='near' category={category} decisions={duplicates} />
+          <LookAlikesTab category={category} decisions={duplicates} />
+        </Tabs.Panel>
+        <Tabs.Panel value='google-albums'>
+          <GoogleAlbumsTab category={category} decisions={takeouts} onChanged={refetchStatus} />
         </Tabs.Panel>
         <Tabs.Panel value='done'>
           <DoneTab category={category.name} onUndone={undone} />

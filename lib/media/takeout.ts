@@ -149,6 +149,9 @@ const unnumbered = (name: string): { name: string; counter?: number } => {
 /** The edit suffixes Google gives an edited copy, in the languages a Takeout is written in. */
 const EDITED = /^(.+)-(edited|bearbeitet|modifié|editado|editada|modificato|bewerkt|redigerad|redigeret|redigert|muokattu|edytowane|upraveno|szerkesztett)$/iu;
 
+/** The name, without its extension, of the photo an edited copy named `stem` was made from; undefined for one not so named. */
+export const editedStem = (stem: string): string | undefined => EDITED.exec(stem)?.[1];
+
 const VIDEO_EXT = /^\.(mp4|mov)$/i;
 
 /** A cut name is believed only this long, so a short one cannot claim a photo by chance. */
@@ -216,11 +219,11 @@ export const matchTakeout = (sidecars: TakeoutCandidate[], media: string[]): Tak
   for (const name of media.toSorted()) {
     if (claimed.has(name)) continue;
     const { stem, ext } = split(name);
-    const edited = EDITED.exec(stem);
-    if (edited) {
+    const edited = editedStem(stem);
+    if (edited !== undefined) {
       // The original in the same format, or failing that the one photo of that name in any.
-      const original = sidecarOf.has(`${edited[1]}${ext}`) ? `${edited[1]}${ext}` : (() => {
-        const found = [...sidecarOf.keys()].filter((photo) => split(photo).stem === edited[1]);
+      const original = sidecarOf.has(`${edited}${ext}`) ? `${edited}${ext}` : (() => {
+        const found = [...sidecarOf.keys()].filter((photo) => split(photo).stem === edited);
         return found.length === 1 ? found[0] : undefined;
       })();
       if (original) shared.set(name, sidecarOf.get(original)!);

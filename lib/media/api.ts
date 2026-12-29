@@ -522,8 +522,11 @@ export type AlbumListItem = {
   /**
    * How many members it has, counted from its child names and those of its `files/`: every child
    * but the cover, the series links, dot names and `files/` itself, so a document it holds counts too.
+   * Absent from `album list --uncounted`.
    */
-  itemCount: number;
+  itemCount?: number;
+  /** Where its cover picture is, for one that has been given a cover. */
+  cover?: string;
   origin?: string;
   modtime?: number;
   description?: string;
@@ -548,9 +551,10 @@ export type AlbumListItem = {
  */
 export type AlbumListResult = { items: AlbumListItem[]; nextCursor: string | null };
 
-/** One album in `album info`: its `album list` row, and what only a read of the album gives. */
-export type AlbumInfo = AlbumListItem & {
+/** One album in `album info`: its `album list` row, its cover as `coverPhoto`, and what only a read of the album gives. */
+export type AlbumInfo = Omit<AlbumListItem, 'cover' | 'itemCount'> & {
   id: string;
+  itemCount: number;
   /** Where its `coverPhoto` link points, or null without one. */
   coverPhoto: string | null;
   /** The album before it in a series (its `previous` link, `album set … previous`), or null without one. It may no longer exist. */
@@ -620,6 +624,10 @@ export type DatedMedia = {
   angle?: number;
   /** Pixel aspect ratio of that raster; only an anamorphic video carries one. */
   sar?: number;
+  /** What somebody wrote about it (`dayinhistory --captions`). */
+  description?: string;
+  /** The album it is in: the one it lies in, or else one that links it (`dayinhistory --captions`). */
+  album?: { path: string; name: string };
 };
 
 /** `dayinhistory`: one calendar day, in every year the archive has something on it. */
@@ -681,11 +689,26 @@ export type FuzzyDuplicateScan = { mode: 'fuzzy'; totalClusters: number; cluster
 export type FuzzyDuplicatesOf = { mode: 'fuzzy'; path: string; count: number; duplicates: { path: string; similarity: number }[] };
 
 /**
- * What `merge-duplicates` fills into the kept file from the dropped ones: its fields, the people
- * named in boxes (`faces`) and `people/` tags, the comments, the paired sidecar (`<file>/sidecar`),
- * and the drops' library albums.
+ * What `merge-duplicates` fills into the kept file from the dropped ones: its fields, among them the
+ * camera and the language of its text a person said (`camera`, `language`), the paired sidecar
+ * (`<file>/sidecar`), the files kept under it (`versions/`), the people named in boxes (`faces`) and
+ * `people/` tags, the comments, and the drops' library albums.
  */
-export type MergeField = 'description' | 'time' | 'place' | 'labels' | 'star' | 'sidecar' | 'faces' | 'people' | 'comments' | 'albums';
+export type MergeField =
+  | 'description'
+  | 'time'
+  | 'place'
+  | 'camera'
+  | 'labels'
+  | 'photographer'
+  | 'star'
+  | 'language'
+  | 'sidecar'
+  | 'versions'
+  | 'faces'
+  | 'people'
+  | 'comments'
+  | 'albums';
 
 /** A point a sidecar names, in degrees. */
 export type SidecarPoint = { lat: number; lng: number };
@@ -816,8 +839,12 @@ export type DuplicateWhere = 'library' | 'inbox';
  */
 type DuplicateMethod = 'sscd' | 'keyframes' | 'chromaprint';
 
-/** A file a staged file looks like: its node id, how that was found, and how alike they are, 0–1. */
-export type DuplicatePeer = { id: string; method: DuplicateMethod; score: number };
+/**
+ * A file a staged file looks like: its node id, how that was found, and how alike they are, 0–1.
+ * `capture` when the two are shown to be one capture, by their clocks and names, rather than taken
+ * for one by their likeness.
+ */
+export type DuplicatePeer = { id: string; method: DuplicateMethod; score: number; capture?: true };
 
 /**
  * `duplicate` on a staged media original, written whole by `@archive/staging/duplicates` and
@@ -858,8 +885,9 @@ export type DuplicateFinding = {
 export type DuplicateDecision = { separate?: string[] };
 
 /**
- * `staging separate <file> <other>…`: the pairs recorded as not the same picture (`--undo`: no longer
- * recorded so), each on both of its staged files, and the near findings decided again.
+ * `staging separate <file> <other>…`: the pairs recorded as not the same picture (`--off`: no longer
+ * recorded so), each on both of its staged files, and the near findings decided again. The pairs are
+ * the first file with each other one, or with `--mutual` every two of the files named.
  */
 export type DuplicateSeparateResult = { ok: true; pairs: number; undone: boolean };
 
@@ -919,25 +947,40 @@ export type DuplicateReason = { rule: DuplicateKeepRule; keep: string; over: str
 /**
  * `outside-scope`: some files the set would drop lie outside the folder read, so resolving it
  * there leaves them. `staged-larger`: a staged look-alike has more pixels than the library file
- * kept. `possible-burst`: two of its files are the same size, from the same camera, in the same
- * second — perhaps two shots of a burst rather than one picture twice.
+ * kept. `several-originals`: a file the set would drop is as likely a version of another of its files
+ * as of the one kept, and nothing says which.
  */
-export type DuplicateFlag = 'outside-scope' | 'staged-larger' | 'possible-burst';
+export type DuplicateFlag = 'outside-scope' | 'staged-larger' | 'several-originals';
 
 /**
  * Why a set cannot be resolved as it is: its kept file is gone or no longer the same bytes
- * (`keep-gone`), dropping the copies would fill in a kept file the caller cannot write
- * (`keep-not-writable`), or, when resolving, it no longer is what was asked for (`changed`).
- * `needs-review`: a set of look-alikes a person resolves one at a time, never `--apply`.
+ * (`keep-gone`), or dropping the copies would fill in a kept file the caller cannot write
+ * (`keep-not-writable`). `needs-review`: a set of look-alikes a person resolves one at a time,
+ * never `--apply`.
  */
-export type DuplicateBlock = 'keep-gone' | 'keep-not-writable' | 'changed' | 'needs-review';
+export type DuplicateBlock = 'keep-gone' | 'keep-not-writable' | 'needs-review';
+
+/**
+ * Why resolving left a set alone: what blocks it (`DuplicateBlock`), it no longer is what was asked
+ * for (`changed`), none of its files lies in the folder it was to be kept in (`not-in-folder`), or
+ * the library's photo stays beside the file chosen, so that keeping it drops nothing
+ * (`library-stays`).
+ */
+export type DuplicateSkip = DuplicateBlock | 'changed' | 'not-in-folder' | 'library-stays';
+
+/**
+ * What makes every file a set of look-alikes drops a plainly lesser version of the one it keeps:
+ * fewer pixels (`smaller`), or as many, compressed harder (`recompressed`).
+ */
+export type DuplicateLesser = 'smaller' | 'recompressed';
 
 /**
  * One file of a duplicate set. `place` says whether it is in the library or staged; a staged one
  * is `inScope` when it lies in the folder read. Its picture is drawn from `previewPath`'s
  * renditions — its own, or a byte twin's when it has none — when `thumbnails` says they exist, else
  * from the file itself. `carries` is what dropping it would fill into the kept file (none for the
- * kept one); `album` the library album holding a library file.
+ * kept one); `album` the library album holding a library file, which is `replaceable` when the
+ * reader may put a staged file in its place (`staging replace`).
  */
 export type DuplicateMember = {
   id: string;
@@ -948,6 +991,8 @@ export type DuplicateMember = {
   height?: number;
   duration?: number;
   takenAt?: string;
+  /** What `takenAt` was read from: `manual`, `gps`, `camera`, `sidecar` or `name`. */
+  takenAtSource?: string;
   size?: number;
   place: DuplicateWhere;
   inScope: boolean;
@@ -955,8 +1000,11 @@ export type DuplicateMember = {
   thumbnails: boolean;
   carries: MergeField[];
   album?: { path: string; name: string };
-  /** In a set of look-alikes, how alike it is to the set's anchor (absent on the anchor). */
+  replaceable?: boolean;
+  /** In a set of look-alikes, how alike it is to the file kept; absent on that one, and on one not alike to it. */
   score?: number;
+  /** In a set of look-alikes, the files of it this one is alike to, by id: those that keeping it drops when they are staged. */
+  alike?: string[];
   /** The camera it came from (`cameraPath`), when known. */
   camera?: string;
   /** Its staged byte copies, which go with it when it is dropped. */
@@ -966,14 +1014,15 @@ export type DuplicateMember = {
 /**
  * A duplicate set in a staging inbox. An exact set, keyed `exact:<the original's id>`, is
  * byte-identical files: the original — a library file (`where: 'library'`) or the first staged one
- * (`inbox`) — and its staged copies. A near set, keyed `near:<its anchor's id>`, is a staged
- * picture or video and the files it looks like, in the library when any is there; `score` is the
- * best likeness. `keep` is the file kept (by `reasons`, or as chosen) and `discard` the staged
+ * (`inbox`) — and its staged copies. A near set, keyed `near:<its anchor's id>`, is staged files
+ * alike to each other, one through another, and the library files they look like, its anchor the
+ * staged one of the smallest id; `score` is the best likeness. `keep` is the file kept (by `reasons`, or as chosen) and `discard` the staged
  * files resolving it drops: those in the folder read, alike to the kept one, each with its byte
  * copies. `staged` lists the staged files, the kept one first when it is staged, and `existing`
  * the library ones. `carries` is what the kept file would gain from the dropped ones
- * (`merge-duplicates`' fill-only merge). `bulk` says `staging dedupe --apply` resolves it;
- * otherwise `blocked` says why not.
+ * (`merge-duplicates`' fill-only merge). `lesser` says every file it drops is plainly a lesser
+ * version of the one kept, and has nothing better than it: neither its pixels nor its date. `bulk`
+ * says `staging dedupe --apply` resolves it; otherwise `blocked` says why not.
  */
 export type DuplicateSet = {
   key: string;
@@ -990,6 +1039,7 @@ export type DuplicateSet = {
   carries: MergeField[];
   reclaimableBytes: number;
   flags: DuplicateFlag[];
+  lesser?: DuplicateLesser;
   bulk: boolean;
   blocked?: DuplicateBlock;
 };
@@ -1000,9 +1050,54 @@ export type DuplicateSet = {
  * in this order: copies of library photos, copies within the inbox, look-alikes of library photos,
  * look-alikes within the inbox; each set on the page of its first file in the scope. `cursor` goes
  * on where the page ended; null after the last. `staging duplicates <group>` answers every set of a
- * suggested group's members at once, with no cursor.
+ * suggested group's members at once, with no cursor, and `staging duplicates [<scope>] <key>…` the
+ * sets named, in their order, without those that are gone.
  */
 export type DuplicatePage = { scope: string; sets: DuplicateSet[]; cursor: string | null };
+
+/** A library album and how many of a folder's copies are of its photos. */
+export type DuplicateAlbum = { path: string; name: string; files: number };
+
+/**
+ * A staging folder with copies of library photos: how many lie directly in it (`files`), of how
+ * many files there in all (`holds`), how many bytes they take up, the albums their originals are in,
+ * those of most of them first (one in no album is in none), and the sets they belong to.
+ */
+export type DuplicateLibraryFolder = { path: string; files: number; holds: number; bytes: number; albums: DuplicateAlbum[]; keys: string[] };
+
+/**
+ * One of the folders photos lie in more than once: how many of their files lie directly in it, and
+ * the name of one. `named` when a person or an import named the folder, rather than a camera or a
+ * service, so that Sort can suggest an album of what lies in it; `inScope` when it lies in the
+ * folder read, as only a file there is dropped.
+ */
+export type DuplicateFolder = { path: string; files: number; sample: string; named: boolean; inScope: boolean };
+
+/**
+ * How the names of a photo's copies differ: not at all (`same`), by the mark a copy is given, such
+ * as `(1)` (`marked`), or otherwise (`other`).
+ */
+export type DuplicateNames = 'same' | 'marked' | 'other';
+
+/**
+ * The photos (`keys`, their sets) that lie, more than once, in the same folders of the inbox:
+ * their files in the folder read, the bytes keeping one of each frees, and how their names differ,
+ * by the photo whose names differ most. The first of `folders` is the one to keep them in unless a
+ * person says otherwise: one outside the folder read, as what lies there stays, then one that is
+ * `named`, then the one with the fewest names marked as a copy's, then the one most of them were
+ * staged in first. Photos that lie more than once in one
+ * folder alone are in a row for those with only a mark between them, and one for the others.
+ */
+export type DuplicateFolderSet = { folders: DuplicateFolder[]; files: number; bytes: number; names: DuplicateNames; keys: string[] };
+
+/**
+ * `staging duplicates [<scope>] --by folder [--where W]`: every set of exact copies in the scope by
+ * the folders its files lie in, those with most files first: the copies of library photos by the
+ * folder they lie in (`library`), a photo with copies in several in each; and the photos that lie
+ * more than once in the inbox by all of their folders (`inbox`), each in one. `lost` counts the
+ * copies in neither, since their original is not where they say; `--repair` decides those again.
+ */
+export type DuplicateFolders = { scope: string; library: DuplicateLibraryFolder[]; inbox: DuplicateFolderSet[]; lost: number };
 
 /**
  * `staging duplicates [<scope>] --counts`: the staged copies in `scope` by where their original
@@ -1025,7 +1120,7 @@ export type DuplicateResolveResult = {
   journal: string | null;
   batch: string | null;
   merged: { keep: string; fields: MergeField[] }[];
-  skipped: { key: string; reason: DuplicateBlock }[];
+  skipped: { key: string; reason: DuplicateSkip }[];
   cursor: string | null;
   more: boolean;
   remaining: number | null;

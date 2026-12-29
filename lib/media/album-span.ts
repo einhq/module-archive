@@ -12,6 +12,7 @@
 import type { Command } from '@ein/client';
 import { albumMembers, everyonesAccess } from '@archive/media/album-members';
 import type { AlbumSpanRow, AlbumTrip } from '@archive/media/api';
+import { NODE_TYPE_ALBUM } from '@archive/media/types';
 
 /**
  * Earliest plausible capture date; the first surviving photograph is 1826, the
@@ -97,7 +98,7 @@ const latest = (...values: (string | undefined)[]): string | undefined => values
  * while its day is before the media's first, a hand-set end while its day is after the media's
  * last; an album with nothing dated takes them as they are. The trip widens the span past both.
  */
-export const albumSpan = (media: MediaSpan, attrs: Record<string, unknown>): Omit<AlbumSpanRow, 'path'> => {
+const albumSpan = (media: MediaSpan, attrs: Record<string, unknown>): Omit<AlbumSpanRow, 'path'> => {
   const firstDay = media.mediaStart?.slice(0, 10);
   const lastDay = media.mediaEnd?.slice(0, 10);
   const start = day(attrs.spanStart);
@@ -112,4 +113,29 @@ export const albumSpan = (media: MediaSpan, attrs: Record<string, unknown>): Omi
     spanStart,
     spanEnd,
   };
+};
+
+/** The attrs an album's span is written to, and the hand-set ends it drops once the media reach them. */
+const WRITTEN = ['timeStart', 'timeEnd', 'mediaCount', 'spanStart', 'spanEnd'] as const;
+
+/** True when the node's stored span already matches what was just computed. */
+const isCurrent = (attrs: Record<string, unknown>, span: Omit<AlbumSpanRow, 'path'>): boolean => WRITTEN.every((key) => attrs[key] === span[key]);
+
+/**
+ * One album's span, written unless `dryRun`. Undefined for a node that is not an album, and for
+ * one whose span is already current — unless `dryRun`, which answers every album it reads.
+ */
+export const writeAlbumSpan = async (cmd: Command, path: string, dryRun = false): Promise<AlbumSpanRow | undefined> => {
+  const node = await cmd.sys.vfs.get(cmd.access, path);
+  if (node.type !== NODE_TYPE_ALBUM) return undefined;
+
+  const attrs = node.attrs as Record<string, unknown>;
+  const span = albumSpan(await mediaSpan(cmd, path), attrs);
+  if (dryRun) return { path, ...span };
+  if (isCurrent(attrs, span)) return undefined;
+
+  await cmd.sys.vfs.update(cmd.access, path, {
+    attrs: Object.fromEntries(WRITTEN.map((key) => [key, span[key] ?? null])),
+  });
+  return { path, ...span };
 };

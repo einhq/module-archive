@@ -6,27 +6,29 @@
  * A page is one class of findings — copies of library photos, copies within the inbox, look-alikes
  * of library photos, look-alikes within the inbox — read off the `duplicate_found` index in
  * node-id order, within the folder asked for. A copy's set is its original and every staged copy
- * naming it, found by one indexed lookup of their checksum; a look-alike's set is the file and the
- * files its finding lists. A set is answered on the page of its first file in the folder (its
- * anchor) — for look-alikes, the smallest id among the staged ones of the class alike to each
- * other — so across pages each set comes once, and a file outside the folder never hides one. A
+ * naming it, found by one indexed lookup of their checksum; a look-alike's set is the staged files
+ * alike to each other, one through another, and what their findings list. A set is answered on the
+ * page of its first file in the folder (its anchor) — for look-alikes, the smallest id among the
+ * staged ones of the class — so across pages each set comes once, and a file outside the folder never hides one. A
  * page of N sets is one keyset query (and more when sets have several files), one lookup of their
- * checksums or look-alikes, and four batched reads for the whole page: the files' children
+ * checksums, or of their look-alikes for each step from one to the next, and four batched reads for the whole page: the files' children
  * (thumbnails, places, comments, people), the reader's stars, and the library albums holding the
  * library files. A suggested group is read whole: the sets of its members, at most
  * `GROUP_SETS_MAX`; so are staged files named one by one, at most `FILE_SETS_MAX`. What each set keeps, drops and would merge is
  * `@archive/staging/duplicate-rules`'.
  */
-import type { DuplicateCounts, DuplicateKind, DuplicateMember, DuplicatePage, DuplicateSet, DuplicateWhere } from '@archive/media/api';
+import type { DuplicateCounts, DuplicateKind, DuplicateLesser, DuplicateMember, DuplicatePage, DuplicateSet, DuplicateWhere } from '@archive/media/api';
 import { isLibraryPath } from '@archive/paths';
 import { POSITION_CHILD } from '@archive/location/location-link';
 import { albumMembers } from '@archive/media/album-members';
-import { COMMENTS_DIR, PEOPLE_DIR } from '@archive/media/merge-duplicates';
+import { COMMENTS_DIR, PEOPLE_DIR, PHOTOGRAPHER_LINK } from '@archive/media/merge-duplicates';
 import { displaySize } from '@archive/media/near-duplicates';
 import { SIDECAR_CHILD } from '@archive/media/paired-sidecar';
-import { decideExactSet, decideNearSet, type NearRuleFile, type RuleFile } from '@archive/staging/duplicate-rules';
+import { VERSIONS_DIR } from '@archive/media/versions';
+import { decideExactSet, decideNearSet, type NearLink, type NearRuleFile, type RuleFile } from '@archive/staging/duplicate-rules';
 import { DUPLICATE_ATTR, findingOf, inboxOf, separatedFrom, type TwinNode, twinsOfMany } from '@archive/staging/duplicates';
 import { parseStagedPath, stagingRoots } from '@archive/staging/paths';
+import { storeFinder } from '@archive/staging/stores';
 import type { AttrCondition, AttrRef, Command, NodeQuery } from '@ein/client';
 import { verifyAccess } from '@ein/client';
 import { basename, dirname } from '@std/path';
@@ -57,8 +59,9 @@ const DUPLICATE_CLASSES: DuplicateClass[] = [
 /** Rows a page examines per set it holds at most, before it ends short with a cursor. */
 const ROW_BUDGET = 10;
 
-/** Index rows read at once, at least. */
+/** Index rows read at once, at least; and by a read of a whole class. */
 const MIN_BATCH = 32;
+const CLASS_BATCH = 1_000;
 
 /** Links one lookup of the page's stars returns at most. */
 const LINK_LIMIT = 100_000;
@@ -72,9 +75,10 @@ const field = (name: string): AttrRef => ({ path: [DUPLICATE_ATTR, name] });
 
 /**
  * Where a read looks: `user`'s inbox and a folder of it, `whole` when that is the inbox's `files/`;
- * or a suggested group of it (`path`), whose members (`members`, by id) are the files read.
+ * or a suggested group of it (`path`), whose members (`members`, by id) are the files read. With
+ * `only`, a file is in it only when it lies directly in that folder.
  */
-export type DuplicateScope = { user: string; path: string; whole: boolean; members?: ReadonlySet<string> };
+export type DuplicateScope = { user: string; path: string; whole: boolean; members?: ReadonlySet<string>; only?: string };
 
 /** `path` as a scope of `user`'s inbox: its `files/` or anything under it. Throws for anything else. */
 export const duplicateScope = (user: string, path: string): DuplicateScope => {
@@ -144,13 +148,14 @@ const classQuery = (scope: DuplicateScope, which: DuplicateClass, after: string 
 });
 
 /** Whether a file lies in the scope: among a group's members, or in the folder. */
-const inScope = (scope: DuplicateScope, file: { id: string; path: string }): boolean => scope.members ? scope.members.has(file.id) : file.path.startsWith(`${scope.path}/`);
+export const inScope = (scope: DuplicateScope, file: { id: string; path: string }): boolean =>
+  (scope.only === undefined || dirname(file.path) === scope.only) && (scope.members ? scope.members.has(file.id) : file.path.startsWith(`${scope.path}/`));
 
 /** An exact set as found: its class, its original (undefined when it is not where the copies say), and its copies. */
-type FoundExact = { kind: 'exact'; where: DuplicateWhere; originalId: string; sha256: string; original?: TwinNode; copies: TwinNode[] };
+export type FoundExact = { kind: 'exact'; where: DuplicateWhere; originalId: string; sha256: string; original?: TwinNode; copies: TwinNode[] };
 
-/** A near set as found: its anchor, and the files its finding lists that are where it says, with how alike each is. */
-type FoundNear = { kind: 'near'; where: DuplicateWhere; anchor: TwinNode; peers: { twin: TwinNode; score: number }[] };
+/** A near set as found: the staged file it is keyed by, every file of it (the anchor first), and which are alike. */
+type FoundNear = { kind: 'near'; where: DuplicateWhere; anchor: TwinNode; files: TwinNode[]; links: NearLink[] };
 
 type FoundSet = FoundExact | FoundNear;
 
@@ -171,44 +176,118 @@ const setAmong = (user: string, where: DuplicateWhere, originalId: string, sha25
 };
 
 /**
- * The near sets of `rows` (staged files with near findings in `scope`'s inbox) as `reader` finds
- * them: each row's look-alikes that are still in the library or staged in the inbox as originals,
- * and not separated from it since. With `anchored`, only the rows that anchor their set: in the
- * scope, with no staged look-alike of a smaller id in the scope and the same class listing it
- * back. One batched read of every row's look-alikes and their paths.
+ * The sets the copies among `rows`, of the class of originals that lie `where`, belong to: one for
+ * each original not in `seen`, which it joins. One lookup of their checksums' twins.
  */
-const nearSetsOf = async (cmd: Command, scope: DuplicateScope, rows: TwinNode[], anchored: boolean): Promise<FoundNear[]> => {
-  const { vfs } = cmd.sys;
-  const ids = [...new Set(rows.flatMap((row) => (findingOf(row.attrs)?.peers ?? []).map((peer) => peer.id)))];
-  const [nodes, paths] = ids.length > 0
-    ? await Promise.all([vfs.getNodesByIds(cmd.access, ids), vfs.resolveIdPaths(cmd.access, ids)])
-    : [new Map(), new Map<string, string[]>()];
-  const sets: FoundNear[] = [];
+const exactSetsAmong = async (
+  cmd: Command,
+  user: string,
+  where: DuplicateWhere,
+  rows: { node: { attrs: unknown } }[],
+  seen: Set<string>,
+): Promise<FoundExact[]> => {
+  const fresh = new Map<string, string>();
   for (const row of rows) {
-    const finding = findingOf(row.attrs);
-    if (finding?.kind !== 'near' || finding.inbox !== scope.user || inboxOf(row.path) !== scope.user) continue;
-    const apart = new Set(separatedFrom(row.attrs));
-    const peers: FoundNear['peers'] = [];
-    for (const peer of finding.peers ?? []) {
-      const node = nodes.get(peer.id);
-      const path = paths.get(peer.id)?.find((each) => isLibraryPath(each) || inboxOf(each) === scope.user);
-      if (!node || path === undefined || apart.has(peer.id)) continue;
-      const attrs = node.attrs as Record<string, unknown>;
-      if (separatedFrom(attrs).includes(row.id)) continue;
-      if (inboxOf(path) === scope.user && findingOf(attrs)?.of !== undefined) continue;
-      peers.push({ twin: { id: peer.id, path, attrs, props: node.props }, score: peer.score });
+    const attrs = row.node.attrs as Record<string, unknown>;
+    const of = findingOf(attrs)?.of;
+    if (of === undefined || typeof attrs.sha256 !== 'string' || seen.has(of)) continue;
+    seen.add(of);
+    fresh.set(of, attrs.sha256);
+  }
+  const twins = await twinsOfMany(cmd.sys.vfs, cmd.access, fresh.values());
+  return [...fresh].map(([originalId, sha256]) => setAmong(user, where, originalId, sha256, twins.get(sha256) ?? []));
+};
+
+/** Every exact set with a copy in the scope whose original lies `where`, each once. */
+export const exactSetsIn = async (cmd: Command, scope: DuplicateScope, where: DuplicateWhere): Promise<FoundExact[]> => {
+  const sets: FoundExact[] = [];
+  const seen = new Set<string>();
+  let after: string | null = null;
+  for (;;) {
+    const rows: Awaited<ReturnType<Vfs['query']>> = await cmd.sys.vfs.query(cmd.access, classQuery(scope, { kind: 'exact', where }, after, CLASS_BATCH));
+    sets.push(...await exactSetsAmong(cmd, scope.user, where, rows, seen));
+    if (rows.length < CLASS_BATCH) return sets;
+    after = rows[rows.length - 1].id;
+  }
+};
+
+/** Steps from one look-alike to the next a set is followed for at most. */
+const NEAR_STEPS = 16;
+
+/**
+ * The near sets of `rows` (staged files with near findings in `scope`'s inbox) as `reader` finds
+ * them. A set is the staged files that list each other, one through another, with every file their
+ * findings list: those still in the library or staged in the inbox as originals, and not separated
+ * since. Its anchor is its smallest-id staged file in the scope, one with a look-alike in the
+ * library before one with none, so it is of one class. `which` says what is answered: the sets a
+ * row anchors (`anchored`), each set holding a row once (`each`), or for every row its set, keyed by
+ * that row (`named`). Each step from look-alike to look-alike is one batched read for all the rows.
+ */
+const nearSetsOf = async (cmd: Command, scope: DuplicateScope, rows: TwinNode[], which: 'anchored' | 'each' | 'named'): Promise<FoundNear[]> => {
+  const { vfs } = cmd.sys;
+  /** What a staged file of the inbox lists, when it has a near finding there. */
+  const listed = (twin: TwinNode) => {
+    const finding = findingOf(twin.attrs);
+    return finding?.kind === 'near' && finding.inbox === scope.user && inboxOf(twin.path) === scope.user ? finding : undefined;
+  };
+  /** Every file read so far, by id; undefined for one no set can hold. */
+  const known = new Map<string, TwinNode | undefined>(rows.filter(listed).map((row) => [row.id, row]));
+  const starts = [...known.values()] as TwinNode[];
+  for (let step = 0, edge = starts; edge.length > 0 && step < NEAR_STEPS; step++) {
+    const ids = [...new Set(edge.flatMap((twin) => (listed(twin)?.peers ?? []).map((peer) => peer.id)))].filter((id) => !known.has(id));
+    if (ids.length === 0) break;
+    const [nodes, paths] = await Promise.all([vfs.getNodesByIds(cmd.access, ids), vfs.resolveIdPaths(cmd.access, ids)]);
+    edge = [];
+    for (const id of ids) {
+      const node = nodes.get(id);
+      const path = paths.get(id)?.find((each) => isLibraryPath(each) || inboxOf(each) === scope.user);
+      const attrs = (node?.attrs ?? {}) as Record<string, unknown>;
+      const held = node && path !== undefined && !(inboxOf(path) === scope.user && findingOf(attrs)?.of !== undefined);
+      known.set(id, held ? { id, path, attrs, props: node.props } : undefined);
+      if (held && listed(known.get(id)!)) edge.push(known.get(id)!);
     }
-    if (peers.length === 0) continue;
-    if (anchored) {
-      if (!inScope(scope, row)) continue;
-      const before = peers.some(({ twin }) => {
-        const theirs = findingOf(twin.attrs);
-        return twin.id < row.id && inboxOf(twin.path) === scope.user && inScope(scope, twin) && theirs?.kind === 'near' && theirs.where === finding.where &&
-          (theirs.peers ?? []).some((each) => each.id === row.id);
-      });
-      if (before) continue;
+  }
+
+  /** The files `twin` lists that a set can hold, with what its finding says of each. */
+  const peersOf = (twin: TwinNode) =>
+    (listed(twin)?.peers ?? []).flatMap((peer) => {
+      const other = known.get(peer.id);
+      return other && !separatedFrom(twin.attrs).includes(other.id) && !separatedFrom(other.attrs).includes(twin.id) ? [{ twin: other, peer }] : [];
+    });
+  /** The staged files of the set `start` is in: those that list each other, one through another. */
+  const coreOf = (start: TwinNode): TwinNode[] => {
+    const core = new Map([[start.id, start]]);
+    for (const twin of core.values()) {
+      for (const { twin: other } of peersOf(twin)) {
+        if (!core.has(other.id) && peersOf(other).some((back) => back.twin.id === twin.id)) core.set(other.id, other);
+      }
     }
-    sets.push({ kind: 'near', where: finding.where ?? 'inbox', anchor: row, peers });
+    return [...core.values()];
+  };
+
+  const sets: FoundNear[] = [];
+  const answered = new Set<string>();
+  for (const row of starts) {
+    if (which !== 'named' && answered.has(row.id)) continue;
+    const core = coreOf(row);
+    for (const twin of core) answered.add(twin.id);
+    const links = new Map<string, NearLink>();
+    const files = new Map(core.map((twin) => [twin.id, twin]));
+    for (const twin of core) {
+      for (const { twin: other, peer } of peersOf(twin)) {
+        files.set(other.id, other);
+        const [a, b] = [twin.id, other.id].sort();
+        links.set(`${a} ${b}`, { a, b, score: peer.score, capture: peer.capture === true });
+      }
+    }
+    if (links.size === 0) continue;
+    const eligible = core.filter((twin) => inScope(scope, twin));
+    const inLibrary = eligible.filter((twin) => listed(twin)?.where === 'library');
+    const first = (inLibrary.length > 0 ? inLibrary : eligible).sort((a, b) => (a.id < b.id ? -1 : 1))[0];
+    const anchor = which === 'named' ? row : first;
+    if (!anchor || (which === 'anchored' && !rows.some((each) => each.id === anchor.id))) continue;
+    files.delete(anchor.id);
+    sets.push({ kind: 'near', where: listed(anchor)?.where ?? 'inbox', anchor, files: [anchor, ...files.values()], links: [...links.values()] });
   }
   return sets;
 };
@@ -237,29 +316,20 @@ const findSets = async (cmd: Command, scope: DuplicateScope, classes: DuplicateC
   for (let index = first; index < classes.length; index++) {
     const which = classes[index];
     let after = index === first && start ? start.after : null;
-    /** Each exact set looked at in this class, by its original, and its anchor (none when it has none in scope). */
-    const anchors = new Map<string, string | undefined>();
+    /** The originals whose exact sets were looked at in this class. */
+    const seen = new Set<string>();
     for (;;) {
       const batch = Math.min(DUPLICATE_PAGE_MAX, Math.max(MIN_BATCH, 2 * (limit - sets.length)));
       const rows = await vfs.query(cmd.access, classQuery(scope, which, after, batch));
       /** The set each row anchors, by the row's id. */
       const pending = new Map<string, FoundSet>();
       if (which.kind === 'exact') {
-        const fresh = new Map<string, string>();
-        for (const row of rows) {
-          const finding = findingOf(row.node.attrs as Record<string, unknown>);
-          const sha256 = (row.node.attrs as { sha256?: unknown }).sha256;
-          if (finding?.of !== undefined && typeof sha256 === 'string' && !anchors.has(finding.of)) fresh.set(finding.of, sha256);
-        }
-        const twins = await twinsOfMany(cmd.sys.vfs, cmd.access, [...fresh.values()]);
-        for (const [originalId, sha256] of fresh) {
-          const set = setAmong(scope.user, which.where, originalId, sha256, twins.get(sha256) ?? []);
+        for (const set of await exactSetsAmong(cmd, scope.user, which.where, rows, seen)) {
           const anchor = set.copies.filter((copy) => inScope(scope, copy)).map((copy) => copy.id).sort()[0];
-          anchors.set(originalId, anchor);
           if (anchor !== undefined) pending.set(anchor, set);
         }
       } else {
-        for (const set of await nearSetsOf(cmd, scope, rows.map(twinOfRow), true)) pending.set(set.anchor.id, set);
+        for (const set of await nearSetsOf(cmd, scope, rows.map(twinOfRow), 'anchored')) pending.set(set.anchor.id, set);
       }
       for (const row of rows) {
         examined++;
@@ -283,14 +353,16 @@ const starredAmong = async (cmd: Command, paths: string[]): Promise<Set<string>>
   return new Set(links.filter((link) => link.absPath.startsWith(stars)).map((link) => link.target));
 };
 
+/** Where a library file lies: whether the reader may put files in the folder, and the album that is, or whose `files/` it is. */
+type LibraryPlace = { isOpen: boolean; album?: { path: string; name: string } };
+
 /**
- * The library album holding each of `files` (library files, by id and path): the album its
- * parent is, or whose `files/` its parent is. One batched read of parents, one of their nodes, and
- * for `files/` parents one more of each.
+ * Where each of `files`, library files by id and path, lies. One batched read of parents, one of
+ * their nodes, and for `files/` parents one more of each.
  */
-const albumsHolding = async (vfs: Vfs, access: Command['access'], files: { id: string; path: string }[]): Promise<Map<string, { path: string; name: string }>> => {
-  const held = new Map<string, { path: string; name: string }>();
-  if (files.length === 0) return held;
+export const placesOf = async (vfs: Vfs, access: Command['access'], files: { id: string; path: string }[]): Promise<Map<string, LibraryPlace>> => {
+  const places = new Map<string, LibraryPlace>();
+  if (files.length === 0) return places;
   const parents = await vfs.getParentLinksByIds(access, files.map((file) => file.id));
   const parentOf = new Map(files.flatMap((file) => {
     const link = parents.get(file.id)?.[0];
@@ -304,22 +376,20 @@ const albumsHolding = async (vfs: Vfs, access: Command['access'], files: { id: s
   const grand = viaFiles.length > 0 ? await vfs.getParentLinksByIds(access, [...new Set(viaFiles.map((file) => parentOf.get(file.id)!))]) : new Map();
   const grandIds = [...new Set([...grand.values()].flatMap((links) => links[0] ? [links[0].parentId] : []))];
   const grandNodes = grandIds.length > 0 ? await vfs.getNodesByIds(access, grandIds) : new Map();
-  const nameOf = (attrs: Record<string, unknown>, path: string) => typeof attrs.name === 'string' && attrs.name ? attrs.name : basename(path);
   for (const file of files) {
     const parentId = parentOf.get(file.id);
     const parent = parentId !== undefined ? nodes.get(parentId) : undefined;
-    if (parent?.type === 'album') {
-      held.set(file.id, { path: dirname(file.path), name: nameOf(parent.attrs, dirname(file.path)) });
-      continue;
-    }
-    const albumId = parentId !== undefined ? grand.get(parentId)?.[0]?.parentId : undefined;
-    const album = albumId !== undefined ? grandNodes.get(albumId) : undefined;
-    if (album?.type === 'album' && viaFiles.includes(file)) {
-      const path = dirname(dirname(file.path));
-      held.set(file.id, { path, name: nameOf(album.attrs, path) });
-    }
+    if (!parent) continue;
+    const folder = dirname(file.path);
+    const above = grandNodes.get(grand.get(parentId!)?.[0]?.parentId ?? '');
+    const [album, path] = parent.type === 'album' ? [parent, folder] : [above, dirname(folder)];
+    const name = album?.attrs.name;
+    places.set(file.id, {
+      isOpen: verifyAccess(access, parent.props, 'w') && verifyAccess(access, parent.props, 'x'),
+      ...(album?.type === 'album' ? { album: { path, name: typeof name === 'string' && name ? name : basename(path) } } : {}),
+    });
   }
-  return held;
+  return places;
 };
 
 /** A file's attrs as the page reads them. */
@@ -339,35 +409,39 @@ type MemberAttrs = {
   description?: string;
   whenManual?: string;
   positionManual?: unknown;
+  cameraManual?: boolean | null;
+  ocrLanguageManual?: string | null;
   labels?: unknown;
 };
 
 /** A set as read: the answer's set, and its members (with the copies it would drop) as the read found them. */
 export type ReadSet = { set: DuplicateSet; members: TwinNode[] };
 
-/** The members of a found set: an exact set's original and copies, a near set's anchor and look-alikes. */
-const membersOf = (set: FoundSet): TwinNode[] =>
-  set.kind === 'exact' ? [...(set.original ? [set.original] : []), ...set.copies] : [set.anchor, ...set.peers.map((peer) => peer.twin)];
+/** Which of a set's files, its original first, is kept instead of the rules' choice, by id; undefined leaves it to them. */
+export type ChooseKept = (files: TwinNode[]) => string | undefined;
+
+/** The members of a found set: an exact set's original and copies, a near set's files. */
+const membersOf = (set: FoundSet): TwinNode[] => set.kind === 'exact' ? [...(set.original ? [set.original] : []), ...set.copies] : set.files;
 
 /** Where a member lies: a library file of an exact set's original, or any library file of a near set; else staged. */
 const placeOf = (set: FoundSet, twin: TwinNode): DuplicateWhere =>
   set.kind === 'exact' ? (twin === set.original && set.where === 'library' ? 'library' : 'inbox') : isLibraryPath(twin.path) ? 'library' : 'inbox';
 
 /**
- * The answer's sets for `found`, with `chosen` kept where a set holds it: every member's
- * children, the reader's stars, the library files' albums, and the staged look-alikes' byte
- * copies read once for all of them.
+ * The answer's sets for `found`, each keeping the file `choose` names where it holds it: every
+ * member's children, the reader's stars, the library files' albums, and the staged look-alikes'
+ * byte copies read once for all of them.
  */
-const buildSets = async (cmd: Command, scope: DuplicateScope, found: FoundSet[], chosen?: string): Promise<ReadSet[]> => {
+const buildSets = async (cmd: Command, scope: DuplicateScope, found: FoundSet[], choose?: ChooseKept): Promise<ReadSet[]> => {
   const { vfs } = cmd.sys;
   const members = found.flatMap(membersOf);
   const ids = [...new Set(members.map((member) => member.id))];
   const library = found.flatMap((set) => membersOf(set).filter((twin) => placeOf(set, twin) === 'library'));
   const nearStaged = found.flatMap((set) => set.kind === 'near' ? membersOf(set).filter((twin) => placeOf(set, twin) === 'inbox') : []);
-  const [children, starred, albums, twins] = await Promise.all([
+  const [children, starred, places, twins] = await Promise.all([
     ids.length > 0 ? vfs.getChildLinksByIds(cmd.access, ids) : Promise.resolve(new Map<string, { name: string }[]>()),
     starredAmong(cmd, [...new Set(members.map((member) => member.path))]),
-    albumsHolding(vfs, cmd.access, [...new Map(library.map((twin) => [twin.id, twin])).values()]),
+    placesOf(vfs, cmd.access, [...new Map(library.map((twin) => [twin.id, twin])).values()]),
     twinsOfMany(vfs, cmd.access, nearStaged.flatMap((twin) => typeof twin.attrs.sha256 === 'string' ? [twin.attrs.sha256] : [])),
   ]);
   const has = (id: string, name: string) => children.get(id)?.some((child) => child.name === name) ?? false;
@@ -387,6 +461,7 @@ const buildSets = async (cmd: Command, scope: DuplicateScope, found: FoundSet[],
       ...(typeof attrs.size === 'number' ? { size: attrs.size } : {}),
       ...(typeof attrs.description === 'string' && attrs.description ? { description: attrs.description } : {}),
       ...(typeof attrs.whenManual === 'string' && attrs.whenManual ? { whenManual: attrs.whenManual } : {}),
+      ...(typeof attrs.takenAt === 'string' ? { takenAt: attrs.takenAt } : {}),
       ...(attrs.positionManual ? { positionManual: true } : {}),
       hasPosition: has(twin.id, POSITION_CHILD),
       labels: Array.isArray(attrs.labels) ? attrs.labels.filter((label): label is string => typeof label === 'string') : [],
@@ -394,55 +469,65 @@ const buildSets = async (cmd: Command, scope: DuplicateScope, found: FoundSet[],
       hasComments: has(twin.id, COMMENTS_DIR),
       hasPeople: has(twin.id, PEOPLE_DIR),
       hasSidecar: has(twin.id, SIDECAR_CHILD),
+      hasVersions: has(twin.id, VERSIONS_DIR),
+      hasPhotographer: has(twin.id, PHOTOGRAPHER_LINK),
+      hasCamera: attrs.cameraManual === true || typeof attrs.cameraPath === 'string',
+      hasSaidCamera: attrs.cameraManual === true && typeof attrs.cameraPath === 'string',
+      hasSaidLanguage: typeof attrs.ocrLanguageManual === 'string',
     };
   };
-  const nearFile = (twin: TwinNode, place: DuplicateWhere, inSet: ReadonlySet<string>): NearRuleFile => {
+  const nearFile = (twin: TwinNode, place: DuplicateWhere): NearRuleFile => {
     const attrs = twin.attrs as MemberAttrs;
     return {
       ...ruleFile(twin, place),
       name: basename(twin.path),
       ...(typeof attrs.mimetype === 'string' ? { mimetype: attrs.mimetype } : {}),
       ...displaySize(attrs.width, attrs.height, attrs.angle),
-      ...(typeof attrs.takenAtUtc === 'string' ? { takenAtUtc: attrs.takenAtUtc } : {}),
       ...(typeof attrs.takenAtSource === 'string' ? { takenAtSource: attrs.takenAtSource } : {}),
-      ...(typeof attrs.cameraPath === 'string' ? { camera: attrs.cameraPath } : {}),
-      alike: place === 'inbox' ? (findingOf(twin.attrs)?.peers ?? []).map((peer) => peer.id).filter((id) => inSet.has(id)) : [],
     };
   };
   const keepWritable = (all: TwinNode[]) => (id: string) => {
     const twin = all.find((each) => each.id === id);
     return twin !== undefined && verifyAccess(cmd.access, twin.props, 'w');
   };
+  // What is staged takes the place of a library file only on the storage both are on, as the trash that goes to is.
+  const storeOf = storeFinder(vfs, cmd.access);
+  const near = new Set([scope.path, cmd.env.HOME ?? '/'].map(storeOf));
+  const isReplaceable = (twin: TwinNode): boolean =>
+    places.get(twin.id)?.isOpen === true && verifyAccess(cmd.access, twin.props, 'w') && near.size === 1 && near.has(storeOf(twin.path));
 
   return found.map((set): ReadSet => {
     const all = membersOf(set);
     const place = (twin: TwinNode) => placeOf(set, twin);
-    const inSet = new Set(all.map((twin) => twin.id));
-    const scoreOf = new Map(set.kind === 'near' ? set.peers.map((peer) => [peer.twin.id, peer.score] as const) : []);
+    const named = choose?.(all);
+    const chosen = all.some((twin) => twin.id === named) ? named : undefined;
     const rules = set.kind === 'exact'
       ? decideExactSet({
         original: set.original ? ruleFile(set.original, place(set.original)) : undefined,
         originalId: set.originalId,
         copies: set.copies.map((copy) => ruleFile(copy, 'inbox')),
         keepWritable: keepWritable(all),
-        ...(chosen !== undefined && inSet.has(chosen) ? { chosen } : {}),
+        ...(chosen !== undefined ? { chosen } : {}),
       })
       : decideNearSet({
-        anchor: nearFile(set.anchor, 'inbox', inSet),
-        peers: set.peers.map((peer) => ({ file: nearFile(peer.twin, place(peer.twin), inSet), score: peer.score })),
+        files: set.files.map((twin) => nearFile(twin, place(twin))),
+        links: set.links,
         keepWritable: keepWritable(all),
-        ...(chosen !== undefined && inSet.has(chosen) ? { chosen } : {}),
+        ...(chosen !== undefined ? { chosen } : {}),
       });
     // In an exact set a file with no renditions of its own shows a twin's, and its size in pixels
     // and time: the same bytes make the same picture. A copy that is not indexed (deferred) has
     // none of them.
     const shown = set.kind === 'exact' ? all.find((twin) => has(twin.id, THUMBNAILS_DIR)) : undefined;
     const dropped = new Set(rules.discard);
+    const scoreOf: ReadonlyMap<string, number> = 'scores' in rules ? rules.scores as Map<string, number> : new Map();
+    /** The files of a near set `id` is alike to. */
+    const alikeTo = (id: string) => set.kind === 'near' ? set.links.flatMap((link) => link.a === id ? [link.b] : link.b === id ? [link.a] : []) : [];
     const copies = new Map(set.kind === 'near' ? all.filter((twin) => dropped.has(twin.id)).map((twin) => [twin.id, copiesOf(twin)] as const) : []);
     const member = (twin: TwinNode): DuplicateMember => {
       const attrs = twin.attrs as MemberAttrs;
       const own = has(twin.id, THUMBNAILS_DIR);
-      const album = albums.get(twin.id);
+      const album = places.get(twin.id)?.album;
       const picture: MemberAttrs = own || !shown ? attrs : { ...shown.attrs as MemberAttrs, ...attrs };
       const size = displaySize(picture.width, picture.height, picture.angle);
       return {
@@ -453,6 +538,7 @@ const buildSets = async (cmd: Command, scope: DuplicateScope, found: FoundSet[],
         ...size,
         ...(typeof picture.duration === 'number' ? { duration: picture.duration } : {}),
         ...(typeof attrs.takenAt === 'string' ? { takenAt: attrs.takenAt } : {}),
+        ...(typeof attrs.takenAtSource === 'string' ? { takenAtSource: attrs.takenAtSource } : {}),
         ...(typeof attrs.size === 'number' ? { size: attrs.size } : {}),
         place: place(twin),
         inScope: place(twin) === 'inbox' && inScope(scope, twin),
@@ -460,7 +546,9 @@ const buildSets = async (cmd: Command, scope: DuplicateScope, found: FoundSet[],
         thumbnails: own || shown !== undefined,
         carries: rules.carries.get(twin.id) ?? [],
         ...(album ? { album } : {}),
+        ...(place(twin) === 'library' ? { replaceable: isReplaceable(twin) } : {}),
         ...(scoreOf.has(twin.id) ? { score: scoreOf.get(twin.id) } : {}),
+        ...(set.kind === 'near' ? { alike: alikeTo(twin.id) } : {}),
         ...(typeof attrs.cameraPath === 'string' ? { camera: attrs.cameraPath } : {}),
         copies: (copies.get(twin.id) ?? []).map((copy) => ({ id: copy.id, path: copy.path })),
       };
@@ -481,6 +569,7 @@ const buildSets = async (cmd: Command, scope: DuplicateScope, found: FoundSet[],
       carries: rules.gains,
       reclaimableBytes: rules.reclaimableBytes + folded.reduce((sum, copy) => sum + (typeof copy.attrs.size === 'number' ? copy.attrs.size : 0), 0),
       flags: rules.flags,
+      ...('lesser' in rules ? { lesser: rules.lesser as DuplicateLesser } : {}),
       bulk: rules.bulk,
       ...(rules.blocked ? { blocked: rules.blocked } : {}),
     };
@@ -561,16 +650,24 @@ const rowsOf = async (cmd: Command, ids: string[]): Promise<TwinNode[]> => {
 };
 
 /**
- * The sets `keys` name, read now, with `chosen` kept where a set holds it. A key whose set the
- * reader cannot find, or that has nothing left to drop, is answered as undefined.
+ * The sets `keys` name, read now, each keeping the file `choose` names where it holds it. A key
+ * whose set the reader cannot find is answered as undefined.
  */
-export const readKeyedSets = async (cmd: Command, scope: DuplicateScope, keys: string[], chosen?: string): Promise<Map<string, ReadSet | undefined>> => {
+export const readKeyedSets = async (cmd: Command, scope: DuplicateScope, keys: string[], choose?: ChooseKept): Promise<Map<string, ReadSet | undefined>> => {
   const parsed = keys.map(parseSetKey);
   const exact = await exactSetsOf(cmd, scope, [...new Set(parsed.filter((key) => key.kind === 'exact').map((key) => key.id))]);
-  const near = await nearSetsOf(cmd, scope, await rowsOf(cmd, [...new Set(parsed.filter((key) => key.kind === 'near').map((key) => key.id))]), false);
-  const sets = await buildSets(cmd, scope, [...exact, ...near], chosen);
+  const near = await nearSetsOf(cmd, scope, await rowsOf(cmd, [...new Set(parsed.filter((key) => key.kind === 'near').map((key) => key.id))]), 'named');
+  const sets = await buildSets(cmd, scope, [...exact, ...near], choose);
   const byKey = new Map(sets.map((read) => [read.set.key, read]));
   return new Map(keys.map((key) => [key, byKey.get(key)]));
+};
+
+/** The sets `keys` name, at most `DUPLICATE_PAGE_MAX`, as a page of their own: in their order, those the reader finds. */
+export const readNamedSets = async (cmd: Command, scope: DuplicateScope, keys: string[]): Promise<DuplicatePage> => {
+  const unique = [...new Set(keys)];
+  if (unique.length > DUPLICATE_PAGE_MAX) throw new Error(`at most ${DUPLICATE_PAGE_MAX} sets at once`);
+  const read = await readKeyedSets(cmd, scope, unique);
+  return { scope: scope.path, sets: unique.flatMap((key) => read.get(key)?.set ?? []), cursor: null };
 };
 
 /**
@@ -588,7 +685,7 @@ export const readGroupSets = async (cmd: Command, scope: DuplicateScope): Promis
     else if (finding.kind === 'near') alike.push(row);
   }
   const exact = (await exactSetsOf(cmd, scope, [...originals])).filter((set) => set.copies.some((copy) => inScope(scope, copy)));
-  const near = await nearSetsOf(cmd, scope, alike, true);
+  const near = await nearSetsOf(cmd, scope, alike, 'each');
   const sets = await buildSets(cmd, scope, [...exact, ...near].slice(0, GROUP_SETS_MAX));
   return { scope: scope.path, sets: sets.map((read) => read.set), cursor: null };
 };
@@ -611,7 +708,7 @@ export const readFileSets = async (cmd: Command, user: string, ids: string[]): P
     if (finding.kind === 'near') alike.push(row);
   }
   const exact = await exactSetsOf(cmd, scope, [...originals]);
-  const near = await nearSetsOf(cmd, scope, alike, false);
+  const near = await nearSetsOf(cmd, scope, alike, 'each');
   const sets = await buildSets(cmd, scope, [...exact, ...near]);
   return { scope: scope.path, sets: sets.map((read) => read.set), cursor: null };
 };

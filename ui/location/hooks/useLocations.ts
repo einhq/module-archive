@@ -13,10 +13,13 @@ type UseLocationsResult = {
 };
 
 /**
- * List location nodes under /locations, through `location-list`.
+ * List location nodes under /locations, through `location-list`; `count` has it say how many
+ * pictures were taken at each.
  */
-export function useLocations(rootPath: string = LOCATIONS_ROOT, opts: { withCoordinates?: boolean } = {}): UseLocationsResult {
-  const withCoordinates = opts.withCoordinates ?? true;
+export function useLocations(
+  rootPath: string = LOCATIONS_ROOT,
+  { withCoordinates = true, count = false }: { withCoordinates?: boolean; count?: boolean } = {},
+): UseLocationsResult {
   const [locations, setLocations] = useState<LocationEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
@@ -26,14 +29,15 @@ export function useLocations(rootPath: string = LOCATIONS_ROOT, opts: { withCoor
       setLoading(true);
       setError(null);
 
-      setLocations(await execCommand<LocationEntry[]>(`location-list${withCoordinates ? '' : ' --without-coordinates'} ${shq(rootPath)}`));
+      const flags = `${withCoordinates ? '' : ' --without-coordinates'}${count ? ' --count' : ''}`;
+      setLocations(await execCommand<LocationEntry[]>(`location-list${flags} ${shq(rootPath)}`));
     } catch (err) {
       setError(err instanceof Error ? err : new Error(String(err)));
       setLocations([]);
     } finally {
       setLoading(false);
     }
-  }, [rootPath, withCoordinates]);
+  }, [rootPath, withCoordinates, count]);
 
   useEffect(() => {
     fetchLocations();

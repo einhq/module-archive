@@ -1,174 +1,188 @@
-import type { DuplicateSet } from '@archive/media/api';
 import { assertEquals } from '@std/assert';
-import { createDuplicateDecisions, type DecisionTask, type DuplicateDecisionState } from '../duplicate-decisions.ts';
-import { DUPLICATE_CLASSES, undoCommands } from '../duplicate-sets.ts';
+import { createDuplicateDecisions, type DecisionPlan, type DuplicateDecisionState } from '../duplicate-decisions.ts';
+import { undoCommands } from '../duplicate-sets.ts';
+import { commandQueue } from './queue-fixture.ts';
 
-const SCOPE = '/home/anna/staging/files/inbox';
-const COPIES = DUPLICATE_CLASSES.exact[0];
-
-const set = (id: string): DuplicateSet => ({
-  key: `exact:${id}`,
-  kind: 'exact',
-  where: 'library',
-  keep: id,
-  discard: [`${id}-copy`],
-  staged: [],
-  existing: [],
-  reasons: [],
-  carries: [],
-  reclaimableBytes: 0,
-  flags: [],
-  bulk: true,
-});
-
-/** Decisions over a queue whose tasks run one at a time, as `step` is called with each command's answer. */
+/** Decisions over a queue whose calls are answered one at a time by `step`. */
 const setup = () => {
-  const waiting: { id: number; task: DecisionTask<unknown> }[] = [];
-  const said: { message: string; undo?: () => void }[] = [];
-  const commands: string[] = [];
-  let state: DuplicateDecisionState = { bulk: null, hidden: new Set() };
-  let ids = 0;
-  let answer: unknown;
+  const queue = commandQueue();
+  const said: { message: string; undo?: () => void; color?: string }[] = [];
+  let state: DuplicateDecisionState = { decisions: new Map(), away: null, reads: 0 };
+  let changes = 0;
   const decisions = createDuplicateDecisions({
-    scope: SCOPE,
-    queue: {
-      enqueue: (task) => {
-        waiting.push({ id: ++ids, task: task as DecisionTask<unknown> });
-        return ids;
-      },
-      cancel: (id) => {
-        const at = waiting.findIndex((each) => each.id === id);
-        if (at < 0) return false;
-        waiting.splice(at, 1)[0].task.onCancel?.();
-        return true;
-      },
-    },
-    exec: <T>(command: string) => {
-      commands.push(command);
-      return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer as T);
-    },
-    say: (message, undo) => said.push({ message, undo }),
-    changed: () => {},
+    ...queue.host,
+    say: (message, undo, color) => said.push({ message, undo, color }),
+    changed: () => changes++,
     update: (next) => state = next,
   });
-  const step = async (next: unknown) => {
-    answer = next;
-    const { task } = waiting.shift()!;
-    try {
-      const result = await task.run();
-      task.onDone(result);
-    } catch (error) {
-      task.onFail(error as Error);
-    }
+  /** What stands in the place of `id`: its text, and `partial` when some of that is still there. */
+  const line = (id: string) => {
+    const decision = state.decisions.get(id);
+    return decision && (decision.partial ? [decision.text, 'partial'] : decision.text);
   };
-  return { decisions, step, waiting, said, commands, state: () => state, hidden: () => [...state.hidden] };
+  return { ...queue, decisions, said, state: () => state, line, changes: () => changes };
 };
 
-const resolved = (more: Record<string, unknown> = {}) => ({ resolved: 1, discarded: 1, journal: 'j1', skipped: [], cursor: null, more: false, remaining: 0, ...more });
+const plan = (id: string, files = 3, more: Partial<DecisionPlan> = {}): DecisionPlan => ({
+  id,
+  kind: 'exact',
+  doing: `Removing ${files}`,
+  done: (dropped) => `${dropped} removed`,
+  calls: [`remove ${id}`],
+  files,
+  ...more,
+});
+const answer = (discarded: number, journal: string, more: Record<string, unknown> = {}) => ({ discarded, journal, skipped: [], ...more });
 const UNDONE = { failed: [] };
 
-Deno.test('duplicate decisions: a bulk run goes on without a list on screen, one at a time, and undoes as one', async () => {
-  const { decisions, step, waiting, said, commands, state } = setup();
-  const close = decisions.open({ kind: 'exact', where: 'library', has: () => false, reload: () => {} });
-  decisions.startBulk(COPIES, 30);
-  close();
-  decisions.startBulk(DUPLICATE_CLASSES.near[0], 5);
-  assertEquals(waiting.length, 1);
+Deno.test('a decision stands where what it is about was, says what it does and then what it did, and is undone from there', async () => {
+  const { decisions, step, commands, said, line, state, changes } = setup();
+  decisions.open('exact');
+  decisions.decide(plan('a'));
+  assertEquals([line('a'), commands], ['Removing 3', []]);
+  await step(answer(3, 'j1'));
+  assertEquals([line('a'), said, changes(), state().reads], ['3 removed', [], 1, 0], 'the line says it, so no message does');
 
-  await step(resolved({ discarded: 10, more: true, cursor: 'c1', remaining: 20 }));
-  assertEquals([state().bulk?.dropped, state().bulk?.remaining, state().bulk?.tab], [10, 20, COPIES]);
-  let reloads = 0;
-  decisions.open({ kind: 'near', where: 'library', has: () => false, reload: () => reloads++ });
-  await step(resolved({ discarded: 20, journal: 'j2' }));
-  assertEquals([state().bulk, reloads, said.at(-1)?.message], [null, 1, '30 copies removed']);
-
-  decisions.undoLast();
+  assertEquals(decisions.undoLast(), 'a');
+  assertEquals(line('a'), 'Undoing: 3 removed');
   await step(UNDONE);
-  assertEquals(commands.at(-1), undoCommands(['j1', 'j2'])[0]);
-  decisions.undoLast();
-  said.find((each) => each.undo)?.undo?.();
-  assertEquals(waiting.length, 0);
+  assertEquals([commands, line('a'), state().reads], [['remove a', undoCommands(['j1'])[0]], undefined, 1]);
+  assertEquals(decisions.undoLast(), undefined);
 });
 
-Deno.test('duplicate decisions: Stop ends the run after the call in flight', async () => {
-  const { decisions, step, waiting, said, state } = setup();
-  decisions.startBulk(COPIES, 30);
-  const running = step(resolved({ discarded: 10, more: true, cursor: 'c1', remaining: 20 }));
-  decisions.stopBulk();
-  assertEquals(state().bulk?.stopping, true);
+Deno.test('one that takes several calls says how far it has come, and Stop ends it after the call in flight', async () => {
+  const { decisions, step, line, state, waiting } = setup();
+  decisions.open('exact');
+  decisions.decide(plan('a', 30, { calls: ['one', 'two', 'three'] }));
+  await step(answer(10, 'j1'));
+  assertEquals([line('a'), state().decisions.get('a')?.stoppable], ['Removing 30: 10 so far', true]);
+  const second = step(answer(10, 'j2'));
+  decisions.stop('a');
+  assertEquals([line('a'), waiting()], ['Removing 30: 10 so far, stopping…', 0]);
+  await second;
+  assertEquals([line('a'), state().reads], [['20 removed, then stopped', 'partial'], 1], 'what is left of it is read again');
+});
+
+Deno.test('taken back before it ran it is cancelled, and while it runs it is undone as soon as the call has ended', async () => {
+  const { decisions, step, commands, line, waiting } = setup();
+  decisions.open('exact');
+  decisions.decide(plan('a'));
+  decisions.decide(plan('b', 6, { calls: ['one', 'two'] }));
+  const first = step(answer(3, 'j1'));
+  decisions.undo('b');
+  assertEquals([line('b'), waiting()], [undefined, 0]);
+  await first;
+
+  decisions.decide(plan('b', 6, { calls: ['one', 'two'] }));
+  const running = step(answer(3, 'j2'));
+  decisions.undo('b');
+  assertEquals(line('b'), 'Removing 6, then undoing it…');
+  assertEquals(decisions.undoLast(), 'a', 'the one before it is the last there is to take back');
   await running;
-  assertEquals([state().bulk, waiting.length, said.at(-1)?.message], [null, 0, '10 copies removed']);
-});
-
-Deno.test('duplicate decisions: Stop before the next call has started ends the run at once', () => {
-  const { decisions, waiting, commands, state } = setup();
-  decisions.startBulk(COPIES, 30);
-  decisions.stopBulk();
-  assertEquals([state().bulk, waiting.length, commands.length], [null, 0, 0]);
-});
-
-Deno.test('duplicate decisions: a removal undone elsewhere is not undone again', async () => {
-  const { decisions, step, commands } = setup();
-  decisions.remove(set('a'));
-  await step(resolved({ journal: 'j1' }));
-  decisions.remove(set('b'));
-  await step(resolved({ journal: 'j2' }));
-  decisions.undone(['j2']);
-  decisions.undoLast();
   await step(UNDONE);
-  assertEquals(commands.at(-1), undoCommands(['j1'])[0]);
+  await step(UNDONE);
+  assertEquals(commands, ['remove a', 'one', ...undoCommands(['j1']), ...undoCommands(['j2'])]);
 });
 
-Deno.test('duplicate decisions: a run that fails can undo what it did before', async () => {
-  const { decisions, step, said, commands, state } = setup();
-  decisions.startBulk(COPIES, 30);
-  await step(resolved({ discarded: 10, more: true, cursor: 'c1', remaining: 20 }));
+Deno.test('one that fails says why; what it did before that can be undone, and nothing done leaves nothing', async () => {
+  const { decisions, step, said, line, commands } = setup();
+  decisions.open('exact');
+  decisions.decide(plan('a'));
   await step(new Error('no connection'));
-  assertEquals([state().bulk, said.at(-1)?.message], [null, 'Stopped: no connection']);
-  said.at(-1)?.undo?.();
+  assertEquals([line('a'), said.at(-1)], [undefined, { message: 'Removing 3 failed: no connection', undo: undefined, color: 'red' }]);
+
+  decisions.decide(plan('b', 6, { calls: ['one', 'two', 'three'] }));
+  await step(answer(3, 'j1'));
+  await step(new Error('no connection'));
+  assertEquals(line('b'), ['3 removed, then it failed: no connection', 'partial']);
+  said.at(-1)!.undo!();
   await step(UNDONE);
-  assertEquals(commands.at(-1), undoCommands(['j1'])[0]);
+  assertEquals([line('b'), commands.at(-1)], [undefined, undoCommands(['j1'])[0]]);
 });
 
-Deno.test('duplicate decisions: a set stays hidden until a read begun after its removal lands', async () => {
-  const { decisions, step, hidden } = setup();
-  decisions.remove(set('a'));
-  const early = decisions.reading();
-  await step(resolved());
-  early();
-  assertEquals(hidden(), ['exact:a']);
-  decisions.reading()();
-  assertEquals(hidden(), []);
+Deno.test('photos left alone are counted, with why, and stay to decide on', async () => {
+  const { decisions, step, said, line, state } = setup();
+  decisions.open('exact');
+  decisions.decide(plan('a'));
+  await step(answer(2, 'j1', { skipped: [{ key: 'exact:1', reason: 'keep-gone' }] }));
+  assertEquals(line('a'), ['2 removed. 1 photo was left as it is: the photo it is a copy of is gone or changed', 'partial']);
+  decisions.decide(plan('b'));
+  await step(answer(0, 'j2', { journal: null, skipped: [{ key: 'exact:2', reason: 'changed' }] }));
+  assertEquals([line('b'), said.at(-1)?.message, state().reads], [undefined, 'Nothing removed: it changed in the meantime', 2]);
 });
 
-Deno.test('duplicate decisions: undoing a removal cancels it, shows its set, or reads the list that lacks it', async () => {
-  const { decisions, step, waiting, hidden } = setup();
-  let reloads = 0;
-  let held = true;
-  decisions.open({ kind: 'exact', where: 'library', has: () => held, reload: () => reloads++ });
-  decisions.remove(set('a'));
-  decisions.undoLast();
-  assertEquals([waiting.length, hidden()], [0, []]);
+Deno.test('keeping every file drops none and is undone by its own commands; a library photo replaced counts as one that went', async () => {
+  const { decisions, step, commands, line, state } = setup();
+  decisions.open('near');
+  decisions.decide(plan('a', 0, { kind: 'near', doing: 'Keeping both', done: () => 'Both kept', calls: ['separate a'], undo: ['separate a --off'] }));
+  await step({ ok: true });
+  assertEquals([line('a'), state().decisions.get('a')?.keeps], ['Both kept', true]);
+  decisions.undo('a');
+  await step({ ok: true });
+  assertEquals(commands.at(-1), 'separate a --off');
 
-  decisions.remove(set('a'));
-  await step(resolved());
-  decisions.undoLast();
-  assertEquals(hidden(), ['exact:a']);
+  decisions.decide(plan('b', 3, { kind: 'near', calls: ['replace b', 'remove b'] }));
+  await step({ replaced: '/archive/albums/lake/b.jpg', journal: 'j1' });
+  await step(answer(2, 'j2'));
+  assertEquals([line('b'), state().decisions.get('b')?.keeps], ['3 removed', false]);
+  decisions.undo('b');
   await step(UNDONE);
-  assertEquals([hidden(), reloads], [[], 0]);
-
-  decisions.remove(set('b'));
-  await step(resolved());
-  held = false;
-  decisions.undoLast();
-  await step(UNDONE);
-  assertEquals(reloads, 1);
+  assertEquals(commands.at(-1), "staging undo 'j2' 'j1'", 'the newest first');
 });
 
-Deno.test('duplicate decisions: a set left as it is comes back, with nothing to undo', async () => {
-  const { decisions, step, waiting, said, hidden } = setup();
-  decisions.remove(set('a'));
-  await step(resolved({ resolved: 0, discarded: 0, journal: null, skipped: [{ key: 'exact:a', reason: 'changed' }] }));
-  decisions.undoLast();
-  assertEquals([hidden(), waiting.length, said.at(-1)?.message], [[], 0, 'Left as it is: changed']);
+Deno.test('several at once say what they did in one message, with one Undo, once the last is over', async () => {
+  const { decisions, step, said, commands } = setup();
+  decisions.open('exact');
+  decisions.decideAll([plan('a'), plan('b'), plan('c')], (files) => `${files} removed from three folders`);
+  await step(answer(3, 'j1'));
+  decisions.undo('c');
+  assertEquals(said, []);
+  await step(answer(3, 'j2'));
+  assertEquals(said.map(({ message }) => message), ['6 removed from three folders']);
+  said[0].undo!();
+  await step(UNDONE);
+  await step(UNDONE);
+  assertEquals(commands.slice(2), [...undoCommands(['j1']), ...undoCommands(['j2'])]);
+});
+
+Deno.test('one that ends while its tab is not open says so with Undo, and so do several, once', async () => {
+  const { decisions, step, said, state } = setup();
+  const leave = decisions.open('exact');
+  decisions.decide(plan('a'));
+  decisions.open('near');
+  leave();
+  assertEquals(state().away, { what: 'copies', dropped: 0, files: 3, stopping: false });
+  await step(answer(3, 'j1'));
+  assertEquals([said.map(({ message }) => message), state().away], [['3 removed'], null]);
+  decisions.decideAll([plan('b'), plan('c')], (files) => `${files} removed in all`);
+  await step(answer(3, 'j2'));
+  await step(answer(3, 'j3'));
+  assertEquals(said.map(({ message }) => message), ['3 removed', '6 removed in all']);
+
+  decisions.open('exact');
+  assertEquals(state().decisions.size, 0, 'a list read from its start has them no more');
+  said[1].undo!();
+  assertEquals(state().decisions.size, 0);
+});
+
+Deno.test('one undone elsewhere is not undone again, and what it was about is there again', async () => {
+  const { decisions, step, line, waiting } = setup();
+  decisions.open('exact');
+  decisions.decide(plan('a'));
+  await step(answer(3, 'j1'));
+  decisions.undone(['j1']);
+  assertEquals([line('a'), decisions.undoLast(), waiting()], [undefined, undefined, 0]);
+});
+
+Deno.test('an undo that fails can be tried again, and one done in part says what stayed', async () => {
+  const { decisions, step, said, line } = setup();
+  decisions.open('exact');
+  decisions.decide(plan('a'));
+  await step(answer(3, 'j1'));
+  decisions.undo('a');
+  await step(new Error('no connection'));
+  assertEquals([line('a'), said.at(-1)?.message], ['3 removed', 'Couldn’t undo: no connection']);
+  decisions.undo('a');
+  await step({ failed: [{ id: 'j1', reason: 'the trash was emptied', files: [] }] });
+  assertEquals([line('a'), said.at(-1)?.message], [undefined, 'Undone in part: the trash was emptied']);
 });

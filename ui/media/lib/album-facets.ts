@@ -5,7 +5,7 @@ import { type ScrubberFacets } from '../../lib/timeline-scrubber.ts';
  * refetch.
  */
 
-type DatedItem = { timeStart?: string; modtime?: number };
+type DatedItem = { timeStart?: string };
 
 /** A date as written: `YYYY`, `YYYY-MM` or `YYYY-MM-DD`, and whatever follows a day. */
 const WRITTEN_DATE = /^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?(?:$|T)/;
@@ -17,38 +17,31 @@ const WRITTEN_DATE = /^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?(?:$|T)/;
  * `timeStart` is read as written, not parsed into an instant: a wall clock is
  * the day the reader means wherever the browser is, an offset or `Z` names the
  * clock it was read from, and a year-only album stays a year rather than
- * becoming its 1 January. `modtime` is the fallback only: it says when the row
- * was last written, not when the album is of, and a bulk pass rewrites every
- * one at once. It is an instant with no written form, so it is the UTC day.
+ * becoming its 1 January.
  */
 export function dateKeyOf(item: DatedItem): string | undefined {
   const written = item.timeStart ? WRITTEN_DATE.exec(item.timeStart) : null;
-  if (written) return written.slice(1).filter(Boolean).join('-');
-  if (item.modtime !== undefined && Number.isFinite(item.modtime)) {
-    return new Date(item.modtime).toISOString().slice(0, 10);
-  }
-  return undefined;
+  return written ? written.slice(1).filter(Boolean).join('-') : undefined;
 }
 
 /**
- * Oldest first by date as written, so the grid is in the order the rail's keys
- * are: a year-only album before that year's months, a month-only one before its
- * days. Items on the same written date keep the order of their instants, and
- * undated ones come first.
+ * In the order of the dates as written, the oldest or the newest first, so the grid is in the
+ * order the rail's keys are: oldest first, a year-only album before that year's months, a
+ * month-only one before its days. Items on the same written date go by their instants, and undated
+ * ones come last either way.
  */
-export function compareByDate(a: DatedItem, b: DatedItem): number {
-  const byKey = (dateKeyOf(a) ?? '').localeCompare(dateKeyOf(b) ?? '');
-  return byKey !== 0 ? byKey : instantOf(a) - instantOf(b);
-}
-
-const instantOf = (item: DatedItem): number => {
-  const stamp = item.timeStart ? Date.parse(item.timeStart) : NaN;
-  return Number.isNaN(stamp) ? item.modtime ?? 0 : stamp;
+export const byDate = (first: 'oldest' | 'newest') => (a: DatedItem, b: DatedItem): number => {
+  const [x, y] = [dateKeyOf(a), dateKeyOf(b)];
+  if (x === undefined || y === undefined) return Number(x === undefined) - Number(y === undefined);
+  const oldest = x.localeCompare(y) || instantOf(a) - instantOf(b);
+  return first === 'oldest' ? oldest : -oldest;
 };
 
+const instantOf = (item: DatedItem): number => Date.parse(item.timeStart ?? '') || 0;
+
 /**
- * Where a seek to `date` (a key of any precision) lands in a list sorted by
- * `compareByDate`: the first item inside or past it in the list's direction,
+ * Where a seek to `date` (a key of any precision) lands in a list sorted
+ * `byDate`: the first item inside or past it in the list's direction,
  * or -1 when there is none.
  */
 export function indexAtDate(items: readonly DatedItem[], date: string, ascending: boolean): number {

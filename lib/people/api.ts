@@ -216,6 +216,8 @@ export type PersonListEntry = {
   relation?: string;
   /** Files of the library with a face, box or voice of theirs, each once (`picturesByPerson`); not counted for `--sort family`. */
   pictures?: number;
+  /** Where their portrait is: the picture, or a face cut out of one, that their cover links to. */
+  cover?: string;
 };
 
 /** Everything `person-info` knows about one person. */
@@ -241,6 +243,8 @@ export type PersonInfo = {
   events: PersonEvent[];
   /** The files that describe them, such as a GEDCOM file they were imported from. */
   sources: SourceFile[];
+  /** How many files and folders are in their `files/`; absent when they have no such folder. */
+  files?: number;
   /** Mode and owner of the person node, for deciding what to offer editing on. */
   ownership: NodeOwnership;
 };

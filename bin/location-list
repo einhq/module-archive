@@ -5,17 +5,20 @@
  * `find-within` is deliberately a media-map command: after its geometry scan it
  * classifies media, reads their dates, sorts them and resolves their paths.  A
  * Locations grid needs none of that.  It lists `/locations` with each location's child
- * edges, and joins the id of its `position` child with the points of the locations' positions.
+ * edges, joins the id of its `position` child with the points of the locations' positions, and reads
+ * the covers among them. `--count` adds how many pictures each has, from one lookup of the links
+ * that point at them.
  */
 import { LOCATIONS_ROOT } from '@archive/paths';
 import type { CmdReturn, Command } from '@ein/client';
-import { parseArgs } from '@ein/client';
+import { collectUnknownFlags, coverPaths, parseArgs, reportUnknownFlags } from '@ein/client';
+import { basename, resolve } from '@std/path';
 import type { LocationEntry } from '@archive/location/api';
-import { POSITION_CHILD } from '@archive/location/location-link';
+import { LOCATION_LINK_NAME, POSITION_CHILD } from '@archive/location/location-link';
 import { NODE_TYPE_LOCATION } from '@archive/location/types';
 
 const DEFAULT_ROOT = LOCATIONS_ROOT;
-/** Ceiling on the scan of the locations' points. */
+/** Ceiling on the scan of the locations' points, and on that of the links to them. */
 const SCAN_LIMIT = 200000;
 const WORLD = { north: 90, south: -90, east: 180, west: -180 };
 
@@ -23,6 +26,7 @@ type LocationListAttrs = {
   name?: unknown;
   address?: unknown;
   displayName?: unknown;
+  city?: unknown;
   geocodeStatus?: unknown;
   locationSource?: unknown;
   locationPoints?: unknown;
@@ -38,9 +42,21 @@ const locationSourceOf = (value: unknown): LocationEntry['locationSource'] =>
 
 const string = (value: unknown): string | undefined => typeof value === 'string' && value !== '' ? value : undefined;
 
+/** How many pictures each of these locations has, as `search --subject` finds them: the files with a `location` link to it, of the links the caller may list. */
+const picturesAt = async (cmd: Command, paths: string[]): Promise<Map<string, number>> => {
+  const counts = new Map<string, number>();
+  if (paths.length === 0) return counts;
+  for (const link of await cmd.sys.vfs.findLinks(cmd.access, paths, SCAN_LIMIT, { listed: true })) {
+    if (basename(link.absPath) === LOCATION_LINK_NAME) counts.set(link.target, (counts.get(link.target) ?? 0) + 1);
+  }
+  return counts;
+};
+
 const locationList = async (cmd: Command): CmdReturn => {
-  const flags = parseArgs(cmd.args, { boolean: ['without-coordinates'] });
-  const root = typeof flags._[0] === 'string' ? flags._[0] : DEFAULT_ROOT;
+  const unknown: string[] = [];
+  const flags = parseArgs(cmd.args, { boolean: ['without-coordinates', 'count'], unknown: collectUnknownFlags(unknown) });
+  if (await reportUnknownFlags(cmd, unknown)) return 1;
+  const root = resolve(cmd.cwd, typeof flags._[0] === 'string' ? flags._[0] : DEFAULT_ROOT);
   const withCoordinates = !flags['without-coordinates'];
 
   try {
@@ -48,31 +64,37 @@ const locationList = async (cmd: Command): CmdReturn => {
     // not route this through `find-within`: its media/path work is why opening
     // the Locations grid used to take seconds on a large archive.
     const [children, hits] = await Promise.all([
-      cmd.sys.vfs.children<LocationListAttrs>(cmd.access, root, { childLinks: withCoordinates }),
+      cmd.sys.vfs.children<LocationListAttrs>(cmd.access, root, { childLinks: true, types: [NODE_TYPE_LOCATION] }),
       withCoordinates ? cmd.sys.vfs.findWithin(cmd.access, WORLD, SCAN_LIMIT, { ownerTypes: [NODE_TYPE_LOCATION] }) : Promise.resolve([]),
     ]);
     const points = new Map(hits.map((hit) => [hit.id, { lat: hit.lat, lng: hit.lng }]));
+    const pathOf = (name: string) => `${root}/${name}`;
+    const [covers, pictures] = await Promise.all([
+      coverPaths(cmd.sys.vfs, cmd.access, children.map((entry) => ({ path: pathOf(entry.name), id: entry.node.id, children: entry.children ?? [] }))),
+      flags.count ? picturesAt(cmd, children.map((entry) => pathOf(entry.name))) : undefined,
+    ]);
 
-    const locations = children
-      .filter((entry) => entry.node.type === NODE_TYPE_LOCATION)
-      .map((entry) => {
-        const attrs = entry.node.attrs;
-        const shape = entry.children?.find((child) => child.name === POSITION_CHILD);
-        const point = shape ? points.get(shape.id) : undefined;
-        const candidates = Array.isArray(attrs.geocodeCandidates) ? attrs.geocodeCandidates.length : 0;
-        return {
-          id: entry.name,
-          name: string(attrs.name) ?? string(attrs.displayName) ?? entry.name,
-          address: string(attrs.address),
-          displayName: string(attrs.displayName),
-          geocodeStatus: geocodeStatusOf(attrs.geocodeStatus),
-          locationSource: locationSourceOf(attrs.locationSource),
-          locationPoints: typeof attrs.locationPoints === 'number' ? attrs.locationPoints : undefined,
-          candidateCount: candidates,
-          lat: point?.lat,
-          lng: point?.lng,
-        };
-      });
+    const locations = children.map((entry): LocationEntry => {
+      const attrs = entry.node.attrs;
+      const shape = entry.children?.find((child) => child.name === POSITION_CHILD);
+      const point = shape ? points.get(shape.id) : undefined;
+      const candidates = Array.isArray(attrs.geocodeCandidates) ? attrs.geocodeCandidates.length : 0;
+      return {
+        id: entry.name,
+        name: string(attrs.name) ?? string(attrs.displayName) ?? entry.name,
+        address: string(attrs.address),
+        displayName: string(attrs.displayName),
+        geocodeStatus: geocodeStatusOf(attrs.geocodeStatus),
+        locationSource: locationSourceOf(attrs.locationSource),
+        locationPoints: typeof attrs.locationPoints === 'number' ? attrs.locationPoints : undefined,
+        candidateCount: candidates,
+        lat: point?.lat,
+        lng: point?.lng,
+        city: string(attrs.city),
+        cover: covers.get(pathOf(entry.name)),
+        ...(pictures ? { pictures: pictures.get(pathOf(entry.name)) ?? 0 } : {}),
+      };
+    });
 
     if (cmd.json) {
       await cmd.writeJSON(locations satisfies LocationEntry[]);
@@ -93,7 +115,12 @@ locationList.spec = {
   effect: 'read' as const,
   description: 'List locations with their saved coordinates',
   args: [{ name: 'root', type: 'path' as const, description: `Location directory (default: ${DEFAULT_ROOT})` }],
-  flags: [{ name: 'without-coordinates', type: 'bool' as const, description: 'skip the position-registry scan' }],
+  flags: [
+    { name: 'without-coordinates', type: 'bool' as const, description: 'skip the position-registry scan' },
+    { name: 'count', type: 'bool' as const, description: 'with how many pictures are linked to each' },
+  ],
+  returns:
+    'the locations, each with its address, its coordinates, the town it is in, where the photo chosen for it is, and with --count how many pictures it has, as JSON (LocationEntry[]).',
 };
 
 export default locationList;

@@ -2,8 +2,8 @@
  * source-add and source-rm: a file kept as a source of a person is moved to
  * /archive/sources/documents once and linked from their sources/; the same bytes for another person
  * link the kept file; taking it away removes the link, and the file when its adder took the last
- * link away; a citation naming a kept file shows it on the timeline; a member may change only the
- * people they may write.
+ * link away, those in a folder they cannot reach counted; a citation naming a kept file shows it on
+ * the timeline; a member may change only the people they may write.
  */
 
 import { assertEquals, assertRejects } from '@std/assert';
@@ -111,6 +111,27 @@ Deno.test({
       await assertRejects(() => cleo.execJson(`source-add ${PEOPLE_ROOT}/ruby /tmp/cleo/note.txt`));
       await cleo.close?.();
       assertEquals((await sources('ruby')).map((s) => s.name), ['parish.ged']);
+    });
+
+    await t.step('a link in a folder the caller cannot reach keeps the file', async () => {
+      const cleo = await testCtx.server.createShellClient({ username: 'cleo', password: 'cleo-pass' });
+      const kept = `${DOCUMENT_SOURCES}/letter.txt`;
+      await cmd.shouldSucceed(`mkdir -p ${DOCUMENT_SOURCES} && chmod 777 ${DOCUMENT_SOURCES} && chmod 777 ${PEOPLE_ROOT}/ruby ${PEOPLE_ROOT}/ruby/sources`);
+      await testCommands(cleo).shouldSucceed('echo letter > /tmp/cleo/letter.txt');
+      await cleo.execJson<SourceAddAnswer>(`source-add ${PEOPLE_ROOT}/ruby /tmp/cleo/letter.txt`);
+      await cmd.shouldSucceed(`mkdir -p /tmp/closed/inner && ln -s ${kept} /tmp/closed/inner/letter.txt && chmod 700 /tmp/closed`);
+
+      const first = await cleo.execJson<SourceRemoveAnswer>(`source-rm ${PEOPLE_ROOT}/ruby letter.txt`);
+      assertEquals(first, { ok: true, link: `${PEOPLE_ROOT}/ruby/sources/letter.txt` });
+      assertEquals(await ctx.vfs.exists(ADMIN_ACCESS, kept), true);
+
+      // With that link gone as well, it is removed with the last one.
+      await cmd.shouldSucceed('rm /tmp/closed/inner/letter.txt');
+      await testCommands(cleo).shouldSucceed('echo letter > /tmp/cleo/letter.txt');
+      await cleo.execJson<SourceAddAnswer>(`source-add ${PEOPLE_ROOT}/ruby /tmp/cleo/letter.txt`);
+      assertEquals((await cleo.execJson<SourceRemoveAnswer>(`source-rm ${PEOPLE_ROOT}/ruby letter.txt`)).removed, kept);
+      assertEquals(await ctx.vfs.exists(ADMIN_ACCESS, kept), false);
+      await cleo.close?.();
     });
   } finally {
     await testCtx.teardown();

@@ -1,9 +1,9 @@
 /**
  * Merging duplicates: one file is kept, the others are dropped, and what a person said about a
  * dropped copy is not lost with it. The kept file is filled in, never overwritten, from the drops:
- * its fields through the commands that own each, its paired sidecar from a drop's, and the people
- * in it, the comments on it and the albums it is in from the drops' regions, `people/` tags,
- * `comments/` and album links. Staged
+ * its fields through the commands that own each, its paired sidecar from a drop's, the files kept
+ * under a drop (`versions/`), and the people in it, the comments on it and the albums it is in from
+ * the drops' regions, `people/` tags, `comments/` and album links. Staged
  * drops then leave their suggested albums and their inbox's duplicate findings, and the drops go
  * to the trash as one batch, which `trash restore <batch>` brings back.
  */
@@ -14,16 +14,20 @@ import { COVER_LINK_NAME, isTrashPath } from '@ein/paths';
 import type { StarEntry, TrashEntry, TrashPutResult } from '@ein/api';
 import { basename, dirname } from '@std/path';
 import type { AlbumAddResult, MergeDuplicatesResult, MergeField } from '@archive/media/api';
-import { POSITION_CHILD } from '@archive/location/location-link';
+import { isShapeLink, LOCATION_LINK_NAME, POSITION_CHILD } from '@archive/location/location-link';
 import { SIDECAR_CHILD } from '@archive/media/paired-sidecar';
+import { saysAllOf } from '@archive/media/capture-resolve';
 import { applyFileTime } from '@archive/media/resolve-time';
 import { leaveSuggestedAlbums, suggestionsOf } from '@archive/staging/membership';
 import { inboxOf, markTrashed, refreshReferences } from '@archive/staging/duplicates';
+import { replaceInTakeoutAlbums } from '@archive/staging/takeout-albums';
 import { AUTO_ORIGIN } from '@archive/staging/auto-album';
 import { albumsHolding } from '@archive/media/album-members';
 import { iou, SAME_FACE_IOU } from '@archive/media/face-match';
 import { FACE_CROP_MIMETYPE, FACE_CROP_NAME } from '@archive/media/face-crop';
+import { takeName } from '@archive/media/free-name';
 import { DETECTED_PREFIX, LIGHTBOX_MANUAL_DETECTOR, MACHINE_SOURCES, nextManualName, REGION_TYPE, type RegionAttrs, REGIONS_DIR, regionsPathOf } from '@archive/media/regions';
+import { VERSIONS_DIR } from '@archive/media/versions';
 
 /** Paths per `trash put`, so a command line stays short however many drops there are. */
 const TRASH_CHUNK = 500;
@@ -40,6 +44,9 @@ export const PEOPLE_DIR = 'people';
 /** `<file>/comments/<slug>`: a comment on the file, its author the node's owner. */
 export const COMMENTS_DIR = 'comments';
 
+/** `<file>/photographer`: a softlink to the person who took it. */
+export const PHOTOGRAPHER_LINK = 'photographer';
+
 /** What a comment's body is; it lies on the `db` tier. */
 const COMMENT_MIMETYPE = 'text/markdown';
 
@@ -53,10 +60,15 @@ const FILES_DIR = 'files';
 type MergeAttrs = {
   description?: string | null;
   whenManual?: string | null;
+  takenAt?: string | null;
   takenAtNote?: string | null;
   positionManual?: { lat: number; lng: number } | null;
   labels?: string[];
+  cameraPath?: string | null;
+  cameraManual?: boolean | null;
+  ocrLanguageManual?: string | null;
   indexedAt?: string;
+  sha256?: string;
 };
 
 type Point = { lat: number; lng: number };
@@ -80,6 +92,12 @@ type MergeFile = {
   comments: { names: string[]; props?: NodeProps };
   /** It has a paired sidecar, `<file>/sidecar`. */
   hasSidecar: boolean;
+  /** The person who took it, and the place and the camera a person linked it to, while they are there. */
+  photographer?: string;
+  location?: string;
+  camera?: string;
+  /** The files kept under it, `versions/`. */
+  versions: { name: string; sha256?: string }[];
 };
 
 /** One write and the field it fills in. */
@@ -87,6 +105,7 @@ type Step = { field: MergeField; apply: () => Promise<void> };
 
 /** What the drops' library albums do: links that go, albums the kept file joins, covers that show it. */
 type AlbumPlan = { unlink: string[]; join: string[]; cover: string[]; dirs: Set<string> };
+const NO_ALBUMS: AlbumPlan = { unlink: [], join: [], cover: [], dirs: new Set() };
 
 type MergeOptions = { batch?: string; label?: string; dryRun?: boolean };
 
@@ -108,21 +127,13 @@ const commandStep = (cmd: Command, field: MergeField, command: string, stdin?: s
 
 const nowIso = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z');
 
-/** `name`, or `name (2)`, `name (3)`, … — the first not in `used`, which it joins. */
-const takeName = (name: string, used: Set<string>): string => {
-  let candidate = name;
-  for (let n = 2; used.has(candidate); n++) candidate = `${name} (${n})`;
-  used.add(candidate);
-  return candidate;
-};
-
 /** A file as its caller has just read it, which the merge takes instead of reading it again. */
 type ReadFile = { id: string; props: NodeProps; attrs: Record<string, unknown> };
 
 /**
  * Each of `paths` as a file, refusing anything else, with its point (a `position` child's), its
- * regions, its `people/` tags and the names of its comments. A file in `known` is taken as read
- * there.
+ * regions, its `people/` tags, the names of its comments and all else a merge takes from it. A file
+ * in `known` is taken as read there.
  */
 const readFiles = async (cmd: Command, paths: string[], known: ReadonlyMap<string, ReadFile>): Promise<MergeFile[]> => {
   const vfs = cmd.sys.vfs;
@@ -132,7 +143,7 @@ const readFiles = async (cmd: Command, paths: string[], known: ReadonlyMap<strin
     const read = known.get(path);
     const node = read ? { ...read, type: 'file' } : await vfs.get<MergeAttrs>(cmd.access, path, { readlink: true }).catch(() => undefined);
     if (node?.type !== 'file') throw new Error(`not a file: ${path}`);
-    files.push({ path, id: node.id, props: node.props, attrs: node.attrs as MergeAttrs, regions: [], tags: [], comments: { names: [] }, hasSidecar: false });
+    files.push({ path, id: node.id, props: node.props, attrs: node.attrs as MergeAttrs, regions: [], tags: [], comments: { names: [] }, hasSidecar: false, versions: [] });
   }
 
   const children = await vfs.getChildLinksByIds(cmd.access, files.map((file) => file.id));
@@ -144,11 +155,27 @@ const readFiles = async (cmd: Command, paths: string[], known: ReadonlyMap<strin
   }
   const points = positions.size > 0 ? await vfs.getPoints(cmd.access, [...positions.values()]) : new Map();
 
+  /** What the link `name` of `file` leads to, when that is there and `isTheirs` says a person made it. */
+  const linked = async (file: MergeFile, name: string, isTheirs: (link: Node) => boolean = () => true): Promise<string | undefined> => {
+    if (!has(file, name)) return undefined;
+    const link = await vfs.get(cmd.access, `${file.path}/${name}`, { follow: false });
+    const target = link.props.softlink;
+    return target !== undefined && isTheirs(link) && await vfs.exists(cmd.access, target) ? target : undefined;
+  };
+
   const personIds = new Map<string, string | undefined>();
   for (const file of files) {
     const point = points.get(positions.get(file.id) ?? '');
     if (point) file.point = { lat: point.lat, lng: point.lng };
     file.hasSidecar = has(file, SIDECAR_CHILD);
+    file.photographer = await linked(file, PHOTOGRAPHER_LINK);
+    const { cameraPath, cameraManual } = file.attrs;
+    if (cameraManual && cameraPath && await vfs.exists(cmd.access, cameraPath)) file.camera = cameraPath;
+    file.location = await linked(file, LOCATION_LINK_NAME, (link) => !isShapeLink(link));
+    if (has(file, VERSIONS_DIR)) {
+      const versions = await vfs.children<{ sha256?: string }>(cmd.access, `${file.path}/${VERSIONS_DIR}`);
+      file.versions = versions.filter((entry) => entry.node.type === 'file').map(({ name, node }) => ({ name, sha256: node.attrs.sha256 }));
+    }
 
     if (has(file, REGIONS_DIR)) {
       const regions = await vfs.children<RegionAttrs>(cmd.access, regionsPathOf(file.path));
@@ -176,10 +203,13 @@ const readFiles = async (cmd: Command, paths: string[], known: ReadonlyMap<strin
 
 /**
  * The writes that fill `keep`'s fields from `drops`, the first drop in order winning a field: a
- * description, a hand-typed time with its note, and a place where the kept file has none; the
- * labels it lacks; the caller's star when a drop has one and the kept file has not; and a drop's
- * paired sidecar where the kept file has none, moved under it (the links to it following) and its
- * time resolved again with it when it is indexed.
+ * description, a hand-typed time with its note, and a place where the kept file has none, but for a time
+ * that its own already says more exactly, as a camera's does of a month; the place
+ * a person linked a drop to, where nobody placed the kept file; the camera a person said took a drop, where it
+ * is linked to none; the labels it lacks; who took it; the caller's star when a drop has one and the kept file has
+ * not; the language a person said the text in it is in; and a drop's paired sidecar where
+ * the kept file has none, moved under it (the links to it following) and its time resolved again
+ * with it when it is indexed.
  */
 const planFields = (cmd: Command, keep: MergeFile, drops: MergeFile[], starred: Set<string>): Step[] => {
   const steps: Step[] = [];
@@ -189,7 +219,7 @@ const planFields = (cmd: Command, keep: MergeFile, drops: MergeFile[], starred: 
     steps.push(commandStep(cmd, 'description', `file-set-description ${shq(keep.path)} --text -`, described.attrs.description!));
   }
 
-  const timed = !keep.attrs.whenManual ? drops.find((drop) => drop.attrs.whenManual) : undefined;
+  const timed = keep.attrs.whenManual ? undefined : drops.find(({ attrs }) => attrs.whenManual && !saysAllOf(keep.attrs.takenAt, attrs.whenManual));
   if (timed) {
     const note = timed.attrs.takenAtNote ? ` --note ${shq(timed.attrs.takenAtNote)}` : '';
     steps.push(commandStep(cmd, 'time', `file-set-time ${shq(keep.path)} ${shq(timed.attrs.whenManual!)}${note}`));
@@ -200,11 +230,35 @@ const planFields = (cmd: Command, keep: MergeFile, drops: MergeFile[], starred: 
     if (place) steps.push(commandStep(cmd, 'place', `file-set-position ${shq(keep.path)} --lat=${place.lat} --lng=${place.lng}`));
   }
 
+  const located = !keep.attrs.positionManual && !keep.location ? drops.find((drop) => drop.location) : undefined;
+  if (located) {
+    steps.push({
+      field: 'place',
+      apply: async () => {
+        const { sys: { vfs }, access } = cmd;
+        const link = `${keep.path}/${LOCATION_LINK_NAME}`;
+        const softlink = located.location!;
+        // One its own point gave it says only which place's shape that lies in, and gives way to a person's.
+        if (await vfs.exists(access, link, { follow: false })) await vfs.update(access, link, { follow: false, props: { softlink }, attrs: { linkSource: null } });
+        else await vfs.create(access, 'softlink', keep.path, LOCATION_LINK_NAME, { props: { uid: access.uid, gid: access.gid, mode: 0o777, softlink } });
+      },
+    });
+  }
+
+  const shot = !keep.attrs.cameraPath && !keep.attrs.cameraManual ? drops.find((drop) => drop.camera) : undefined;
+  if (shot) steps.push(commandStep(cmd, 'camera', `camera-link --camera ${shq(shot.camera!)} ${shq(keep.path)}`));
+
   const own = new Set(keep.attrs.labels ?? []);
   const labels = [...new Set(drops.flatMap((drop) => drop.attrs.labels ?? []))].filter((label) => !own.has(label));
   if (labels.length > 0) steps.push(commandStep(cmd, 'labels', `label add ${shq(keep.path)} ${labels.map(shq).join(' ')}`));
 
+  const taken = !keep.photographer ? drops.find((drop) => drop.photographer) : undefined;
+  if (taken) steps.push(commandStep(cmd, 'photographer', `file-set-photographer ${shq(keep.path)} ${shq(taken.photographer!)}`));
+
   if (!starred.has(keep.path) && drops.some((drop) => starred.has(drop.path))) steps.push(commandStep(cmd, 'star', `star ${shq(keep.path)}`));
+
+  const worded = !keep.attrs.ocrLanguageManual ? drops.find((drop) => drop.attrs.ocrLanguageManual) : undefined;
+  if (worded) steps.push(commandStep(cmd, 'language', `file-set-text-language ${shq(keep.path)} ${shq(worded.attrs.ocrLanguageManual!)}`));
 
   const paired = !keep.hasSidecar ? drops.find((drop) => drop.hasSidecar) : undefined;
   if (paired) {
@@ -222,6 +276,36 @@ const planFields = (cmd: Command, keep: MergeFile, drops: MergeFile[], starred: 
   }
 
   return steps;
+};
+
+/**
+ * The files kept under the drops (`versions/`), moved under `keep`, each with bytes no file there has,
+ * and given its access; a taken name gets a suffix.
+ */
+const planVersions = (cmd: Command, keep: MergeFile, drops: MergeFile[]): Step[] => {
+  const held = new Set(keep.versions.map((version) => version.sha256));
+  const used = new Set(keep.versions.map((version) => version.name));
+  const moves = drops.flatMap((drop) =>
+    drop.versions.flatMap(({ name, sha256 }) => {
+      if (sha256 !== undefined && held.has(sha256)) return [];
+      held.add(sha256);
+      return [{ from: `${drop.path}/${VERSIONS_DIR}/${name}`, to: `${keep.path}/${VERSIONS_DIR}/${takeName(name, used)}` }];
+    })
+  );
+  if (moves.length === 0) return [];
+  return [{
+    field: 'versions',
+    apply: async () => {
+      const { vfs } = cmd.sys;
+      await vfs.ensure(cmd.access, 'directory', keep.path, VERSIONS_DIR, { props: { mode: 0o770 } });
+      const moved = await vfs.renameMany(cmd.access, moves, { failIfExists: true });
+      const paths = moves.filter((_, i) => moved[i].status === 'fulfilled').map(({ to }) => to);
+      const named = paths.length > 0 ? await vfs.updateMany(cmd.access, paths, { attrs: { sourceId: keep.id } }) : [];
+      const refused = [...moved, ...named].find((outcome) => outcome.status === 'rejected');
+      if (refused) throw refused.reason;
+      await run(cmd, `access-set -L --reference ${shq(keep.path)} ${paths.map(shq).join(' ')}`);
+    },
+  }];
 };
 
 /** Whether the file at `path` has all the bytes its node says; a lost one may not be marked `lostAt` yet. */
@@ -377,6 +461,7 @@ const planComments = (cmd: Command, keep: MergeFile, drops: MergeFile[]): Step[]
     field: 'comments',
     apply: async () => {
       const vfs = cmd.sys.vfs;
+      const writer = { ...ADMIN_ACCESS, decision: cmd.access.decision };
       const dir = `${keep.path}/${COMMENTS_DIR}`;
       await vfs.ensure(cmd.access, 'directory', keep.path, COMMENTS_DIR);
       const used = new Set(keep.comments.names);
@@ -391,7 +476,7 @@ const planComments = (cmd: Command, keep: MergeFile, drops: MergeFile[]): Step[]
         const props = outcome.status === 'fulfilled' ? movedAccess(outcome.value, on, folder) : undefined;
         return props ? [{ ref: there[i], follow: false, props }] : [];
       });
-      const given = await vfs.updateEach(ADMIN_ACCESS, changes);
+      const given = await vfs.updateEach(writer, changes);
       const refused = [...moved, ...read, ...given].find((outcome) => outcome.status === 'rejected');
       if (refused) throw refused.reason;
     },
@@ -464,8 +549,8 @@ type MergeSet = { keep: string; drops: string[] };
 /** A set as planned, read once before anything is written: its files, its writes and what they fill in. */
 type PlannedSet = { keep: MergeFile; drops: MergeFile[]; steps: Step[]; albums: AlbumPlan; merged: MergeField[] };
 
-/** Sets planned to be merged (`planMerge`), and which of their files the caller has starred. */
-type MergePlan = { sets: PlannedSet[]; starred: Set<string> };
+/** Sets planned to be merged (`planMerge`), and which of their files the caller stars no more. */
+export type MergePlan = { sets: PlannedSet[]; unstar: string[] };
 
 /** What merging one set did: where its kept file is now, and what it was filled in with. */
 export type MergedSet = { keep: string; fields: MergeField[] };
@@ -477,8 +562,16 @@ export type MergedSet = { keep: string; fields: MergeField[] };
  * not a file or is in a trash, a kept file among its drops or a file in two sets, a kept file the
  * caller cannot write when there is something to fill in, a drop the caller could not move out of
  * its directory or whose comments it could not move, and an album it could not change.
+ *
+ * With `takesPlace`, each kept file is to be moved to where its one drop is, and the links to that,
+ * from albums, covers and stars, are to lead to it by that move: they are left as they are here.
  */
-export const planMerge = async (cmd: Command, sets: MergeSet[], known: ReadonlyMap<string, ReadFile> = new Map()): Promise<MergePlan> => {
+export const planMerge = async (
+  cmd: Command,
+  sets: MergeSet[],
+  known: ReadonlyMap<string, ReadFile> = new Map(),
+  { takesPlace = false }: { takesPlace?: boolean } = {},
+): Promise<MergePlan> => {
   const seen = new Set<string>();
   for (const set of sets) {
     const drops = [...new Set(set.drops)];
@@ -502,23 +595,43 @@ export const planMerge = async (cmd: Command, sets: MergeSet[], known: ReadonlyM
   const steps = read.map(({ keep, drops }) => {
     const locked = drops.find((drop) => drop.comments.props && !writable(drop.comments.props));
     if (locked) throw new Error(`cannot move the comments on ${locked.path}`);
-    const steps = [...planFields(cmd, keep, drops, starred), ...planPeople(cmd, keep, drops), ...planComments(cmd, keep, drops)];
+    const fields = planFields(cmd, keep, drops, starred).filter((step) => !takesPlace || step.field !== 'star');
+    const steps = [...fields, ...planVersions(cmd, keep, drops), ...planPeople(cmd, keep, drops), ...planComments(cmd, keep, drops)];
     if (steps.some((step) => step.field !== 'star') && !verifyAccess(cmd.access, keep.props, 'w')) {
       throw new Error(`cannot write ${keep.path}, which would take ${steps.map((step) => step.field).join(', ')} from its duplicates`);
     }
     return steps;
   });
-  const albumPlans = await planAlbums(cmd, read);
+  const albumPlans = takesPlace ? read.map(() => NO_ALBUMS) : await planAlbums(cmd, read);
   const albumDirs = new Set(albumPlans.flatMap((albums) => [...albums.dirs]));
   const planned: PlannedSet[] = read.map(({ keep, drops }, i) => {
     const albums = albumPlans[i];
-    const merged = [...steps[i].map((step) => step.field), ...(albums.join.length + albums.cover.length > 0 ? ['albums' as const] : [])];
+    const merged = [...new Set(steps[i].map((step) => step.field)), ...(albums.join.length + albums.cover.length > 0 ? ['albums' as const] : [])];
     return { keep, drops, steps: steps[i], albums, merged };
   });
   for (const dir of albumDirs) {
     if (!writable((await cmd.sys.vfs.get(cmd.access, dir)).props)) throw new Error(`cannot change the album ${dir}`);
   }
-  return { sets: planned, starred };
+  const unstar = takesPlace ? [] : read.flatMap(({ drops }) => drops.map((drop) => drop.path).filter((path) => starred.has(path)));
+  return { sets: planned, unstar };
+};
+
+/**
+ * Have the Google Photos albums of the exports staged by whoever has a file of a set in their staging
+ * area find its kept file in place of each drop with other bytes.
+ */
+const followInTakeouts = async (cmd: Command, plan: MergePlan): Promise<void> => {
+  const kept = new Map<string, Map<string, string>>();
+  for (const { keep, drops } of plan.sets) {
+    const users = new Set([keep, ...drops].flatMap((file) => inboxOf(file.path) ?? []));
+    for (const user of users) {
+      for (const { attrs: { sha256 } } of drops) {
+        if (!sha256 || !keep.attrs.sha256 || sha256 === keep.attrs.sha256) continue;
+        kept.set(user, (kept.get(user) ?? new Map<string, string>()).set(sha256, keep.attrs.sha256));
+      }
+    }
+  }
+  for (const [user, replaced] of kept) await replaceInTakeoutAlbums(cmd, user, replaced);
 };
 
 /**
@@ -526,12 +639,13 @@ export const planMerge = async (cmd: Command, sets: MergeSet[], known: ReadonlyM
  * and the drops unstarred; the staged drops leave their suggested albums, a staged kept file
  * joining each in their place when it is staged beside them; and the drops leave their library
  * albums, the kept file joining each that does not hold it yet — filed there when it is staged, as
- * `album add` does — and showing as the cover where a drop did.
+ * `album add` does — and showing as the cover where a drop did. A Google Photos album of an export
+ * that lists a drop finds the kept file in its place.
  */
 export const fillKept = async (cmd: Command, plan: MergePlan): Promise<MergedSet[]> => {
+  await followInTakeouts(cmd, plan);
   for (const set of plan.sets) for (const step of set.steps) await step.apply();
-  const unstar = plan.sets.flatMap((set) => set.drops.filter((drop) => plan.starred.has(drop.path)).map((drop) => drop.path));
-  if (unstar.length > 0) await run(cmd, `star -d ${unstar.map(shq).join(' ')}`);
+  if (plan.unstar.length > 0) await run(cmd, `star -d ${plan.unstar.map(shq).join(' ')}`);
 
   // The staged drops leave their suggested albums a category at a time, each with its kept file to
   // join in its place when that is staged beside it.

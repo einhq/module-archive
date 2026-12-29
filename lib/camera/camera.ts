@@ -17,31 +17,16 @@
  */
 
 import { CAMERAS_ROOT } from '@archive/paths';
-import type { Command, NodeChildEntry } from '@ein/client';
-import type { NodeOwnership } from '@ein/api';
+import type { Command, Node, NodeChildEntry } from '@ein/client';
 import { nodeOwnership, shq } from '@ein/client';
+import type { CameraEntry } from '@archive/camera/api';
 import type { CameraAttrs } from '@archive/camera/types';
 
 export { CAMERAS_ROOT };
 export const NODE_TYPE_CAMERA = 'camera';
 export const OWNERS_DIR = 'owners';
 
-/** A registered camera, as every camera command wants to see it. */
-export type CameraEntry = {
-  /** Node name under `/cameras` — the id the UI routes on. */
-  id: string;
-  path: string;
-  name: string;
-  make?: string;
-  model?: string;
-  serialNumber?: string;
-  timezone?: string;
-  digitizer?: boolean;
-  quicktimeUtc?: boolean;
-  description?: string;
-  /** Who may change the camera. */
-  ownership: NodeOwnership;
-};
+export type { CameraEntry } from '@archive/camera/api';
 
 /** What a file's exif says produced it. The input to every match. */
 export type CameraFingerprint = {
@@ -62,6 +47,24 @@ type CameraMatch = {
 const str = (value: unknown): string | undefined => (typeof value === 'string' && value !== '' ? value : undefined);
 const bool = (value: unknown): boolean | undefined => value === true ? true : undefined;
 
+/** A camera as the commands see it, from its node under `root`. */
+export const cameraEntry = (root: string, name: string, node: Node): CameraEntry => {
+  const attrs = node.attrs as CameraAttrs;
+  return {
+    id: name,
+    path: `${root}/${name}`,
+    name: str(attrs.name) ?? name,
+    make: str(attrs.make),
+    model: str(attrs.model),
+    serialNumber: str(attrs.serialNumber),
+    timezone: str(attrs.timezone),
+    digitizer: bool(attrs.digitizer),
+    quicktimeUtc: bool(attrs.quicktimeUtc),
+    description: str((attrs as Record<string, unknown>).description),
+    ownership: nodeOwnership(node),
+  };
+};
+
 /**
  * Every registered camera, from one listing.
  *
@@ -76,24 +79,7 @@ export const listCameras = async (cmd: Command, root: string = CAMERAS_ROOT): Pr
 
   const entries = JSON.parse(result.stdout) as NodeChildEntry[];
 
-  return entries
-    .filter((entry) => entry.node.type === NODE_TYPE_CAMERA)
-    .map((entry): CameraEntry => {
-      const attrs = entry.node.attrs as CameraAttrs;
-      return {
-        id: entry.name,
-        path: `${root}/${entry.name}`,
-        name: str(attrs.name) ?? entry.name,
-        make: str(attrs.make),
-        model: str(attrs.model),
-        serialNumber: str(attrs.serialNumber),
-        timezone: str(attrs.timezone),
-        digitizer: bool(attrs.digitizer),
-        quicktimeUtc: bool(attrs.quicktimeUtc),
-        description: str((attrs as Record<string, unknown>).description),
-        ownership: nodeOwnership(entry.node),
-      };
-    });
+  return entries.filter((entry) => entry.node.type === NODE_TYPE_CAMERA).map((entry) => cameraEntry(root, entry.name, entry.node));
 };
 
 /** Whether `timezone` is an IANA time zone this runtime knows, such as `Europe/Stockholm`. */

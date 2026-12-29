@@ -6,7 +6,7 @@
  */
 
 import { CAMERAS_ROOT, LOCATIONS_ROOT, PEOPLE_ROOT } from '@archive/paths';
-import type { FolderScanResult, ScanResult } from '@archive/camera/api';
+import type { CameraListEntry, FolderScanResult, ScanResult } from '@archive/camera/api';
 import type { TrackHomes } from '@archive/location/api';
 import { assertEquals } from '@std/assert';
 import { ADMIN_ACCESS } from '@ein/testing';
@@ -34,7 +34,7 @@ Deno.test({
 
   /** A media file with the exif node the pipeline would have written. */
   const media = async (path: string, exif: Record<string, unknown>) => {
-    await client.exec(`echo bytes > ${path}`);
+    await client.exec(`echo bytes > '${path}'`);
     await vfs.update(ADMIN_ACCESS, path, { attrs: { mimetype: 'image/jpeg', ...captureTime('2009-05-01T10:00:00') } });
     await vfs.ensure(ADMIN_ACCESS, 'directory', path, 'metadata');
     await vfs.ensure(ADMIN_ACCESS, 'exif', `${path}/metadata`, 'exif');
@@ -58,6 +58,25 @@ Deno.test({
       assertEquals(cameras.length, 1);
       assertEquals(cameras[0].id, 'Canon_EOS_5D_Mark_III');
       assertEquals(cameras[0].serialNumber, 'SER-1');
+    });
+
+    await t.step('camera-list --count adds how many files each took, and the years of the first and the last', async () => {
+      const canon = `${CAMERAS_ROOT}/Canon_EOS_5D_Mark_III`;
+      await cmd.shouldSucceed('mkdir -p /counted && for name in a b undated gone; do echo $name > /counted/$name.jpg; done');
+      const taken = { a: '2009-05-01T10:00:00', b: '2012-01-01T00:00:00', undated: undefined, gone: '2020-01-01T00:00:00' };
+      for (const [name, at] of Object.entries(taken)) {
+        await vfs.update(ADMIN_ACCESS, `/counted/${name}.jpg`, { attrs: { cameraPath: canon, ...(at ? captureTime(at) : {}) } });
+      }
+      await cmd.shouldSucceed(`trash put /counted/gone.jpg && ln -s /counted/a.jpg ${canon}/coverPhoto`);
+
+      const [counted] = await client.execJson<CameraListEntry[]>('camera-list --count');
+      assertEquals([counted.cover, counted.files, counted.firstYear, counted.lastYear], ['/counted/a.jpg', 3, 2009, 2012]);
+      const [plain] = await client.execJson<CameraListEntry[]>('camera-list');
+      assertEquals([plain.cover, plain.files, plain.firstYear], ['/counted/a.jpg', undefined, undefined]);
+      await cmd.shouldFailWith('camera-list --counts', 'unknown flag');
+
+      await cmd.shouldSucceed(`rm -r /counted ${canon}/coverPhoto`);
+      assertEquals((await client.execJson<CameraListEntry[]>('camera-list --count'))[0].files, 0, 'one that took nothing says so');
     });
 
     await t.step('camera-update writes camera field names, and --clear removes', async () => {
@@ -171,7 +190,8 @@ Deno.test({
 
     await t.step('camera-scan --within lists what no camera is linked to in a folder: unregistered cameras, and files that name none by folder and source', async () => {
       const inbox = '/inbox/box';
-      await client.exec(`mkdir -p ${inbox}/WhatsApp ${inbox}/trip`);
+      const takeout = `${inbox}/Takeout/Google Photos`;
+      await client.exec(`mkdir -p ${inbox}/WhatsApp ${inbox}/trip '${takeout}/Scanned slides'`);
       const read = { indexedAt: '2020-01-01T00:00:00Z' };
       const file = async (path: string, exif: Record<string, unknown>, attrs: Record<string, unknown> = {}) => {
         await media(path, exif);
@@ -185,6 +205,9 @@ Deno.test({
       await file(`${inbox}/trip/e.jpg`, { deviceinfo: { make: 'Exempel' } });
       await file(`${inbox}/trip/IMG-20190614-WA0001.jpg`, {});
       await file(`${inbox}/WhatsApp/f.jpg`, {});
+      // In a Google Photos export, whatever the names of the album and the file say.
+      await file(`${takeout}/Scanned slides/h.jpg`, {});
+      await file(`${takeout}/Scanned slides/IMG-20190614-WA0002.jpg`, {});
       await file(`${inbox}/trip/Screenshot_20190614.png`, {}, { mimetype: 'image/png' });
       await file(`${inbox}/trip/g.mp3`, {}, { mimetype: 'audio/mpeg' });
       await file(`${inbox}/trip/linked.jpg`, {}, { cameraPath: `${CAMERAS_ROOT}/Canon_EOS_5D_Mark_III` });
@@ -196,6 +219,8 @@ Deno.test({
         { suggestedName: 'Exempel Zoom 3', files: 2, paths: [`${inbox}/trip/a.jpg`, `${inbox}/trip/b.jpg`] },
       ]);
       assertEquals(scan.unnamed, [
+        { folder: `${takeout}/Scanned slides`, source: 'scans', takeout: true, paths: [`${takeout}/Scanned slides/h.jpg`] },
+        { folder: `${takeout}/Scanned slides`, source: 'messaging', takeout: true, paths: [`${takeout}/Scanned slides/IMG-20190614-WA0002.jpg`] },
         { folder: `${inbox}/trip`, paths: [`${inbox}/trip/d.jpg`, `${inbox}/trip/e.jpg`] },
         { folder: `${inbox}/trip`, source: 'messaging', paths: [`${inbox}/trip/IMG-20190614-WA0001.jpg`] },
         { folder: `${inbox}/WhatsApp`, source: 'messaging', paths: [`${inbox}/WhatsApp/f.jpg`] },

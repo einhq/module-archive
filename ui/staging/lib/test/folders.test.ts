@@ -1,5 +1,5 @@
 import { assertEquals } from '@std/assert';
-import { cleanDir, crumbs, dirOf, folderPath, isFolderName, moveBlocked, parentDir } from '../folders.ts';
+import { categoryRoute, cleanDir, crumbs, dirOf, folderPath, folderRoute, folderTrail, isFolderName, moveBlocked, parentDir } from '../folders.ts';
 
 const category = '/home/anna/staging/files/scans';
 
@@ -41,4 +41,20 @@ Deno.test('a new folder name is one segment', () => {
   assertEquals(isFolderName('a/b'), false);
   assertEquals(isFolderName('..'), false);
   assertEquals(isFolderName(''), false);
+});
+
+Deno.test('a folder is named by the folders above it, the category by its label, and one of another category with that one before it', () => {
+  const page = { path: category, label: 'Scans' };
+  assertEquals(folderTrail(page, category), { above: [], name: 'Scans' });
+  assertEquals(folderTrail(page, `${category}/box-3/prints`), { above: ['box-3'], name: 'prints' });
+  assertEquals(folderTrail(page, '/home/anna/staging/files/phone/2024-06'), { above: ['phone'], name: '2024-06' });
+  assertEquals(folderTrail(page, '/home/anna/staging/files/phone'), { above: [], name: 'phone' });
+});
+
+Deno.test('a folder has a page of its own in the Files tab, whichever category it is in', () => {
+  assertEquals(categoryRoute('scans'), '/staging?c=scans');
+  assertEquals(categoryRoute('scans', 'box 3/prints', true), '/staging?c=scans&dir=box+3%2Fprints&view=nodes');
+  assertEquals(folderRoute(`${category}/box-3/prints`), categoryRoute('scans', 'box-3/prints'));
+  assertEquals(folderRoute(`${category}/box-3/prints`, true), categoryRoute('scans', 'box-3/prints', true));
+  assertEquals([folderRoute(category), folderRoute('/archive/albums/lake')], ['/staging?c=scans', undefined]);
 });

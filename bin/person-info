@@ -6,6 +6,7 @@ import { toText } from '@std/streams/to-text';
 import type { PersonAttrs, PersonGender } from '@archive/people/types';
 import type { PersonInfo } from '@archive/people/api';
 import { sourceFiles } from '@archive/sources';
+import { PERSON_FILES_DIR } from '@archive/people/files';
 import { readCitations } from '@archive/people/events';
 import { EVENT_QUALIFIER_ATTR, isDateQualifier, lifeQualifiers, qualifiedDate } from '@archive/people/date-qualifier';
 
@@ -126,6 +127,9 @@ const personInfo = async (cmd: Command): CmdReturn => {
 
   const age = ageOf(attrs);
   const sources = await sourceFiles(cmd.sys.vfs, cmd.access, target);
+  // Counted as the Files tab lists them: without the dot files.
+  const files = await cmd.sys.vfs.children(cmd.access, `${target}/${PERSON_FILES_DIR}`, { follow: false })
+    .then((entries) => entries.filter((entry) => !entry.name.startsWith('.')).length, () => undefined);
 
   const info = {
     path: target,
@@ -146,6 +150,7 @@ const personInfo = async (cmd: Command): CmdReturn => {
     homes,
     events,
     sources,
+    ...(files !== undefined ? { files } : {}),
   };
 
   if (cmd.json) {
@@ -180,6 +185,7 @@ const personInfo = async (cmd: Command): CmdReturn => {
       await cmd.writeLn('\nSources:');
       for (const source of sources) await cmd.writeLn(`  ${source.path}${source.xref ? ` ${source.xref}` : ''}${source.missing ? ' (missing)' : ''}`);
     }
+    if (files) await cmd.writeLn(`\nFiles: ${files} in ${target}/${PERSON_FILES_DIR}`);
     if (events.length > 0) {
       await cmd.writeLn('\nEvents:');
       for (const ev of events) {
@@ -204,7 +210,7 @@ personInfo.spec = {
   examples: [
     'person-info /archive/people/Bo_Exempel',
   ],
-  returns: "the person's name, birth and death dates, their parents, partners and children, and their events.",
+  returns: "the person's name, birth and death dates, their parents, partners and children, their events, and how many files are kept with them.",
 };
 
 export default personInfo;

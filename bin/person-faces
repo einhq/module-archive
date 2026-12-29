@@ -27,6 +27,9 @@
  *
  * `--sort newest` also answers how many faces each day holds, which a time rail is drawn from, and
  * takes `--at <date>` to start the page at the newest face of that year, month or day, or older.
+ *
+ * `--spread <n>` answers that many faces from all over the list in place of a page of it: with
+ * `--sort date`, someone from their first photo to their last.
  */
 import type { CmdReturn, Command } from '@ein/client';
 import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
@@ -43,7 +46,7 @@ const MAX_JSON_BYTES = 2 * 1024 * 1024;
 const personFaces = async (cmd: Command): CmdReturn => {
   const unknown: string[] = [];
   const flags = parseArgs(cmd.args, {
-    string: ['at', 'limit', 'offset', 'sort'],
+    string: ['at', 'limit', 'offset', 'sort', 'spread'],
     boolean: ['doubtful'],
     alias: { l: 'limit' },
     unknown: collectUnknownFlags(unknown),
@@ -77,6 +80,17 @@ const personFaces = async (cmd: Command): CmdReturn => {
   if (at !== undefined && (sort !== 'newest' || !/^\d{4}(-\d{2}(-\d{2})?)?$/.test(at))) {
     await cmd.writeError('person-faces: --at takes YYYY, YYYY-MM or YYYY-MM-DD, with --sort newest\n');
     return 1;
+  }
+  const spread = flags.spread === undefined ? undefined : Number(flags.spread);
+  if (spread !== undefined) {
+    if (!Number.isInteger(spread) || spread < 1 || spread > DEFAULT_JSON_LIMIT) {
+      await cmd.writeError(`person-faces: --spread takes how many, 1 to ${DEFAULT_JSON_LIMIT}\n`);
+      return 1;
+    }
+    if (flags.limit !== undefined || flags.offset !== undefined || at !== undefined) {
+      await cmd.writeError('person-faces: --spread is of the whole list; not with --limit, --offset or --at\n');
+      return 1;
+    }
   }
 
   try {
@@ -135,7 +149,7 @@ const personFaces = async (cmd: Command): CmdReturn => {
     }
     const dates = sort === 'newest' ? dateCounts(faces) : undefined;
 
-    let page = limit === undefined ? faces.slice(offset) : faces.slice(offset, offset + limit);
+    let page = spread !== undefined ? spreadOver(faces, spread) : limit === undefined ? faces.slice(offset) : faces.slice(offset, offset + limit);
     const embeddings = await faceEmbeddingsOf(cmd.sys.vfs, cmd.access, page.map((face) => regionIds.get(face)!));
     for (const face of page) face.hasFace = embeddings.has(regionIds.get(face)!);
     const pageDoubts = page.map((face) => doubtOf.get(regionIds.get(face)!));
@@ -194,7 +208,7 @@ const personFaces = async (cmd: Command): CmdReturn => {
         doubtful: doubtOf.size,
         offset,
         ...(dates ? { dates } : {}),
-        ...(end < faces.length ? { nextOffset: end } : {}),
+        ...(spread === undefined && end < faces.length ? { nextOffset: end } : {}),
         faces: faces_,
       };
     };
@@ -223,6 +237,10 @@ const personFaces = async (cmd: Command): CmdReturn => {
     return 1;
   }
 };
+
+/** `count` of these, each from the middle of its share of them. */
+const spreadOver = (faces: FaceView[], count: number): FaceView[] =>
+  count >= faces.length ? faces : Array.from({ length: count }, (_, at) => faces[Math.floor((at + 0.5) * faces.length / count)]);
 
 /** A capture time's date, as far as it is known. */
 const DATE_KEY = /^\d{4}(-\d{2}(-\d{2})?)?/;
@@ -263,12 +281,14 @@ personFaces.spec = {
       description: "'confidence' (default), 'file', chronological 'date', 'newest' first, or 'doubt' (the ones a person asked about, then the clearest)",
     },
     { name: 'at', type: 'string' as const, description: 'with --sort newest: start at this year, month or day, in place of --offset' },
+    { name: 'spread', type: 'string' as const, description: 'that many, spread evenly over the whole list in its order, instead of a page of it' },
     { name: 'doubtful', type: 'bool' as const, description: 'only the faces in question: questioned by somebody, or found looking like somebody else' },
   ],
   examples: [
     'person-faces /archive/people/Anna_Exempel',
     'person-faces --limit 20 --sort date /archive/people/Anna_Exempel',
     'person-faces --sort newest --at 2012-06 /archive/people/Anna_Exempel',
+    'person-faces --sort date --spread 10 /archive/people/Anna_Exempel',
     'person-faces --doubtful --sort doubt /archive/people/Anna_Exempel',
   ],
   returns: 'the faces assigned to the person, with the photo each came from; JSON pages, and nextOffset starts the next page.',

@@ -6,7 +6,7 @@
  * without type-checking the module.
  */
 
-import type { DuplicateWhere } from '@archive/media/api';
+import type { DuplicateWhere, MergeField } from '@archive/media/api';
 import type { Proposal } from '@archive/staging/proposal';
 import type { NodeOwnership } from '@ein/api';
 
@@ -425,6 +425,88 @@ export type StagingCategoryStatus = {
   decided: StagingDecidedTotals;
   /** What waits in it outside the groups (`StagingWaiting`). */
   waiting: StagingWaiting;
+  /** The albums of the Google Photos exports in it: those nobody has decided on, and those left out (`takeout-album`). */
+  takeoutAlbums: { open: number; ignored: number };
+};
+
+/**
+ * `attrs.takeoutAlbum` on the `metadata.json` of an album of a Google Photos export: which photos the
+ * album holds, whatever becomes of its folder. `photos` are the SHA-256 checksums of every photo seen
+ * in the folder, or in the same folder of another part of the export; none is ever taken away. `same`
+ * says of a photo dropped as a look-alike which photo was kept in its place, both by checksum.
+ */
+export type TakeoutAlbumRecord = { photos: string[]; same?: Record<string, string> };
+
+/**
+ * `attrs.takeoutAlbumDecision` beside it: what became of the album, once a person decided on it. It is
+ * the library album `album` (a node id), or it is `ignored`.
+ */
+export type TakeoutAlbumDecision = { at: string; album?: string; ignored?: true };
+
+/**
+ * An album of a Google Photos export, as `takeout-album list` gives it: its folder in staging
+ * (`path`), what Google said of it, and where its photos are now. Of `photos`, `library` are in the
+ * library, `staged` only in the user's staging area, and `missing` in neither. `sample` are paths of
+ * the first that are there, in the order they were taken. `in` is the library album that holds most of
+ * them, and how many (`holds`). `decision` is absent while nobody has decided on it.
+ */
+export type TakeoutAlbum = {
+  id: string;
+  path: string;
+  category: string;
+  title: string;
+  description?: string;
+  photos: number;
+  staged: number;
+  library: number;
+  missing: number;
+  days?: { from: string; to: string };
+  sample: string[];
+  in?: StagingAlbumRef & { holds: number };
+  decision?: TakeoutAlbumDecision;
+};
+
+/** `takeout-album list`: a page of the albums, newest first, and the cursor of the next. */
+export type TakeoutAlbumPage = { albums: TakeoutAlbum[]; cursor: string | null };
+
+/**
+ * What `takeout-album create` or `add` did with one album: the library album it became (null when
+ * nothing was done), the entry that undoes it, how many staged files were filed there and how many
+ * library photos linked, how many of its photos the album held already and how many are not to be
+ * found, and what did not move.
+ */
+export type TakeoutAlbumFiled = {
+  path: string;
+  album: { path: string; title: string; created: boolean } | null;
+  journal: string | null;
+  filed: number;
+  linked: number;
+  already: number;
+  missing: number;
+  failed: { path: string; error: string }[];
+};
+
+/** `takeout-album create` and `add`: what was done with each album, and the entries that undo it all. */
+export type TakeoutAlbumFileAnswer = { ok: boolean; dryRun: boolean; journal: string[]; albums: TakeoutAlbumFiled[] };
+
+/** `takeout-album ignore`: the albums' folders, and whether they are now left out. */
+export type TakeoutAlbumIgnoreAnswer = { ok: true; ignored: boolean; albums: string[] };
+
+/** `takeout-album-repair`: the albums of the exports staged before EiN noted which photos each holds. */
+export type TakeoutAlbumRepairAnswer = {
+  /** Albums looked at. */
+  checked: number;
+  /** Albums that got photos they did not list (or, without `--apply`, would). */
+  changed: number;
+  /** Photos added to them. */
+  photos: number;
+  /** Albums found to be a library album of that name already; none without `--apply`, which this needs. */
+  filed: number;
+  failed: number;
+  /** Whether it got to the end. */
+  complete: boolean;
+  /** Whether anything was written. */
+  applied: boolean;
 };
 
 /**
@@ -522,17 +604,18 @@ export type StagingDecidedTotals = { filed: number; discarded: number };
 /**
  * What a journal entry records: `promote` files suggested groups into a library album
  * (`staging promote`, `staging accept`), `file` files staged files into one (`album add`),
+ * `replace` files one there in the place of a library photo, which goes to the trash (`staging replace`),
  * `discard` puts staged files in the trash (`staging discard`), `dedupe` puts staged copies
  * there once their kept files are filled in from them (`staging dedupe`), `edit` changes the
  * suggested groups (`staging split`, `regroup`, `merge`, `delete`, `rename`, `pin`), and `reject`
  * says a library album is not where a group goes (`staging reject`).
  */
-export type StagingJournalAction = 'promote' | 'file' | 'discard' | 'dedupe' | 'edit' | 'reject';
+export type StagingJournalAction = 'promote' | 'file' | 'replace' | 'discard' | 'dedupe' | 'edit' | 'reject';
 
 /**
  * `attrs.stagingJournal` of an entry under `staging/journal/`: whose staging area it is (`inbox`,
  * a username), which category, when, and what was decided. `files` counts the staged originals it
- * moved; `albums` are the library albums filed into and `created` those the decision made, by node
+ * moved, and `linked` the library photos it put in the album beside them; `albums` are the library albums filed into and `created` those the decision made, by node
  * id; `groups` the suggested groups it decided. `state` is `planned` from before the first change
  * until the decision ends, then `done`, or `partial` when some of it failed. `undoneAt` is set by
  * `staging undo`, and an entry is never deleted.
@@ -543,6 +626,7 @@ export type StagingJournalAttrs = {
   at: string;
   action: StagingJournalAction;
   files: number;
+  linked?: number;
   summary: string;
   albums?: string[];
   created?: string[];
@@ -576,16 +660,18 @@ export type StagedAccess = { mode: number; gid: number; acl?: { mode: number; ui
 export type SharedAlike = { ids: string[] } & StagedAccess;
 
 /**
- * The body of a journal entry: what undoing it takes, written before the decision changes
- * anything. `filed`: each file's move by node id, from its staged path to where it was filed, with
+ * The body of the journal entry of a grouping edit or a rejection: what undoing it takes, written before the decision changes
+ * anything. `groups`: the suggested groups of the directory `albums` an edit changed, each as it was
+ * with every member link it had (an edit that only renamed or pinned one keeps no links).
+ * `matches`: the matches of the groups (by node id) a rejection changed, as they were.
+ *
+ * Archive up to 0.22.23 gave a filing and a discard one too. `filed`: each file's move by node id, from its staged path to where it was filed, with
  * its sharing before, and what the folders among them held (`inside`, which archive up to 0.22.22
  * left out); the groups it left; for a promote that made the group itself the album
  * (`group`), that node's path as a group, its path as an album, and its attrs, props and member
  * links as a group.
  * `trashed`: the trash batches its files went into, in whose trash (`home`), and the groups they
- * left. `groups`: the suggested groups of the directory `albums` an edit changed, each as it was
- * with every member link it had (an edit that only renamed or pinned one keeps no links).
- * `matches`: the matches of the groups (by node id) a rejection changed, as they were.
+ * left.
  */
 export type StagingUndoPlan =
   | {
@@ -662,6 +748,21 @@ export type StagingDiscardResult = {
   failed: { path: string; error: string }[];
 };
 
+/**
+ * `staging replace <library photo> <staged file>`: where the staged file is in the library, or on a dry
+ * run would be (`path`), the photo it took the place of, by the path that had (`replaced`), and what it was told of
+ * what a person had said of that (`filled`). `batch` is the trash batch the photo is in, and `journal` as for promote.
+ */
+export type StagingReplaceResult = {
+  ok: true;
+  dryRun: boolean;
+  path: string;
+  replaced: string;
+  filled: MergeField[];
+  journal: string | null;
+  batch: string | null;
+};
+
 /** Why `staging accept` left a group as it was; `discard`, its proposal is to discard it, which accept never does. */
 type StagingAcceptSkip = 'changed' | 'below-confidence' | 'no-proposal' | 'not-writable' | 'discard';
 
@@ -678,16 +779,30 @@ export type StagingAcceptResult = {
 };
 
 /**
- * `staging undo <entry>…`: the entries undone, how many files came back and which groups were
- * given back their members, and the entries that could not be undone, with why and the files that
- * stayed where they are.
+ * `staging undo <entry>…`: the entries undone, how many files came back, how many library photos were
+ * taken out of an album again (`unlinked`) and which groups were given back their members, and the entries that could not be undone, or not whole, with why and the files that
+ * stayed where they are, or what of a file somebody has changed since (`<path> (sharing)`).
  */
 export type StagingUndoResult = {
   ok: true;
   undone: string[];
   restoredFiles: number;
+  unlinked: number;
   restoredGroups: string[];
   failed: { id: string; reason: string; files?: string[] }[];
+};
+
+/** `look-alike-repair`: the staged photos' look-alikes checked again by the rules as they are now. */
+export type LookAlikeRepairAnswer = {
+  /** Staged files with look-alikes, or alike to too many to be a copy of any, that were checked. */
+  checked: number;
+  /** Findings that changed (or, without `--apply`, would). */
+  changed: number;
+  failed: number;
+  /** Whether it got to the end. */
+  complete: boolean;
+  /** Whether anything was written. */
+  applied: boolean;
 };
 
 /** `staging-link-repair`: links to hidden photos in staging that an album kept from the suggested group it was. */

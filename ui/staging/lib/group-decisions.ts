@@ -2,20 +2,21 @@
  * The decisions about one category's suggested groups, held apart from its Sort tab: the groups
  * taken out of the stream while their command waits, the runs over many of them, what failed, and
  * what Z undoes. Leaving the tab, or the category's page, leaves them as they are, and the tab
- * shows the same on return. Pure: the hook `useGroupDecisions` keeps one per category.
+ * shows the same on return. Pure: the hook `useGroupDecisions` keeps one per category, and
+ * `useTakeoutDecisions` one about its Google Photos albums, for which a group here is an album.
  */
 import type { StagingEditResult, StagingUndoResult } from '@archive/staging/api';
 import { type BulkHandle, type BulkHost, type BulkSpec, createBulkRuns } from './bulk-run.ts';
 import { partialAnswer } from './bulk.ts';
 import { undoEntries } from './decision-commands.ts';
-import type { GroupRef } from './selection-command.ts';
+import type { DecisionRow, GroupRef } from './selection-command.ts';
 
 /**
  * A decision on a group, as the queue carries it out: the one command, what it is called while it
  * waits, what a failure and a success say, the journal entries its answer names, and whether the
  * whole group leaves the stream (rather than some of its pictures).
  */
-export type Decision<T, G extends GroupRef = GroupRef> = {
+export type Decision<T, G extends DecisionRow = GroupRef> = {
   row: G;
   whole: boolean;
   command: string;
@@ -36,10 +37,10 @@ export type Decision<T, G extends GroupRef = GroupRef> = {
 };
 
 /** Why a decision on a group did not go through, and how to carry it out again through `decide`. */
-type FailedDecision<G extends GroupRef = GroupRef> = { message: string; again: (decide: <T>(decision: Decision<T, G>) => void) => void };
+type FailedDecision<G extends DecisionRow = GroupRef> = { message: string; again: (decide: <T>(decision: Decision<T, G>) => void) => void };
 
 /** What the stream draws: the groups whose decision waits or runs, which it leaves out, and those whose decision failed, by name. */
-type GroupDecisionState<G extends GroupRef = GroupRef> = { pending: ReadonlySet<string>; failures: ReadonlyMap<string, FailedDecision<G>> };
+type GroupDecisionState<G extends DecisionRow = GroupRef> = { pending: ReadonlySet<string>; failures: ReadonlyMap<string, FailedDecision<G>> };
 
 /** The stream on screen, as the decisions act on it. */
 export type OpenStream = {
@@ -68,7 +69,7 @@ type GroupDecisionHost = {
   changed: () => void;
 };
 
-export type GroupDecisions<G extends GroupRef = GroupRef> = {
+export type GroupDecisions<G extends DecisionRow = GroupRef> = {
   state: () => GroupDecisionState<G>;
   /** Be told whenever the state is another; returns the unsubscribe. */
   subscribe: (listener: () => void) => () => void;
@@ -95,7 +96,7 @@ export type GroupDecisions<G extends GroupRef = GroupRef> = {
 /** A decision taken, and how to undo it. `spent` says that nothing is left to undo. */
 type Taken = { undo: () => void; undone: (ids: readonly string[]) => void; spent: () => boolean };
 
-export function createGroupDecisions<G extends GroupRef = GroupRef>(
+export function createGroupDecisions<G extends DecisionRow = GroupRef>(
   { albumsPath, queue, exec, progress, say, forget, changed }: GroupDecisionHost,
 ): GroupDecisions<G> {
   let state: GroupDecisionState<G> = { pending: new Set(), failures: new Map() };

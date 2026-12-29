@@ -11,30 +11,25 @@
  */
 import { ALBUMS_ROOT } from '@archive/paths';
 import { freePathFor } from '@archive/rename';
-import type {
-  MatchConfidence,
-  StagingAcceptResult,
-  StagingAlbumRef,
-  StagingDiscardResult,
-  StagingMoveResult,
-  StagingPromoteResult,
-  StagingUndoPlan,
-} from '@archive/staging/api';
+import type { MatchConfidence, StagingAcceptResult, StagingAlbumRef, StagingDiscardResult, StagingMoveResult, StagingPromoteResult } from '@archive/staging/api';
 import type { Command } from '@ein/client';
 import { applyAccessPreference, readSettings, resolveDefaultOwnership, shq, verifyAccess } from '@ein/client';
+import { monotonicUlid } from '@std/ulid';
 import { basename, dirname, resolve } from '@std/path';
 import { AUTO_ORIGIN, type AutoAlbumMeta, COVER_LINK_NAME } from '@archive/staging/auto-album';
 import { CATEGORY_ATTR, parseCategorySettings } from '@archive/staging/category';
-import { applyFiling, assertMovable, discardStagedMany, fileStagedMany, filesWord, planFiling } from '@archive/staging/file';
+import { applyFiling, assertMovable, assertNoLinks, discardStagedMany, fileStagedMany, filesWord, planFiling } from '@archive/staging/file';
 import { leaveSuggestedAlbums, suggestionsOf } from '@archive/staging/membership';
-import { recordFiled, recordFiling, recordMade } from '@archive/staging/ownership';
+import { recordFiled } from '@archive/staging/ownership';
+import { recordLeft } from '@archive/staging/left-groups';
 import { createJournalEntry, finishJournalEntry, journalTitle } from '@archive/staging/journal';
 import { categoryPath, isStagingGroup, parseStagedPath, stagedPlace } from '@archive/staging/paths';
 import { atLeast, type Proposal, proposalInputOf, proposeDestination } from '@archive/staging/proposal';
 import { albumRefs } from '@archive/staging/status';
-import { dayOfWall, profileAlbums } from '@archive/media/album-profile';
+import { settleTakeoutAlbum } from '@archive/staging/takeout-photos';
+import { dayOfWall } from '@archive/media/album-profile';
 import { NON_MEMBER_LINK_NAMES } from '@archive/media/types';
-import { matchDecisionOf, rematchAround } from '@archive/staging/match';
+import { followNewAlbum, matchDecisionOf } from '@archive/staging/match';
 import { nodesAt } from '@archive/staging/nodes-at';
 import { currentMatches, type GroupRowAttrs, matchedAlbumIds, seenMatches, stagingRowOf } from '@archive/staging/rows';
 
@@ -160,7 +155,9 @@ type PromoteOptions = {
  * hidden, and in no group, as the organizer leaves hidden media. Refused when that leaves nothing to
  * file. What a person chose about the
  * groups' stacks comes along into the album. A new album is then shared as its owner's new albums
- * are, or privately. One journal entry, made before anything changes, records it all.
+ * are, or privately. A group that is an album of a Google Photos export settles that album too, once the
+ * library album holds all of it (`settleTakeoutAlbum`). One journal entry, made before anything changes,
+ * records it all.
  */
 export const promoteGroups = async (cmd: Command, paths: string[], options: PromoteOptions = {}): Promise<StagingPromoteResult> => {
   if (options.into !== undefined && options.name !== undefined) throw new Error('--into and --name cannot both be given');
@@ -219,26 +216,12 @@ export const promoteGroups = async (cmd: Command, paths: string[], options: Prom
     return result;
   }
 
+  // Every write from here has the promote's id, by which it is undone (`undoByTrail`).
+  cmd = cmd.forDecision(monotonicUlid());
   const plan = await planFiling(cmd, files, albumDir, asGroup ? `${first.path}/${FILES_DIR}` : undefined);
   const matched = groups.find((group) => currentMatches(group.attrs));
   const matchDecision = matched ? matchDecisionOf(matched.attrs, options.into === undefined ? 'new' : albumId!) : undefined;
   const idOf = new Map(plan.moves.map((move) => [move.from, move.id]));
-  const undo: Extract<StagingUndoPlan, { kind: 'filed' }> = {
-    kind: 'filed',
-    moves: plan.moves,
-    inside: plan.inside,
-    groups: plan.groups.filter((group) => !asGroup || group.path !== first.path),
-  };
-  if (asGroup) {
-    undo.group = {
-      id: first.node.id,
-      from: first.path,
-      to: albumPath,
-      attrs: first.node.attrs,
-      props: { uid: first.node.props.uid, gid: first.node.props.gid, mode: first.node.props.mode },
-      links: first.links.flatMap((link) => idOf.has(link.target) ? [{ ...link, id: idOf.get(link.target)! }] : []),
-    };
-  }
   const entry = await createJournalEntry(
     vfs,
     cmd.access,
@@ -252,15 +235,15 @@ export const promoteGroups = async (cmd: Command, paths: string[], options: Prom
       groups: groups.map((group) => ({ slug: group.slug, name: group.name })),
       ...(options.access === 'private' ? { share: 'private' as const } : {}),
     },
-    undo,
     matchDecision ? { matchDecision } : {},
   );
   result.journal = entry.id;
-  await recordFiling(cmd, place.user, entry.node, undo, albumId ? { id: albumId, created: false } : undefined);
 
   let state: 'done' | 'partial' = 'partial';
   const created: string[] = [];
   try {
+    const into = options.into === undefined ? undefined : (await vfs.get(cmd.access, albumDir)).id;
+    await recordLeft(vfs, entry.node, plan.groups, { ...(asGroup ? { becomes: first.node.id } : {}), ...(into !== undefined ? { into } : {}) });
     if (asGroup) {
       await vfs.rename(cmd.access, dirname(first.path), first.slug, dirname(albumPath), basename(albumPath), { failIfExists: true });
       // The album holds its files in `files/` instead of its member links, which go before their
@@ -279,7 +262,6 @@ export const promoteGroups = async (cmd: Command, paths: string[], options: Prom
       }]);
       albumId = (await vfs.get(cmd.access, albumPath)).id;
       created.push(albumId);
-      await recordMade(vfs, entry.node, albumId);
     }
 
     const filed = await applyFiling(cmd, plan, { id: albumId!, path: albumPath });
@@ -310,7 +292,12 @@ export const promoteGroups = async (cmd: Command, paths: string[], options: Prom
     await pin(vfs, cmd.access, keeping);
     // Media filed into `files/` raise no membership fact of their own, so the span is asked for here.
     await cmd.execute(`album-span ${shq(albumPath)}`);
-    if (options.into === undefined) await followNewAlbum(cmd, place, albumPath);
+    for (const { meta } of groups) {
+      if (meta?.seed?.source !== 'takeout-album' || !meta.folderId) continue;
+      // What fails here leaves the album among those to decide on, as one with photos elsewhere is.
+      await settleTakeoutAlbum(cmd, place.user, categoryPath(place.user, place.category), meta.folderId, { id: albumId!, path: albumPath }).catch(() => undefined);
+    }
+    if (options.into === undefined) await followNewAlbum(cmd, place.user, place.category, albumPath);
     if (result.failed.length === 0) state = 'done';
     return result;
   } finally {
@@ -319,23 +306,6 @@ export const promoteGroups = async (cmd: Command, paths: string[], options: Prom
       ...(albumId ? { albums: [albumId] } : {}),
       ...(created.length > 0 ? { created } : {}),
     });
-  }
-};
-
-/**
- * Profile the album a promote just made and match again the groups of the category around its
- * days, so they can offer it. Its members are the promote's own, so the promoter reads them all.
- * What fails here leaves the promote done: the album's pipeline profiles it as well.
- */
-const followNewAlbum = async (cmd: Command, place: Place, albumPath: string): Promise<void> => {
-  try {
-    const album = await cmd.sys.vfs.get(cmd.access, albumPath);
-    const [outcome] = await profileAlbums(cmd, [{ path: albumPath, id: album.id, props: { uid: album.props.uid, gid: album.props.gid, mode: album.props.mode } }], {
-      write: true,
-    });
-    if (outcome?.profile) await rematchAround(cmd, place.user, place.category, outcome.profile.changedDays);
-  } catch {
-    // The album's own pipeline profiles it, and the organizer matches the groups around it.
   }
 };
 
@@ -389,11 +359,12 @@ export const discardTargets = async (
   const category = await vfs.get<Record<string, unknown>>(cmd.access, categoryPath(place.user, place.category));
   const label = parseCategorySettings(category.attrs[CATEGORY_ATTR], place.category).label;
   const what = read.groups.length === 1 && staged.length === 0 ? `“${read.groups[0].name}”` : `${paths.length.toLocaleString('en')} items`;
-  const discarded = await discardStagedMany(cmd, place.user, place.category, paths, {
+  const deciding = cmd.forDecision(monotonicUlid());
+  const discarded = await discardStagedMany(deciding, place.user, place.category, paths, {
     label: `Discarded from ${label}: ${what}`,
     groups: read.groups.map((group) => ({ slug: group.slug, name: group.name })),
   });
-  await pin(vfs, cmd.access, read.groups.filter((group) => group.links.some((link) => except.has(link.target))).map((group) => group.path));
+  await pin(vfs, deciding.access, read.groups.filter((group) => group.links.some((link) => except.has(link.target))).map((group) => group.path));
   return { ...result, ...discarded, journal: discarded.journal };
 };
 
@@ -456,7 +427,9 @@ export const acceptGroups = async (
   if (dryRun) return result;
 
   // For every group before the first is filed, so a refusal leaves none filed without its answer.
-  await assertMovable(cmd.sys.vfs, cmd.access, [...new Set(decide.flatMap(({ group }) => group.links.map((link) => link.target)))]);
+  const deciding = [...new Set(decide.flatMap(({ group }) => group.links.map((link) => link.target)))];
+  await assertNoLinks(cmd.sys.vfs, cmd.access, deciding);
+  await assertMovable(cmd.sys.vfs, cmd.access, deciding);
   for (const { group, proposal } of decide) {
     if (proposal.action === 'parts') {
       result.journal.push(...await fileMatchedDays(cmd, group, refs));

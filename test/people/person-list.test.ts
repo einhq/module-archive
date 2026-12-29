@@ -43,6 +43,14 @@ Deno.test({ name: 'person-list', sanitizeResources: false, sanitizeOps: false },
       assertEquals(people[2].pictures, 0);
     });
 
+    await t.step('says where the portrait of someone who has one is', async () => {
+      await vfs.create(ADMIN_ACCESS, 'softlink', `${PEOPLE_ROOT}/anna`, 'coverPhoto', { props: { mode: 0o777, softlink: '/tmp/a.jpg/regions/face-0/image.avif' } });
+      for (const sort of ['name', 'family']) {
+        const people = await client.execJson<PersonListEntry[]>(`person-list --sort ${sort}`);
+        assertEquals(people.map((p) => p.cover), ['/tmp/a.jpg/regions/face-0/image.avif', undefined, undefined]);
+      }
+    });
+
     await t.step('sorts by count and limits', async () => {
       const people = await client.execJson<PersonListEntry[]>('person-list --sort count --limit 2');
       assertEquals(people.map((p) => [p.id, p.pictures]), [['bert', 2], ['anna', 1]]);
@@ -66,6 +74,20 @@ Deno.test({ name: 'person-list', sanitizeResources: false, sanitizeOps: false },
     await t.step('--sort family is by name for a reader whose account names no person, and counts nothing', async () => {
       const people = await client.execJson<PersonListEntry[]>('person-list --sort family');
       assertEquals(people.map((p) => [p.id, p.relation, p.pictures]), [['anna', undefined, undefined], ['bert', undefined, undefined], ['placeholder', undefined, undefined]]);
+    });
+
+    await t.step("orders the names as the archive's language does: Å among A in English, after Z in Swedish", async () => {
+      await mkperson('asa', { name: 'Åsa Åberg' });
+      await mkperson('zeb', { name: 'Zeb Zorn' });
+      const names = async (sort: string) => (await client.execJson<PersonListEntry[]>(`person-list --sort ${sort}`)).map((person) => person.name);
+      try {
+        for (const sort of ['name', 'family']) assertEquals(await names(sort), ['Anna Andersson', 'Åsa Åberg', 'Bert Berg', 'Zeb Zorn', '? Carlsson']);
+        await client.exec(`echo "export CFG_LANGUAGE='sv'" >> /etc/config`);
+        for (const sort of ['name', 'family']) assertEquals(await names(sort), ['Anna Andersson', 'Bert Berg', 'Zeb Zorn', 'Åsa Åberg', '? Carlsson']);
+      } finally {
+        await client.exec(`config unset CFG_LANGUAGE`);
+        await client.exec(`rm -r ${PEOPLE_ROOT}/asa ${PEOPLE_ROOT}/zeb`);
+      }
     });
 
     await t.step('--sort family puts the reader and their close family first, each named by their nearest tie', async () => {

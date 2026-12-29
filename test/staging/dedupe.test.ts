@@ -162,7 +162,12 @@ Deno.test({ name: 'staging duplicates and dedupe', sanitizeResources: false, san
     await t.step('a set read whole: the kept file, its album and thumbnails, and what it would gain', async () => {
       const lake1 = await setOf(key1);
       assertEquals([lake1.kind, lake1.where, lake1.keep, lake1.discard.sort()], ['exact', 'library', await idOf(lib1), [await idOf(a1), await idOf(a2)].sort()]);
-      assertEquals(lake1.existing.map((member) => [member.path, member.album, member.thumbnails]), [[lib1, { path: LAKE, name: 'Lake trip' }, true]]);
+      assertEquals(lake1.existing.map((member) => [member.path, member.album, member.replaceable, member.thumbnails]), [[
+        lib1,
+        { path: LAKE, name: 'Lake trip' },
+        true,
+        true,
+      ]]);
       // A copy without renditions of its own shows its twin's.
       assertEquals(lake1.staged.map((member) => [member.previewPath, member.thumbnails]), [[lib1, true], [lib1, true]]);
       assertEquals(lake1.carries, ['description']);

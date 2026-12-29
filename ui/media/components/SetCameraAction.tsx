@@ -13,7 +13,7 @@ type DialogProps = {
   current?: string;
   onClose: () => void;
   /** After it is said, before the dialog closes. */
-  onDone?: () => void;
+  onDone?: (said: CameraSaid) => void;
 };
 
 /**
@@ -43,7 +43,7 @@ export function CameraDialog({ paths, current, onClose, onDone }: DialogProps) {
           : `${files} matched again, ${linked.toLocaleString()} linked to a camera`,
         color: 'green',
       });
-      onDone?.();
+      onDone?.(said);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

@@ -11,9 +11,9 @@
  */
 
 import { ScrollBox, TablerIcon } from '@ein/ui/components';
+import { useContentRect } from '@ein/ui/hooks';
 import { ActionIcon, Box, Tooltip } from '@mantine/core';
 import { type CSSProperties, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { useContentRect } from '../hooks/useContentRect.ts';
 import { usePictureText } from '../hooks/usePictureText.ts';
 
 const FONT_FAMILY = 'var(--mrx-font-typewriter)';

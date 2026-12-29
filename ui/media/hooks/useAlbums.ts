@@ -1,55 +1,62 @@
-import { type AlbumEntry } from '@ein/ui/hooks';
-import { shq } from '@ein/ui/lib';
-import { execCommand } from '@ein/ui/signals';
-import { useCallback, useEffect, useState } from 'react';
+import { execCommand, keptAnswer } from '@ein/ui/signals';
+import { useEffect, useState } from 'react';
 import { ALBUMS_ROOT } from '@archive/paths';
-import type { AlbumListResult } from '@archive/media/api';
+import type { AlbumListItem, AlbumListResult } from '@archive/media/api';
+import { readAlbums, withKnownCounts } from '../lib/album-list.ts';
 
 type UseAlbumsResult = {
-  albums: AlbumEntry[];
+  albums: AlbumListItem[];
+  /** There is no list to show yet. */
   loading: boolean;
   error: Error | null;
-  refetch: () => void;
 };
 
+const byTitle = (albums: AlbumListItem[]) => albums.toSorted((a, b) => a.title.localeCompare(b.title));
+
 /**
- * List album directories under a media root, by title. The server returns compact pages in its
- * own name order, so the order is set here once every page is in: covers and item counts are
- * still loaded per card and lazily (useAlbumCover), while full node props and child arrays never
- * cross the API shell.
+ * The albums under a media root, by title. The server returns compact pages in its
+ * own name order, so the order is set here once every page is in.
+ *
+ * Counting what every album holds takes the server a second or more, so the list comes before its
+ * counts: first as this device kept it from the last visit, then as it is now with the counts
+ * known from then, and then counted.
  */
 export function useAlbums(rootPath: string = ALBUMS_ROOT): UseAlbumsResult {
-  const [albums, setAlbums] = useState<AlbumEntry[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [albums, setAlbums] = useState<AlbumListItem[] | undefined>(undefined);
   const [error, setError] = useState<Error | null>(null);
 
-  const fetchAlbums = useCallback(async () => {
-    try {
-      setLoading(true);
-      setError(null);
+  useEffect(() => {
+    let gone = false;
+    let answered = false;
+    setAlbums(undefined);
+    setError(null);
 
-      const entries: AlbumEntry[] = [];
-      let cursor: string | null = null;
-      do {
-        const page: AlbumListResult = await execCommand<AlbumListResult>(
-          `album list ${shq(rootPath)}${cursor === null ? '' : ` --cursor=${shq(cursor)}`}`,
-        );
-        entries.push(...page.items);
-        cursor = page.nextCursor;
-      } while (cursor !== null);
+    const kept = readAlbums((command) => keptAnswer<AlbumListResult>(command), rootPath).catch(() => undefined);
+    void kept.then((list) => {
+      if (list && !gone && !answered) setAlbums(byTitle(list));
+    });
 
-      setAlbums(entries.sort((a, b) => a.title.localeCompare(b.title)));
-    } catch (err) {
-      setError(err instanceof Error ? err : new Error(String(err)));
-      setAlbums([]);
-    } finally {
-      setLoading(false);
-    }
+    void (async () => {
+      const ask = (command: string) => execCommand<AlbumListResult>(command);
+      try {
+        const listed = await readAlbums(ask, rootPath, { uncounted: true }) ?? [];
+        const known = await kept ?? [];
+        if (gone) return;
+        answered = true;
+        setAlbums(byTitle(withKnownCounts(listed, known)));
+
+        const counted = await readAlbums(ask, rootPath) ?? [];
+        if (!gone) setAlbums(byTitle(counted));
+      } catch (err) {
+        // The list that is up stays, without its counts.
+        if (!gone && !answered) setError(err instanceof Error ? err : new Error(String(err)));
+      }
+    })();
+
+    return () => {
+      gone = true;
+    };
   }, [rootPath]);
 
-  useEffect(() => {
-    fetchAlbums();
-  }, [fetchAlbums]);
-
-  return { albums, loading, error, refetch: fetchAlbums };
+  return { albums: albums ?? [], loading: albums === undefined && error === null, error };
 }

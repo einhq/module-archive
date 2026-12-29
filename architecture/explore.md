@@ -10,11 +10,12 @@ half-irrelevant whatever you came for.
 With nothing asked, Search is a landing rather than a search for everything (`SearchLanding`): the
 reader's recent searches — kept per browser under `ein.search.recent` (`lib/recent-searches.ts`),
 each its URL parameters and a label made from the box's text, years and kinds once the answer is
-in — then the `search.explore` panels, each a module route that reads its own command into an
-`ExploreSection` (a titled row with "See all"). An `ExploreRow` shows, with a mouse, only the items
-that fit whole, and on a touch screen is swiped sideways, with no scrollbar. Archive gives four: the
-reader's close family and then the others by name (`person-list --sort family`) as faces, the mapped locations with the
-most pictures as small maps (`location-list`), every year with something in it (`timeline-facets`),
+in — then the `search.explore` panels, each a module route that reads its own command into a `Shelf`
+of cards or an `ExploreSection` (a titled row with "See all"). An `ExploreRow` shows, with a mouse,
+only the items that fit whole, and on a touch screen is swiped sideways, with no scrollbar. Archive
+gives four: the reader's close family and then the others with a portrait by name
+(`person-list --sort family`), the locations with the most pictures, each its photo or the map around
+it (`location-list --count`), every year with something in it (`timeline-facets`),
 and every label, the most used first, then the vocabulary's words that pictures look like but nothing
 carries yet (`label-model list`), then a few words a picture search understands without labels. A
 label or a suggested word opens Search asking for it, which finds the albums that carry it or hold a
@@ -75,11 +76,10 @@ relation, residence, homes, face and merge dialogs, whose options come from `per
 
 The **Media page** is two pages behind one filter box, both `MediaTimeline`, which takes a whole
 `SearchFilters` rather than a single subject. With the box empty it is the **feed**: everything the
-reader may see, newest first in day sections with the time rail, scoped **My** (`--creator`, the
-reader's uid from `user-whoami`) or **All**. That scope is a per-browser preference
-(`usePersistedState('media.scope')`), not URL state — a shared link keeps the viewer's own scope —
-and a first visit lands on My only when a store-counted `search --creator … --facets` says the
-reader has added anything. The all-kinds All feed sends no filter at all (`browseAll`): naming every
+reader may see, newest first in day sections with the time rail, and with it what waits in their own
+staging (`--include-unlisted <home>/staging/files`) unless **Hide staging** is on. That switch is a
+per-browser preference (`usePersistedState('media.staging')`), not URL state: a shared link keeps
+the viewer's own. The all-kinds feed sends no filter beside that (`browseAll`): naming every
 file kind would post-filter and cap the rail at the scan limit, whereas the bare timeline query is
 store-counted. The kind control alone stays in the feed. Seeking with the rail lands on a page that
 can be walked back up as well as down: `useSearch` keeps the server's `above` token beside the offset
@@ -300,7 +300,7 @@ connecting and starts a fresh terminal workspace. Explicit tab closure sends a t
 control. Raw EXIF loads with More and is not hidden behind a second accordion. Every section is
 an unruled icon gutter over a content column. Empty descriptions are created from the sidebar's
 permission-gated Edit menu. An unidentified crop opens its complete split/name/merge review dialog
-over the lightbox; the URL-addressed unknown-people route can still resolve the same cluster even
+over the lightbox; the People page's Unidentified tab, addressed by `?person=`, can still resolve the same cluster even
 when it falls outside the loaded pages. That overview reads `person-unknown` a page at a time
 (Load more appends the next), sorted by how often the person was found (faces and the recordings
 a voice is heard in together) or newest and filtered by a smallest count, both header choices kept
@@ -334,10 +334,23 @@ voice. Every answer reads `media-details` again, so a person nothing names any m
 and their voice is an unnamed speaker.
 
 The albums index walks compact, 1,000-entry `album list` pages, which come in the store's name
-order, and sorts the whole list by title once it has every page. Each entry contains only card
-metadata plus the `hasFilesDir` structural hint; full node props and child-edge arrays stay on the
-server. Covers and item counts are then probed only for cards entering the viewport and cached for
-the browser session.
+order, and sorts the whole list by title once it has every page. Counting the members of every album
+is most of what the listing costs, so the page does not wait for it: it shows the list this device
+kept from the last visit, then the one `--uncounted` gives, with the counts it knows, and then the
+counted one (`useAlbums`). Each entry contains only card
+metadata, how many it holds and where its cover is; full node props and child-edge arrays stay on
+the server. Only an album without a cover is looked into for its first picture, when its card comes
+into view, and what was found is cached for the browser session. The People, Locations and Cameras
+pages are drawn from one listing each in the same way: `person-list`, `location-list --count` and
+`camera-list --count` say where every cover is.
+
+What those pages start with is made from their listings, in one pure function each
+(`album-shelves.ts`, `people-shelves.ts`, `camera-shelves.ts`): the newest albums, those of this
+time of the year in the years before and one shelf for each label that enough of them carry; the
+reader's family, the birthdays coming up and the others by when they were born; the cameras most
+used, those used of late and those of each maker. Only who is in the most pictures is asked for
+apart (`person-list --sort count`), when its shelf nears the screen, since counting them takes
+seconds in a large archive.
 
 `MediaTimeline` is the shared subject, album and directory-tree media view. People, locations and albums request one
 compact `search --subject person:… --layout`, `search --subject location:… --layout` or

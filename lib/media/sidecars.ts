@@ -8,7 +8,8 @@
  * of originals lists; `frozen`, set in the same update, keeps its bytes on the durable tier it was
  * uploaded to, where a rendition's `sourceId` alone would send its reads to the volatile one. A
  * Takeout album folder's `metadata.json` stays where it is, its `sourceId` the folder's id and
- * frozen the same way, and gives the folder its `title` and `description`.
+ * frozen the same way, and gives the folder its `title` and `description`. In staging it also lists
+ * the album's photos, those that lie there by the end of each run (`@archive/staging/takeout-albums`).
  *
  * `pairSidecars` finds the unpaired sidecars within a folder, pairs each by its rules
  * (`@archive/media/takeout`, `@archive/media/xmp`) with a file beside it, and carries over what
@@ -32,7 +33,8 @@ import { matchXmp, parseXmp } from '@archive/media/xmp';
 import { applyFileTime } from '@archive/media/resolve-time';
 import { fileVersion, PENDING_VERSIONS_ATTR, VERSIONS_DIR } from '@archive/media/versions';
 import { POSITION_CHILD } from '@archive/location/location-link';
-import { parseStagedPath } from '@archive/staging/paths';
+import { categoryPath, parseStagedPath } from '@archive/staging/paths';
+import { recordTakeoutAlbums } from '@archive/staging/takeout-albums';
 
 type Vfs = Command['sys']['vfs'];
 type Access = Command['access'];
@@ -360,6 +362,12 @@ export const pairSidecars = async (cmd: Command, root: string, dryRun: boolean):
 
   answer.unmatched = unmatched.length;
   answer.unmatchedPaths = unmatched.sort().slice(0, UNMATCHED_SHOWN);
+
+  const staged = parseStagedPath(root);
+  if (!dryRun && staged?.area === 'files' && staged.category !== undefined) {
+    const { failed } = await recordTakeoutAlbums(vfs, access, categoryPath(staged.user, staged.category), { within: root });
+    answer.failed.push(...failed);
+  }
 
   // The sources of the sidecars paired now, and those still pending from earlier runs.
   await fileSources(vfs, access, [...await findPending(vfs, access, root), ...waiting], dryRun, answer);

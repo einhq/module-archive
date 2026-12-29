@@ -29,3 +29,7 @@ export const withCategoryLock = async <T>(albumsPath: string, fn: () => Promise<
     if (tails.get(albumsPath) === tail) tails.delete(albumsPath);
   }
 };
+
+/** Run `work` holding the locks of all of `folders`, taken in one order, so that two such pieces of work never wait for each other. */
+export const withCategoryLocks = <T>(folders: Iterable<string>, work: () => Promise<T>): Promise<T> =>
+  [...new Set(folders)].sort().reduceRight<() => Promise<T>>((run, folder) => () => withCategoryLock(folder, run), work)();

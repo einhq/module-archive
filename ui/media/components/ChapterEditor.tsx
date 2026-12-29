@@ -1,10 +1,10 @@
 import { TablerIcon } from '@ein/ui/components';
-import { formatClock } from '@ein/ui/lib';
+import type { MediaTransport } from '@ein/ui/hooks';
+import { chapterIndex, formatClock, timeAtClientX } from '@ein/ui/lib';
 import { ActionIcon, Button, Group, Stack, Text, Tooltip } from '@mantine/core';
 import { type PointerEvent, useRef, useState } from 'react';
-import type { MediaTransport } from '../hooks/useMediaTransport.ts';
-import { canStartChapter, chapterIndex, movedStart } from '../lib/chapters.ts';
-import { timeAtClientX } from '../lib/transport.ts';
+import { canStartChapter, movedStart } from '../lib/chapters.ts';
+import './chapter-editor.css';
 
 /** How far the earlier and later buttons move a chapter's start, in seconds. */
 const NUDGE_SECONDS = 0.5;

@@ -46,9 +46,6 @@ import { mediaKindIcon } from '../media/components/MediaFilters.tsx';
 import { lightboxCountHidden } from '../media/signals/lightbox.ts';
 import { screenSlideshow, SLIDESHOW_KEYS } from '../media/lib/slideshow-search.ts';
 
-/** Whose media: what the reader added themselves, or everything they may see. */
-type Scope = 'my' | 'all';
-
 /**
  * How the feed is laid out. Default: by day in a justified grid, the pictures at
  * their own shapes. Days and Months: by day or by month in square tiles, three or
@@ -96,11 +93,10 @@ export const handle = { fullBleed: true };
  * Media: the pictures themselves.
  *
  * With nothing in the filter box this is a feed — every file the reader may
- * see, newest first, in dated sections with the time rail — everyone's by
- * default, or with **Show only mine** on the files this user created (by the node's
- * birth uid), the ones still in their staging included. The scope is a reader preference, remembered per browser rather
- * than routed: it is not part of the question the way a person or a year is,
- * so a shared link keeps the viewer's own scope.
+ * see, newest first, in dated sections with the time rail, the ones still in
+ * their own staging included unless **Hide staging** is on. That is a reader
+ * preference, remembered per browser rather than routed: it is not part of the
+ * question the way a person or a year is, so a shared link keeps the viewer's own.
  *
  * Type into the box and the page becomes a search: best
  * matches first in one continuous justified grid, results paging in as the
@@ -181,13 +177,12 @@ export default function MediaPage() {
 
   const damage = DAMAGE_FILTERS.find((entry) => filters.has?.includes(`${DAMAGE_PREFIX}${entry.value}`));
 
-  // ----- Scope -----
-  // All by default; a guest has no "my" at all.
+  // A guest has no staging to show or hide.
   const uid = currentUser.value?.uid;
   const username = currentUser.value?.username;
-  const [storedScope, setStoredScope] = usePersistedState<Scope>('media.scope', 'all');
-  const scope: Scope = uid === undefined ? 'all' : storedScope;
-  // A reader preference like the scope, remembered per browser rather than routed.
+  const [staging, setStaging] = usePersistedState<'shown' | 'hidden'>('media.staging', 'shown');
+  const stagingHidden = staging === 'hidden';
+  // A reader preference like the one above, remembered per browser rather than routed.
   const [storedLayout, setLayout] = usePersistedState<Layout>('media.layout', 'default');
   const layout = LAYOUTS[storedLayout] ?? LAYOUTS.default;
 
@@ -210,17 +205,15 @@ export default function MediaPage() {
    * kind set the store cannot express would post-filter and cap the rail —
    * and only files carry a capture time anyway.
    */
-  const creator = scope === 'my' ? uid : undefined;
-  // What the reader added is theirs before it is sorted too: their staged files, which every
-  // other view of the library leaves out.
-  const staged = useMemo(() => scope === 'my' && username ? [stagingRoots(username).filesPath] : undefined, [scope, username]);
+  // The reader's own staged files, which every other view of the library leaves out.
+  const staged = useMemo(() => uid !== undefined && username && !stagingHidden ? [stagingRoots(username).filesPath] : undefined, [uid, username, stagingHidden]);
   const effective = useMemo(
-    (): SearchFilters => ({ ...filters, creator, includeUnlisted: staged, kinds: filters.kinds?.length ? filters.kinds : [...FILE_KINDS] }),
-    [filters, creator, staged],
+    (): SearchFilters => ({ ...filters, includeUnlisted: staged, kinds: filters.kinds?.length ? filters.kinds : [...FILE_KINDS] }),
+    [filters, staged],
   );
   const feedFilters = useMemo(
-    (): SearchFilters => ({ creator, includeUnlisted: staged, kinds: filters.kinds?.length ? filters.kinds : undefined }),
-    [filters.kinds, creator, staged],
+    (): SearchFilters => ({ includeUnlisted: staged, kinds: filters.kinds?.length ? filters.kinds : undefined }),
+    [filters.kinds, staged],
   );
   // The feed's facets are the ones its rail asks for, so the two share an answer.
   const { facets } = useSubjectFacets(filtered ? effective : feedFilters);
@@ -231,12 +224,12 @@ export default function MediaPage() {
   const [labeled, setLabeled] = useState(0);
   const details = useMemo(() => naturalSearchDetails(effective, box.interpretation, nameOf), [effective, box.interpretation, nameOf]);
 
-  const scopeControl = uid !== undefined && (
+  const stagingControl = uid !== undefined && (
     <HeaderToggle
-      label='Show only mine'
-      icon={<TablerIcon name='user' size={18} />}
-      checked={scope === 'my'}
-      onChange={(mine) => setStoredScope(mine ? 'my' : 'all')}
+      label='Hide staging'
+      icon={<TablerIcon name='inbox-off' size={18} />}
+      checked={stagingHidden}
+      onChange={(hide) => setStaging(hide ? 'hidden' : 'shown')}
     />
   );
 
@@ -264,7 +257,7 @@ export default function MediaPage() {
         }
         flowContent
         controls={
-          // The Search page's arrangement: the box fills the left, the scope and
+          // The Search page's arrangement: the box fills the left, the staging switch and
           // the kind sit together on the right.
 
 
@@ -293,7 +286,7 @@ export default function MediaPage() {
               }
             >
               <HeaderChoices label='Filter'>
-                {scopeControl}
+                {stagingControl}
                 {
                   // Only the feed is divided; a filtered search is one continuous grid.
                   !filtered && (
@@ -368,12 +361,12 @@ export default function MediaPage() {
             )
             : (
               <MediaTimeline
-                browseAll={creator === undefined && feedFilters.kinds === undefined}
+                browseAll={feedFilters.kinds === undefined}
                 filters={feedFilters}
                 granularity={layout.granularity}
                 square={layout.square}
                 onLoadingChange={setSearching}
-                emptyMessage={scope === 'my' ? 'Nothing you have added yet.' : 'No media yet.'}
+                emptyMessage='No media yet.'
                 selectionActions={({ selection, items, reload }) => (
                   <>
                     <SetTimeAction selection={selection} items={items} onApplied={reload} />

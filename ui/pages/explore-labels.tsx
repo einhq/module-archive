@@ -1,4 +1,4 @@
-import { Badge, Button, Group } from '@mantine/core';
+import { Anchor, Group, Text } from '@mantine/core';
 import { Link } from 'react-router-dom';
 import type { LabelEntry } from '@ein/api';
 import type { LabelModelSummary } from '@archive/labels/api';
@@ -30,36 +30,24 @@ export default function ExploreLabels() {
 
   return (
     <ExploreSection icon='tag' title='Labels'>
-      <Group gap='xs'>
-        {labels.map((entry) => (
-          <Button
-            key={entry.label}
-            component={Link}
-            to={labelTo(entry.label)}
-            variant='light'
-            color='pink'
-            radius='xl'
-            size='sm'
-            leftSection={<TablerIcon name='tag' size={14} />}
-            rightSection={<Badge size='xs' variant='transparent' color='pink'>{entry.count}</Badge>}
-          >
-            {entry.label}
-          </Button>
+      <Group gap='6px 18px'>
+        {labels.map(({ label, count }) => (
+          <Anchor key={label} component={Link} to={labelTo(label)} size='sm' c='var(--mrx-text-primary)'>
+            {label} <Text span inherit c='dimmed' style={{ fontVariantNumeric: 'tabular-nums' }}>{count.toLocaleString()}</Text>
+          </Anchor>
         ))}
-        {offered.map((model) => (
-          <Button
-            key={model.label}
+        {offered.map(({ label, matches, matchesCapped }) => (
+          <Anchor
+            key={label}
             component={Link}
-            to={labelTo(model.label)}
-            variant='outline'
-            color='pink'
-            radius='xl'
+            to={labelTo(label)}
             size='sm'
-            title={`A suggested label: ${model.matches}${model.matchesCapped ? '+' : ''} pictures look like it, and nothing carries it yet`}
-            leftSection={<TablerIcon name='sparkles' size={14} />}
+            c='dimmed'
+            title={`A suggested label: ${matches}${matchesCapped ? '+' : ''} pictures look like it, and nothing carries it yet`}
           >
-            {model.label}
-          </Button>
+            <TablerIcon name='sparkles' size={14} style={{ marginRight: 4, verticalAlign: -2 }} />
+            {label}
+          </Anchor>
         ))}
       </Group>
     </ExploreSection>

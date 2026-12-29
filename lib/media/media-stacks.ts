@@ -143,3 +143,23 @@ export function carryMediaStacks(
     groups: [...into?.groups.flatMap((group) => trimGroup(group, (id) => !arriving.has(id)) ?? []) ?? [], ...carried],
   };
 }
+
+/**
+ * `stacks` with the photo `to` where it says something about `from`, which it takes the place of in
+ * the album; undefined when it says nothing about that. The answer has no source signature, so the
+ * next `album-stack refresh` works out anew what no person chose in it.
+ */
+export function replaceInMediaStacks(stacks: AlbumMediaStacks, from: string, to: string): AlbumMediaStacks | undefined {
+  if (!stacks.excludedIds.includes(from) && !stacks.groups.some((group) => group.memberIds.includes(from))) return undefined;
+  const put = (id: string): string => id === from ? to : id;
+  return {
+    ...stacks,
+    sourceSignature: '',
+    computedAt: new Date().toISOString(),
+    excludedIds: stacks.excludedIds.filter((id) => id !== to).map(put).sort(),
+    groups: stacks.groups.flatMap((group) => {
+      const rest = trimGroup(group, (id) => id !== to);
+      return rest ? [{ ...rest, frontId: put(rest.frontId), memberIds: rest.memberIds.map(put) }] : [];
+    }),
+  };
+}

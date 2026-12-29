@@ -131,6 +131,15 @@ Deno.test("Enter on a focused button or link, and an arrow on a focused tab, are
   assert(keysAllowed(element('BUTTON', 'tab'), OPEN, 'j'));
 });
 
+Deno.test('a focused radio button or checkbox keeps Space and the arrows; the letters and Enter still act from there', () => {
+  const field = (type: string) => ({ tagName: 'INPUT', closest: (selector: string) => selector.includes(`input[type="${type}"]`) ? {} : null });
+  for (const type of ['radio', 'checkbox']) {
+    assertEquals([' ', 'ArrowDown'].map((key) => keysAllowed(field(type), OPEN, key)), [false, false], type);
+    assertEquals(['Enter', 'j'].map((key) => keysAllowed(field(type), OPEN, key)), [true, true], type);
+  }
+  assertEquals(keysAllowed(field('text'), OPEN, 'j'), false);
+});
+
 Deno.test('the overlay lists every bound key once, under its scope', () => {
   const scopes: TriageScope[] = ['group', 'tile', 'part', 'selection', 'groups'];
   TRIAGE_HELP.forEach((section, at) => {

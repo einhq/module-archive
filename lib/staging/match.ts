@@ -43,6 +43,7 @@ import {
   pictureVectorIds,
   PROFILE_ATTR,
   PROFILE_TYPE,
+  profileAlbums,
   readUnitVectors,
   representativesOf,
   sampleIds,
@@ -1257,8 +1258,23 @@ const groupsAround = async (cmd: Command, user: string, category: string, days: 
 };
 
 /** Match again the groups of `user`'s category `category` around `days`, the days a library album's profile just changed on. */
-export const rematchAround = async (cmd: Command, user: string, category: string, days: string[]): Promise<StagingMatchResult> =>
+const rematchAround = async (cmd: Command, user: string, category: string, days: string[]): Promise<StagingMatchResult> =>
   await matchGroups(cmd, await groupsAround(cmd, user, category, days));
+
+/**
+ * Profile the library album at `path`, just made of files staged in `user`'s category `category`, and match again
+ * the groups of the category around its days, so they can offer it. Its members are the caller's own, so they read
+ * them all. What fails here leaves the album as made: its pipeline profiles it as well.
+ */
+export const followNewAlbum = async (cmd: Command, user: string, category: string, path: string): Promise<void> => {
+  try {
+    const { id, props: { uid, gid, mode } } = await cmd.sys.vfs.get(cmd.access, path);
+    const [outcome] = await profileAlbums(cmd, [{ path, id, props: { uid, gid, mode } }], { write: true });
+    if (outcome?.profile) await rematchAround(cmd, user, category, outcome.profile.changedDays);
+  } catch {
+    // The album's own pipeline profiles it, and the organizer matches the groups around it.
+  }
+};
 
 /**
  * The groups of `user`'s category `category` around the days of every library album whose profile

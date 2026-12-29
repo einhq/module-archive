@@ -1,20 +1,68 @@
 #!ts
+/**
+ * camera-list — the registered cameras, each with where its picture is.
+ *
+ * `--count` adds how many files of the library each took and the years of the first and the last:
+ * one aggregate over the files that name a camera, so it costs what the library holds of them and
+ * not what there are of cameras. Files in an unlisted tree (staging) or a trash are not counted, as
+ * search does not find them.
+ */
 import type { CmdReturn, Command } from '@ein/client';
-import { CAMERAS_ROOT, listCameras } from '@archive/camera/camera';
+import { collectUnknownFlags, coverPaths, parseArgs, reportUnknownFlags, unlistedRoots } from '@ein/client';
+import { resolve } from '@std/path';
+import type { CameraListEntry } from '@archive/camera/api';
+import { cameraEntry, CAMERAS_ROOT, NODE_TYPE_CAMERA } from '@archive/camera/camera';
+import { trashRoots } from '@archive/people/person';
+
+type Use = Pick<CameraListEntry, 'files' | 'firstYear' | 'lastYear'>;
+
+/** What each camera took, by its path. A file nobody could date is counted and says no year. */
+const useOf = async (cmd: Command): Promise<Map<string, Use>> => {
+  const vfs = cmd.sys.vfs;
+  const notWithin = [...await unlistedRoots(vfs), ...await trashRoots(vfs)];
+  const buckets = await vfs.aggregate(cmd.access, {
+    types: ['file'],
+    where: [{ ref: 'cameraPath', op: 'exists' }],
+    group: [{ ref: 'cameraPath' }, { ref: 'takenAt', prefixLength: 4, missing: '' }],
+    ...(notWithin.length > 0 ? { notWithin } : {}),
+  });
+  const use = new Map<string, Use>();
+  for (const { key: [camera, year], count } of buckets) {
+    const known = use.get(camera) ?? {};
+    const taken = Number(year) || undefined;
+    use.set(camera, {
+      files: (known.files ?? 0) + count,
+      firstYear: taken === undefined ? known.firstYear : Math.min(taken, known.firstYear ?? taken),
+      lastYear: taken === undefined ? known.lastYear : Math.max(taken, known.lastYear ?? taken),
+    });
+  }
+  return use;
+};
 
 const cameraList = async (cmd: Command): CmdReturn => {
-  const root = cmd.args[0] || CAMERAS_ROOT;
+  const unknown: string[] = [];
+  const flags = parseArgs(cmd.args, { boolean: ['count'], unknown: collectUnknownFlags(unknown) });
+  if (await reportUnknownFlags(cmd, unknown)) return 1;
+  const root = resolve(cmd.cwd, String(flags._[0] ?? CAMERAS_ROOT));
 
-  let cameras;
+  let cameras: CameraListEntry[];
   try {
-    cameras = await listCameras(cmd, root);
+    const nodes = await cmd.sys.vfs.children(cmd.access, root, { types: [NODE_TYPE_CAMERA], childLinks: true });
+    const [covers, use] = await Promise.all([
+      coverPaths(cmd.sys.vfs, cmd.access, nodes.map((entry) => ({ path: `${root}/${entry.name}`, id: entry.node.id, children: entry.children ?? [] }))),
+      flags.count ? useOf(cmd) : undefined,
+    ]);
+    cameras = nodes.map((entry) => {
+      const camera = cameraEntry(root, entry.name, entry.node);
+      return { ...camera, cover: covers.get(camera.path), ...(use ? { files: 0, ...use.get(camera.path) } : {}) };
+    });
   } catch (error) {
     await cmd.writeError(`camera-list: ${error instanceof Error ? error.message : String(error)}\n`);
     return 1;
   }
 
   if (cmd.json) {
-    await cmd.writeJSON(cameras);
+    await cmd.writeJSON(cameras satisfies CameraListEntry[]);
     return 0;
   }
 
@@ -30,6 +78,7 @@ const cameraList = async (cmd: Command): CmdReturn => {
     if (camera.timezone) line += ` ${camera.timezone}`;
     if (camera.digitizer) line += ' [digitizer]';
     if (camera.quicktimeUtc) line += ' [video UTC]';
+    if (camera.files !== undefined) line += `: ${camera.files} files${camera.firstYear ? `, ${camera.firstYear}–${camera.lastYear}` : ''}`;
     await cmd.writeLn(line);
   }
 
@@ -43,7 +92,10 @@ cameraList.spec = {
   args: [
     { name: 'root', type: 'path' as const, description: `Camera directory (default: ${CAMERAS_ROOT})` },
   ],
-  flags: [],
+  flags: [
+    { name: 'count', type: 'bool' as const, description: 'with how many files each took, and the years of the first and the last' },
+  ],
+  returns: 'the cameras, each with what its files are matched by, where the picture chosen for it is, and with --count what it took, as JSON (CameraListEntry[]).',
 };
 
 export default cameraList;

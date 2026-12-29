@@ -1,22 +1,30 @@
 /**
- * When two media files are the same picture or recording in other bytes — a re-encode, a
- * downscale, a crop, a copy saved by another app — and when they are not, however alike they look:
- * two shots of a burst. Pure: the near check (`@archive/staging/duplicates`) hands in what it read.
+ * When two media files are the same picture or recording in other bytes — scaled down, or
+ * compressed again by a messenger or a photo service — and when they are not, however alike they
+ * look: two shots of one scene, an edit, an animation made of the photo. Pure: the near check
+ * (`@archive/staging/duplicates`) hands in what it read.
  *
  * A picture's likeness is the cosine of the two files' SSCD fingerprints (`sscd-image`), a
- * descriptor trained for copy detection: a copy scores high whatever its size or encoding, a crop
- * lower the more it cuts away, and another photo of the same scene low. That leaves bursts, whose
- * frames can look as alike as a copy does, and those are told apart by when and how they were
- * taken:
+ * descriptor trained for copy detection. Of 30 public pictures, every copy at 960 pixels or more
+ * scored above `NEAR.image`, and 28 of 30 at 640; most crops and all but one in black and white
+ * scored below it. Thumbnails of 320 pixels mostly do too, and are not found. Likeness alone does
+ * not make a look-alike, as the next frame of a burst and an edit of the colours score as high as a
+ * copy does. So two pictures as alike as that are one only when:
  *
- * - two capture times read from the same kind of clock (both the camera's, or both GPS) a second
- *   or more apart are two shots. Two copies of one picture can carry one reading of the camera's
- *   clock that two guesses of its time zone made into two instants, so the times are a second
- *   apart only when both the instants and the readings are;
- * - two frames of one size from one camera in the same second are two shots when their sub-second
- *   times differ, and one capture when both have the same one (an edit keeps it: a filter, a
- *   mirror, black and white). With no sub-second time to tell, they are taken for one picture only
- *   when they are as alike as a re-save (`NEAR.burstScore`).
+ * - they have one shape, and neither is an edit of the other: by its name (`isEditOf`), or, at one
+ *   size, by the program that wrote it;
+ * - neither moves, or both do, with as many frames;
+ * - no clock says they were taken at two moments: two readings of one kind a second or more apart,
+ *   or in one second with fractions of it that differ;
+ * - something says one is a version of the other: it has fewer pixels, it lost its capture time, as
+ *   what a messenger sends does, or both are one capture (`oneCapture`). Two files of one size, each
+ *   timed, with nothing to say they are one capture are two shots.
+ *
+ * The clock compared is the camera's own reading in each file's metadata, whatever source its
+ * capture time was resolved from: a Takeout's instant or a GPS fix can decide the time of one copy
+ * and not the other's. Two readings written alike (both with one offset, or both without) are
+ * compared as they are. Otherwise the times are a second apart only when both the readings and the
+ * instants are, as one reading can be made into two instants by two guesses of its time zone.
  *
  * A video is alike another when most of its keyframes (`NEAR.keyframeShare`) each have a keyframe
  * of the other at `NEAR.video` or above, and the two last as long, give or take
@@ -24,24 +32,23 @@
  * chromaprints, aligned, are at least `NEAR.audio` alike (`@media/chromaprint`) and they
  * last as long. Neither is alike another timed a second or more apart by one kind of clock.
  */
+import { editedStem } from '@archive/media/takeout';
 
 /** The constants of the rules. */
 export const NEAR = {
-  /** Picture fingerprints at least this alike are one picture. */
-  image: 0.75,
+  /** Picture fingerprints at least this alike can be one picture. */
+  image: 0.95,
+  /** Two pictures are of one shape when their proportions differ by at most this share: rounding, not a crop. */
+  shapeShare: 0.02,
+  /** A picture has fewer pixels than another when it has at least this share fewer. */
+  pixelShare: 0.01,
   /** A video keyframe at least this alike to one of the other video's matches it. */
   video: 0.80,
   /** Recordings whose aligned chromaprints are at least this alike are one recording. */
   audio: 0.70,
   /** The share of a video's keyframes that must match. */
   keyframeShare: 0.75,
-  /** Frames of a possible burst with no sub-second time must be at least this alike. */
-  burstScore: 0.95,
-  /**
-   * A look-alike set is resolved in bulk only when all its pairs are at least this alike. A
-   * re-encode or downscale scores above it; below it are the near shots a person tells apart (on
-   * fry, a frame named `-2` taken in the same second as the library's scored 0.81).
-   */
+  /** Look-alikes are resolved in bulk only when at least this alike, whatever kind of file they are. */
   bulkScore: 0.95,
   /** Capture times this many seconds apart or more, from one kind of clock, are two shots. */
   momentSeconds: 1,
@@ -77,10 +84,20 @@ export type NearFacts = {
   takenAtSource?: string;
   /** The capture time as the clock read it, without its offset (`takenAt`'s wall clock). */
   clock?: string;
-  /** The camera, by its camera node's path, when it is known. */
-  camera?: string;
+  /** The file's name. */
+  name?: string;
+  /**
+   * The camera's own clock reading in the file's metadata, to the second and without an offset, and
+   * how it was written: its offset, and whether it is a container's date. None for a scan, whose
+   * clock is the scanner's.
+   */
+  reading?: { at: string; written: string };
   /** The capture time's fraction of a second (EXIF `SubSecTimeOriginal`), when the file has one. */
   subSecond?: string;
+  /** How many frames an animation has, or that it has several; absent for a still. */
+  frames?: number | 'several';
+  /** The program that wrote the file (EXIF `Software`). */
+  software?: string;
   /** A recording's length, in seconds. */
   duration?: number;
 };
@@ -128,57 +145,88 @@ const readingSeconds = (clock: string | undefined): number | undefined =>
   clock !== undefined && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?$/.test(clock) ? seconds(`${clock}Z`) : undefined;
 
 /**
- * How many seconds apart `a` and `b` were taken, both timed by a clock of one kind: the lesser of
- * the gap between their instants and the gap between their readings. Undefined when they were not
- * timed so, or nothing says.
+ * How many seconds apart `a` and `b` were taken, both timed by a clock of one kind; undefined when
+ * they were not timed so, or nothing says. Two readings of the camera's clock written alike answer
+ * by themselves. Two written differently, or two capture times of one source, are as far apart as
+ * the lesser of the gap between their readings and the gap between their instants.
  */
 const clockGap = (a: NearFacts, b: NearFacts): number | undefined => {
+  const apart = (one: number | undefined, other: number | undefined) => one === undefined || other === undefined ? [] : [Math.abs(one - other)];
+  const instants = apart(seconds(a.takenAtUtc), seconds(b.takenAtUtc));
+  const least = (gaps: number[]) => gaps.length > 0 ? Math.min(...gaps) : undefined;
+  if (a.reading && b.reading) {
+    const readings = apart(readingSeconds(a.reading.at), readingSeconds(b.reading.at));
+    if (readings.length > 0) return a.reading.written === b.reading.written ? readings[0] : least([...readings, ...instants]);
+  }
   if (!CLOCKS.has(a.takenAtSource ?? '') || a.takenAtSource !== b.takenAtSource) return undefined;
-  const gaps: number[] = [];
-  const ta = seconds(a.takenAtUtc);
-  const tb = seconds(b.takenAtUtc);
-  if (ta !== undefined && tb !== undefined) gaps.push(Math.abs(ta - tb));
-  const ca = readingSeconds(a.clock);
-  const cb = readingSeconds(b.clock);
-  if (ca !== undefined && cb !== undefined) gaps.push(Math.abs(ca - cb));
-  return gaps.length > 0 ? Math.min(...gaps) : undefined;
+  return least([...instants, ...apart(readingSeconds(a.clock), readingSeconds(b.clock))]);
 };
 
+/** Whether a clock running at the moment of capture timed the file. */
+const timed = (file: NearFacts): boolean => file.reading !== undefined || CLOCKS.has(file.takenAtSource ?? '');
+
+/** Whether both files say the fraction of a second they were taken at, and it is one: `48` and `480` are. */
+const sameFraction = (a: NearFacts, b: NearFacts): boolean | undefined =>
+  a.subSecond === undefined || b.subSecond === undefined ? undefined : a.subSecond.startsWith(b.subSecond) || b.subSecond.startsWith(a.subSecond);
+
 /**
- * Whether `a` and `b` were taken at two moments: both timed by a clock of one kind, a second or
- * more apart, or — one size, one camera, the same second — with sub-second times that differ.
- * False when nothing says so.
+ * Whether `a` and `b` were taken at two moments: timed by a clock of one kind, a second or more
+ * apart, or in one second at two fractions of it. False when nothing says so.
  */
 const twoMoments = (a: NearFacts, b: NearFacts): boolean => {
   const gap = clockGap(a, b);
-  if (gap === undefined) return false;
-  if (gap >= NEAR.momentSeconds) return true;
-  return sameShot(a, b) && a.subSecond !== undefined && b.subSecond !== undefined && a.subSecond !== b.subSecond;
+  return gap !== undefined && (gap >= NEAR.momentSeconds || sameFraction(a, b) === false);
 };
 
+const STILL = /^image\//;
+
+/** A name without its extension and without the number or word a second copy of it gets: `IMG_1(2).jpg`, `IMG_1 - copy.jpg`. */
+const stemOf = (name: string): string => name.replace(/\.[^.]*$/, '').replace(/(\s?\(\d+\)|\s-?\s?(copy|kopia|kopi|kopie))$/i, '').toLowerCase();
+
 /**
- * Whether `a` and `b` could be two frames of one burst: one size, from one camera (or neither
- * says which), timed by one kind of clock within the same second.
+ * Whether `a` and `b` are shown to be one capture: taken in one second by one kind of clock, and,
+ * for pictures, at one fraction of it or under one name, as a burst has several in a second. A
+ * fraction of only zeros says nothing, as some cameras write it for every frame.
  */
-export const sameShot = (a: NearFacts, b: NearFacts): boolean => {
-  if (a.width === undefined || a.width !== b.width || a.height !== b.height) return false;
-  if (a.camera !== b.camera) return false;
+export const oneCapture = (a: NearFacts, b: NearFacts): boolean => {
   const gap = clockGap(a, b);
-  return gap !== undefined && gap < NEAR.momentSeconds;
+  if (gap === undefined || gap >= NEAR.momentSeconds || sameFraction(a, b) === false) return false;
+  if (!STILL.test(a.mimetype ?? '')) return true;
+  if (sameFraction(a, b) === true && !/^0*$/.test(a.subSecond!)) return true;
+  return a.name !== undefined && b.name !== undefined && stemOf(a.name) === stemOf(b.name);
 };
 
-/**
- * Whether `a` and `b`, two frames of one shot (`sameShot`), carry the same sub-second time: one
- * capture, as no burst takes two frames in one hundredth of a second. A time of only zeros says
- * nothing, as some cameras write it for every frame.
- */
-const oneCapture = (a: NearFacts, b: NearFacts): boolean => a.subSecond !== undefined && a.subSecond === b.subSecond && !/^0+$/.test(a.subSecond);
+/** Whether one of two names is an edit's of the other: `IMG_0001-edited.jpg` (Google's), or `IMG_E0001.jpg` (Apple's). */
+const isEditOf = (a: string, b: string): boolean => {
+  const [one, other] = [stemOf(a), stemOf(b)];
+  const original = (stem: string) => editedStem(stem) ?? (/^img_e\d/.test(stem) ? stem.replace('_e', '_') : undefined);
+  return original(one) === other || original(other) === one;
+};
+
+const pixels = (file: NearFacts): number | undefined => file.width === undefined || file.height === undefined ? undefined : file.width * file.height;
+
+/** Whether one of the two has fewer pixels than the other. */
+const scaled = (a: NearFacts, b: NearFacts): boolean => {
+  const [pa, pb] = [pixels(a), pixels(b)];
+  return pa !== undefined && pb !== undefined && Math.min(pa, pb) < Math.max(pa, pb) * (1 - NEAR.pixelShare);
+};
+
+/** Whether the two have one shape; true when either's size is unknown. */
+const sameShape = (a: NearFacts, b: NearFacts): boolean => {
+  if (!pixels(a) || !pixels(b)) return true;
+  const [ra, rb] = [a.width! / a.height!, b.width! / b.height!];
+  return Math.abs(ra - rb) <= NEAR.shapeShare * Math.max(ra, rb);
+};
+
+/** Whether one of the two is an edit of the other, by its name or, at one size, by the program that wrote it. */
+const edited = (a: NearFacts, b: NearFacts): boolean =>
+  (a.name !== undefined && b.name !== undefined && isEditOf(a.name, b.name)) ||
+  (a.software !== undefined && b.software !== undefined && a.software !== b.software && !scaled(a, b));
 
 /** Whether two pictures, their fingerprints `score` alike, are one picture. */
-export const nearPictures = (a: NearFacts, b: NearFacts, score: number): boolean => {
-  if (score < NEAR.image || twoMoments(a, b)) return false;
-  return !sameShot(a, b) || oneCapture(a, b) || score >= NEAR.burstScore;
-};
+export const nearPictures = (a: NearFacts, b: NearFacts, score: number): boolean =>
+  score >= NEAR.image && (a.frames ?? 1) === (b.frames ?? 1) && sameShape(a, b) && !edited(a, b) && !twoMoments(a, b) &&
+  (scaled(a, b) || !timed(a) || !timed(b) || oneCapture(a, b));
 
 /** Whether two recordings last as long, as `NEAR` allows. True when either length is unknown. */
 export const sameLength = (a: number | undefined, b: number | undefined): boolean => {

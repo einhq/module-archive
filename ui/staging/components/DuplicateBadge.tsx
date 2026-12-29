@@ -5,10 +5,10 @@ import type { TileBadge } from '../lib/duplicate-sets.ts';
 
 /**
  * A tile's duplicate badge: a copy icon and how many files hold its bytes, itself included, with a
- * library icon when one of them is in the library; a click compares them.
+ * library icon when one of them is in the library; a click says where they lie.
  */
 export const duplicateBadge = (badge: TileBadge, open: () => void): ReactNode => (
-  <Tooltip label={`${badge.files.toLocaleString()} identical files${badge.library ? ', one in the library' : ''}: compare`}>
+  <Tooltip label={`${badge.files.toLocaleString()} identical files${badge.library ? ', one in the library' : ''}`}>
     <Text
       className='mrx-tile-badge'
       component='span'

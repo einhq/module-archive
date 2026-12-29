@@ -31,7 +31,7 @@ const atOrUnder = (target: string, paths: ReadonlySet<string>): boolean => {
 };
 
 /** The suggested groups directly in `albumsPath` holding a member link at or under one of `paths`, with those links by name. */
-const groupsLinking = async (vfs: Vfs, access: Access, paths: string[], albumsPath: string): Promise<Map<string, Map<string, string>>> => {
+export const groupsLinking = async (vfs: Vfs, access: Access, paths: string[], albumsPath: string): Promise<Map<string, Map<string, string>>> => {
   const found = new Map<string, Map<string, string>>();
   for (const link of await vfs.findLinksUnder(access, paths, LINK_LIMIT)) {
     const album = dirname(link.absPath);

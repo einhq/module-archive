@@ -44,8 +44,10 @@ export const rejectAlbum = async (cmd: Command, groupPath: string, albumPath: st
       albums: [album.id],
       groups: [{ slug: basename(groupPath), name }],
     },
-    { kind: 'matches', groups: [{ id: group.id, matches: group.attrs.stagingMatches ?? null }] },
-    { reject: { category: parsed.category, members, album: album.id } },
+    {
+      plan: { kind: 'matches', groups: [{ id: group.id, matches: group.attrs.stagingMatches ?? null }] },
+      reject: { category: parsed.category, members, album: album.id },
+    },
   );
   let state: 'done' | 'partial' = 'partial';
   try {

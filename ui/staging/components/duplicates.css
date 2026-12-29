@@ -1,0 +1,465 @@
+/* The Duplicates and Look-alikes tabs. Their width, not the window's, says how a row is laid out:
+ * beside the sidebar a tab is much narrower than the screen. */
+.mrx-decisions {
+  container-type: inline-size;
+}
+
+/* One decision: some of its pictures, what it is about, what to do. */
+.mrx-decision {
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-md);
+  background: var(--mrx-surface-raised);
+}
+.mrx-decision[aria-current],
+.mrx-decided[aria-current] {
+  border-color: var(--mrx-accent);
+  box-shadow: 0 0 0 1px var(--mrx-accent);
+}
+.mrx-decision-line {
+  display: grid;
+  /* The actions of every row begin in one place. */
+  grid-template-columns: 217px minmax(0, 1fr) minmax(232px, auto) 32px;
+  gap: 16px;
+  align-items: center;
+  padding: 10px 12px 10px 10px;
+}
+.mrx-decision-peek {
+  display: grid;
+  grid-template-columns: repeat(3, 71px);
+  gap: 2px;
+  overflow: hidden;
+  border-radius: 6px;
+}
+.mrx-decision-peek img {
+  display: block;
+  width: 100%;
+  height: 71px;
+  background: var(--mrx-surface-sunken);
+  object-fit: cover;
+}
+.mrx-decision-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.mrx-decision-open[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.mrx-decision-sheet {
+  padding: 12px;
+  border-top: 1px solid var(--mantine-color-default-border);
+}
+
+/* What stands in a decision's place once it is made: what it does or did. */
+.mrx-decided {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+  padding: 6px 14px;
+  border: 1px dashed var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-md);
+  color: var(--mantine-color-dimmed);
+}
+
+/* A folder's path: those above it quiet, its own name, the link, bright. */
+.mrx-folder-path {
+  overflow-wrap: anywhere;
+}
+.mrx-folder-path > span {
+  color: var(--mantine-color-dimmed);
+}
+
+/* The places a photo can be kept in, one of them chosen. */
+.mrx-places {
+  display: grid;
+  gap: 1px;
+}
+.mrx-place {
+  padding: 3px 8px 3px 6px;
+  margin-left: -6px;
+  border-radius: var(--mantine-radius-sm);
+}
+.mrx-place:hover {
+  background: var(--mrx-surface-overlay);
+}
+.mrx-place .mantine-Radio-body {
+  align-items: center;
+}
+.mrx-place .mantine-Radio-labelWrapper {
+  flex: 1;
+}
+.mrx-place .mantine-Radio-label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: 2px 10px;
+  align-items: center;
+  cursor: pointer;
+}
+.mrx-place-named {
+  display: block;
+}
+.mrx-place-named,
+.mrx-place-fate {
+  color: var(--mantine-color-dimmed);
+  font-size: var(--mantine-font-size-xs);
+}
+.mrx-place[data-chosen] .mrx-place-fate {
+  color: var(--mantine-color-teal-text);
+}
+.mrx-place-fixed {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, .8fr);
+  gap: 2px 10px;
+  align-items: center;
+  margin-left: 0;
+}
+/* The one picture of a file that lies in several places. */
+.mrx-copies-picture {
+  flex: 0 1 240px;
+}
+.mrx-copies-picture img {
+  display: block;
+  max-width: 100%;
+  max-height: 240px;
+  border-radius: 6px;
+  object-fit: contain;
+}
+
+/* A row's photos, each left out by a click. */
+.mrx-copies {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+  gap: 4px;
+}
+.mrx-copy {
+  position: relative;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--mrx-surface-sunken);
+}
+.mrx-copy img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.mrx-copy[aria-pressed='true'] img {
+  opacity: .3;
+}
+.mrx-copy > span {
+  position: absolute;
+  inset: auto 0 6px;
+  font-size: 11px;
+  line-height: 14px;
+  text-align: center;
+}
+
+/* A group's photos, each with its other version in the same place: shown while the pointer is over
+ * it, or for all of them while the button is held. */
+.mrx-flips {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 12px 8px;
+  user-select: none;
+}
+.mrx-flip {
+  position: relative;
+  min-width: 0;
+}
+.mrx-flip-pictures {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--mrx-surface-sunken);
+}
+.mrx-flip-pictures img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.mrx-flip-pictures img[data-side='goes'] {
+  visibility: hidden;
+}
+.mrx-flip p[data-side='goes'] {
+  display: none;
+}
+.mrx-flips[data-flipped] .mrx-flip:not([data-decided]) img[data-side='goes'] {
+  visibility: visible;
+}
+.mrx-flips[data-flipped] .mrx-flip:not([data-decided]) p[data-side='goes'] {
+  display: block;
+}
+.mrx-flips[data-flipped] .mrx-flip:not([data-decided]) p[data-side='keeps'] {
+  display: none;
+}
+.mrx-flip-both {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+}
+.mrx-flip[data-decided] .mrx-flip-pictures {
+  opacity: .45;
+}
+@media (hover: hover) {
+  .mrx-flip:not([data-decided]):hover img[data-side='goes'] {
+    visibility: visible;
+  }
+  .mrx-flip:not([data-decided]):hover p[data-side='goes'] {
+    display: block;
+  }
+  .mrx-flip:not([data-decided]):hover p[data-side='keeps'] {
+    display: none;
+  }
+  .mrx-flip:not(:hover, :focus-within) .mrx-flip-both {
+    opacity: 0;
+  }
+}
+
+/* How a photo's versions differ: a column a version, a line a difference. */
+.mrx-facts {
+  display: grid;
+  column-gap: 12px;
+  font-size: 13px;
+  line-height: 20px;
+}
+.mrx-facts > * {
+  min-width: 0;
+  padding: 2px 0;
+  overflow-wrap: anywhere;
+}
+.mrx-facts [data-mark='best'],
+.mrx-facts [data-fate='stays'] {
+  color: var(--mantine-color-teal-text);
+  font-weight: 500;
+}
+.mrx-facts dt,
+.mrx-facts [data-mark='less'],
+.mrx-facts [data-fate='goes'] {
+  color: var(--mantine-color-dimmed);
+}
+.mrx-facts dt,
+.mrx-facts dd {
+  margin: 0;
+}
+.mrx-facts button {
+  text-align: left;
+}
+.mrx-facts-picture {
+  position: relative;
+  display: block;
+  padding: 0 0 6px;
+}
+.mrx-facts-picture img {
+  display: block;
+  width: 100%;
+  height: 176px;
+  border-radius: 6px;
+  background: var(--mrx-surface-sunken);
+  object-fit: cover;
+}
+.mrx-facts-picture[data-fate='goes'] img {
+  opacity: .4;
+}
+.mrx-facts-picture > span {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+}
+
+/* The photos for a person to judge, a card each. */
+.mrx-judge {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  align-items: start;
+}
+.mrx-judge-card {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+}
+
+/* One photo large, its versions in the same place, and beside it what to do. */
+.mrx-through {
+  display: grid;
+  flex: 1;
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) 400px;
+  min-height: 0;
+}
+.mrx-through-stage {
+  position: relative;
+  container-type: inline-size;
+  overflow: hidden;
+  background: var(--mrx-surface-sunken);
+  outline-offset: -2px;
+  touch-action: none;
+  user-select: none;
+}
+.mrx-through-stage > .mrx-through-version {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.mrx-through-version:not([data-shown]) {
+  visibility: hidden;
+}
+.mrx-through-recording {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  align-items: center;
+  justify-content: center;
+}
+.mrx-through-recording img {
+  max-width: 80%;
+  max-height: 50%;
+}
+.mrx-through-switch {
+  position: absolute;
+  bottom: 20px;
+  left: 50%;
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  max-width: calc(100% - 16px);
+  padding: 6px;
+  overflow-x: auto;
+  border-radius: var(--mantine-radius-md);
+  background: color-mix(in srgb, var(--mrx-surface-base) 92%, transparent);
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+.mrx-through-measures {
+  white-space: pre;
+}
+@container (max-width: 560px) {
+  .mrx-through-measures {
+    display: none;
+  }
+}
+@container (max-width: 860px) {
+  .mrx-through-switch[data-many] .mrx-through-measures {
+    display: none;
+  }
+}
+.mrx-through-switch .mantine-Button-root:not([aria-pressed='true']) {
+  color: var(--mantine-color-dimmed);
+}
+.mrx-through-switch .mantine-Button-root[aria-pressed='true'] {
+  background: var(--mrx-surface-overlay);
+}
+.mrx-through-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-left: 1px solid var(--mantine-color-default-border);
+}
+.mrx-through-facts {
+  flex: 1;
+  min-height: 0;
+  padding: 16px 18px;
+  overflow: auto;
+}
+.mrx-through-actions {
+  display: grid;
+  gap: 8px;
+  padding: 14px 18px 18px;
+  border-top: 1px solid var(--mantine-color-default-border);
+}
+
+/* The answers but the first, two a row; one left over takes a row of its own. */
+.mrx-through-others {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.mrx-through-others > :last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
+/* Beside the pictures there is room for what it is about or for the actions, not for both: these stand under it, the first of them foremost. */
+@container (max-width: 1000px) {
+  .mrx-decision-line {
+    grid-template-columns: 217px minmax(0, 1fr) 32px;
+    gap: 10px 16px;
+  }
+  .mrx-decision-peek {
+    grid-row: 1 / 3;
+  }
+  .mrx-decision-actions {
+    grid-row: 2;
+    grid-column: 2;
+    flex-direction: row-reverse;
+    justify-content: flex-end;
+  }
+  .mrx-decision-open {
+    grid-row: 1 / 3;
+    grid-column: 3;
+  }
+}
+/* On a phone the pictures stand over it all. */
+@container (max-width: 700px) {
+  .mrx-decision-line {
+    grid-template-columns: minmax(0, 1fr) 32px;
+    gap: 10px;
+  }
+  .mrx-decision-peek {
+    grid-row: 1;
+    grid-column: 1 / -1;
+    grid-template-columns: repeat(3, 1fr);
+  }
+  .mrx-decision-open {
+    grid-row: 2;
+    grid-column: 2;
+  }
+  .mrx-decision-actions {
+    grid-row: 3;
+    grid-column: 1 / -1;
+  }
+  .mrx-decision-actions .mantine-Button-root {
+    flex: 1;
+    height: 40px;
+  }
+  .mrx-place .mantine-Radio-label {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mrx-flips {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .mrx-judge {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mrx-judge-card .mantine-Button-root {
+    flex: 1 1 auto;
+    height: 40px;
+  }
+  .mrx-facts-picture img {
+    height: 140px;
+  }
+}
+
+/* On a phone the photo stands over what to do with it. */
+@media (max-width: 47.99em) {
+  .mrx-through {
+    grid-template-rows: 46% minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mrx-through-switch {
+    bottom: 10px;
+  }
+  .mrx-through-panel {
+    border-top: 1px solid var(--mantine-color-default-border);
+    border-left: 0;
+  }
+}

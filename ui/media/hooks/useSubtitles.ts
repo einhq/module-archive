@@ -24,11 +24,11 @@ export function transcriptLabel(language?: string): string {
 }
 
 /**
- * The subtitles of the lightbox's video and audio players: whether they show, the line at
- * `position`, and the switch. On until the viewer turns them off, which is remembered for both
+ * The subtitles of the lightbox's video and audio players: whether they show, the line at a
+ * time (`lineAt`), and the switch. On until the viewer turns them off, which is remembered for both
  * players. `on` is false without a transcript, and nothing is fetched while it is.
  */
-export function useSubtitles(transcript: PlayerTranscript | undefined, transcriptUrl: string, position: number) {
+export function useSubtitles(transcript: PlayerTranscript | undefined, transcriptUrl: string) {
   const [preference, setPreference] = usePersistedState<'on' | 'off'>('player.subtitles', 'on');
   const on = transcript !== undefined && preference === 'on';
   const toggle = useCallback(() => setPreference(preference === 'on' ? 'off' : 'on'), [setPreference, preference]);
@@ -36,7 +36,7 @@ export function useSubtitles(transcript: PlayerTranscript | undefined, transcrip
   const speakers = transcript?.speakers;
   const cleared = transcript?.clearedTurns;
   const spoken = useMemo(() => (cues ? attachSpeakers(cues, speakers ?? [], cleared) : null), [cues, speakers, cleared]);
-  const cue = spoken ? cueAt(spoken, position) : undefined;
+  const lineAt = useCallback((seconds: number) => spoken ? cueAt(spoken, seconds) : undefined, [spoken]);
   const namedVoices = namesVoices(speakers ?? []);
-  return { on, toggle, setPreference, cue, namedVoices };
+  return { on, toggle, setPreference, lineAt, namedVoices };
 }

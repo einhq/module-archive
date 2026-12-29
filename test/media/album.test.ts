@@ -219,6 +219,10 @@ Deno.test({
       assertEquals(page.items.map((item) => [item.name, item.itemCount]), [['empty', 0], ['flat', 3], ['imported', 1]]);
       const { albums } = await client.execJson<AlbumInfoAnswer>('album info /counted/flat /counted/imported');
       assertEquals(albums.map((album) => album.itemCount), [3, 1]);
+      assertEquals(page.items.map((item) => item.cover), [undefined, '/counted/flat/a.jpg', '/counted/flat/a.jpg'], 'list says where the cover is');
+
+      const uncounted = await client.execJson<AlbumListResult>('album list /counted --uncounted');
+      assertEquals(uncounted.items, page.items.map(({ itemCount: _, ...item }) => item), 'the same rows without their counts');
     });
 
     await t.step('set updates attrs', async () => {

@@ -15,7 +15,7 @@
  *    a copy still being written by path would break if it moved.
  * 4. Run by an administrator, and unless only the layout is asked for, the staged files and folders
  *    of the library's default owner that a record of the server's says were the home's owner's when they were
- *    filed are given back to them, private (`giveBack`): an undo that was cut off leaves them so, and
+ *    filed are given back to them, private (`giveBack`): an undo by a plan that was cut off leaves them so, and
  *    their owner could not file them again. Anything else that is someone else's stays theirs: a member can
  *    move a picture they may write here. An administrator gives those with `staging-owner-repair`.
  *

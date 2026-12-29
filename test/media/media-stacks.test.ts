@@ -1,6 +1,14 @@
-/** What a person chose about an album's stacks, carried to the album its photos go to (`carryMediaStacks`). */
+/** What a person chose about an album's stacks: carried to the album its photos go to (`carryMediaStacks`), and said of the photo that takes another's place (`replaceInMediaStacks`). */
 import { assertEquals } from '@std/assert';
-import { type AlbumMediaStacks, carryMediaStacks, MEDIA_STACKS_ATTR, type MediaStackGroup, mediaStackSource, parseAlbumMediaStacks } from '@archive/media/media-stacks';
+import {
+  type AlbumMediaStacks,
+  carryMediaStacks,
+  MEDIA_STACKS_ATTR,
+  type MediaStackGroup,
+  mediaStackSource,
+  parseAlbumMediaStacks,
+  replaceInMediaStacks,
+} from '@archive/media/media-stacks';
 
 const manifest = (groups: MediaStackGroup[], excludedIds: string[] = []): AlbumMediaStacks => ({
   version: 1,
@@ -43,5 +51,26 @@ Deno.test('the album that takes them keeps its own stacks, and gives way about t
   assertEquals(carry(manifest([manual]), ['a', 'b', 'c'], ['a', 'b', 'c'], into), {
     groups: [own, { frontId: 'z', memberIds: ['z', 'v'], manual: true }, manual],
     excludedIds: ['w'],
+  });
+});
+
+Deno.test('a photo that takes the place of another is in its stacks, in front where that was, and apart where that was kept so', () => {
+  const found = { frontId: 'd', memberIds: ['d', 'e'] };
+  const stacks = manifest([manual, found], ['b', 'h']);
+  const { groups, excludedIds, sourceSignature } = replaceInMediaStacks(stacks, 'b', 'n')!;
+  assertEquals({ groups, excludedIds, sourceSignature }, {
+    groups: [{ frontId: 'n', memberIds: ['a', 'n', 'c'], manual: true }, found],
+    excludedIds: ['h', 'n'],
+    sourceSignature: '',
+  });
+  assertEquals(replaceInMediaStacks(stacks, 'x', 'n'), undefined);
+});
+
+Deno.test('one that was in the album too leaves the stacks it was in for those of the one it replaces', () => {
+  const [pair, more]: MediaStackGroup[] = [{ frontId: 'n', memberIds: ['n', 'x'] }, { frontId: 'n', memberIds: ['n', 'y', 'z'] }];
+  const { groups, excludedIds } = replaceInMediaStacks(manifest([manual, pair, more], ['n']), 'a', 'n')!;
+  assertEquals({ groups, excludedIds }, {
+    groups: [{ frontId: 'b', memberIds: ['n', 'b', 'c'], manual: true }, { frontId: 'y', memberIds: ['y', 'z'] }],
+    excludedIds: [],
   });
 });

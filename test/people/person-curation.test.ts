@@ -5,8 +5,9 @@
 
 import { PEOPLE_ROOT } from '@archive/paths';
 import type { TrashPutResult, TrashRestoreResult } from '@ein/api';
-import type { FaceListResult } from '@archive/people/api';
+import type { FaceListResult, PersonInfo } from '@archive/people/api';
 import { assertEquals } from '@std/assert';
+import { toArrayBuffer } from '@std/streams/to-array-buffer';
 import { ADMIN_ACCESS } from '@ein/testing';
 import { captureTime, createTestContext } from '@ein/testing';
 
@@ -26,6 +27,7 @@ type MergeResult = {
   events: number;
   relations: number;
   links: number;
+  files: number;
   conflicts: number;
   dryRun: boolean;
 };
@@ -222,6 +224,19 @@ Deno.test({
       assertEquals(second.nextOffset, 2);
     });
 
+    await t.step('person-faces spreads over the whole list, in its order', async () => {
+      const files = async (count: number) => (await client.execJson<FaceListResult>(`person-faces aaa --sort date --spread ${count}`)).faces.map((face) => face.filePath);
+      assertEquals(await files(1), ['/img/aaa-0.jpg'], 'the middle one of three');
+      assertEquals(await files(2), ['/img/aaa-1.jpg', '/img/aaa-2.jpg']);
+      assertEquals(await files(10), ['/img/aaa-1.jpg', '/img/aaa-0.jpg', '/img/aaa-2.jpg'], 'all of them where there are no more');
+
+      const spread = await client.execJson<FaceListResult>('person-faces aaa --sort date --spread 2');
+      assertEquals([spread.total, spread.nextOffset], [3, undefined], 'nothing comes after it');
+      for (const flags of ['--spread 0', '--spread some', '--spread 2 --limit 1', '--spread 2 --offset 1', '--sort newest --at 2003 --spread 2']) {
+        assertEquals([flags, (await client.exec(`person-faces aaa ${flags}`)).success], [flags, false]);
+      }
+    });
+
     await t.step('person-faces lists newest first, counts the dates and starts at one', async () => {
       const newest = await client.execJson<FaceListResult>('person-faces aaa --sort newest');
       assertEquals(newest.faces.map((face) => face.filePath), ['/img/aaa-0.jpg', '/img/aaa-1.jpg', '/img/aaa-2.jpg']);
@@ -367,6 +382,33 @@ Deno.test({
       assertEquals(await vfs.exists(ADMIN_ACCESS, tail1.path), false);
       assertEquals(await vfs.exists(ADMIN_ACCESS, tail2.path), false);
       assertEquals((await client.execJson<FaceList>(`person-faces ${keep.path}`)).total, 6);
+    });
+
+    await t.step('person-merge moves the files kept with the source', async () => {
+      const keep = await seedUnknown('f1', 1);
+      const gone = await seedUnknown('f2', 1);
+      const alone = await seedUnknown('f3', 1);
+      const text = async (path: string) => new TextDecoder().decode(await toArrayBuffer((await vfs.open(ADMIN_ACCESS, path, { mode: 'r' })).readable)).trim();
+      await client.exec(`mkdir -p ${keep.path}/files ${gone.path}/files/letters`);
+      await client.exec(`echo kept > ${keep.path}/files/cv.txt`);
+      await client.exec(`echo moved > ${gone.path}/files/cv.txt`);
+      await client.exec(`echo dear > ${gone.path}/files/letters/1962.txt`);
+      assertEquals((await client.execJson<PersonInfo>(`person-info ${gone.path}`)).files, 2);
+      assertEquals((await client.execJson<PersonInfo>(`person-info ${alone.path}`)).files, undefined);
+
+      const dry = await client.execJson<MergeResult>(`person-merge --dry-run ${gone.path} ${keep.path}`);
+      assertEquals([dry.ok, dry.files], [true, 2]);
+      assertEquals(await vfs.exists(ADMIN_ACCESS, `${gone.path}/files/cv.txt`), true);
+
+      const res = await client.execJson<MergeResult>(`person-merge ${gone.path} ${keep.path}`);
+      assertEquals([res.ok, res.files], [true, 2]);
+      assertEquals(await text(`${keep.path}/files/cv.txt`), 'kept');
+      assertEquals(await text(`${keep.path}/files/cv-2.txt`), 'moved');
+      assertEquals(await text(`${keep.path}/files/letters/1962.txt`), 'dear');
+
+      // To someone with no files of their own yet.
+      assertEquals((await client.execJson<MergeResult>(`person-merge ${keep.path} ${alone.path}`)).files, 3);
+      assertEquals(await text(`${alone.path}/files/cv.txt`), 'kept');
     });
 
     await t.step('person-merge hands a lip-sync match on to the destination', async () => {

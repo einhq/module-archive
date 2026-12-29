@@ -29,7 +29,7 @@ import { basename, dirname, resolve } from '@std/path';
 import { type CameraEntry, type CameraFingerprint, listCameras, matchCamera } from '@archive/camera/camera';
 import type { CameraProposal, FolderScanResult, ScanResult, UnnamedMedia } from '@archive/camera/api';
 import { chunked, exifNodes, IDS_PER_CALL } from '@archive/camera/exif-nodes';
-import { sourceByName } from '@archive/staging/detect';
+import { inGooglePhotos, sourceByName } from '@archive/staging/detect';
 
 const NODE_TYPE_EXIF = 'exif';
 const DEFAULT_LIMIT = 100;
@@ -144,7 +144,7 @@ const scanFolder = async (cmd: Command, within: string, cameras: CameraEntry[]):
       const key = JSON.stringify([folder, source]);
       const group = unnamed.get(key);
       if (group) group.paths.push(path);
-      else unnamed.set(key, { folder, ...(source ? { source } : {}), paths: [path] });
+      else unnamed.set(key, { folder, ...(source ? { source } : {}), ...(inGooglePhotos(path.slice(above)) ? { takeout: true as const } : {}), paths: [path] });
     }
   }
   for (const group of [...proposals.values(), ...unnamed.values()]) group.paths.sort((a, b) => a.localeCompare(b));

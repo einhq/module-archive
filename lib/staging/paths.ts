@@ -154,6 +154,19 @@ export const isStagingGroup = (path: string): boolean => {
   return parsed?.area === 'albums' && parsed.category !== undefined && /^[^./][^/]*$/.test(parsed.rest);
 };
 
+/**
+ * The directories a staged path goes through, from its staging area down, and the path itself, in
+ * that order; empty for a path outside every staging area.
+ */
+export const stagedSteps = (path: string): string[] => {
+  const parsed = parseStagedPath(path);
+  if (!parsed) return [];
+  const { stagingPath } = stagingRoots(parsed.user);
+  const steps = [stagingPath];
+  for (const name of path.slice(stagingPath.length).split('/').filter(Boolean)) steps.push(`${steps[steps.length - 1]}/${name}`);
+  return steps;
+};
+
 /** The suggested group `path` is or lies under, or undefined when it is in none. */
 export const stagingGroupOf = (path: string): string | undefined => {
   const parsed = parseStagedPath(path);

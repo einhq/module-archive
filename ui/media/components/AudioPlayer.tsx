@@ -1,21 +1,16 @@
-import { TablerIcon } from '@ein/ui/components';
+import { Scrubber, TablerIcon, VolumeSlider } from '@ein/ui/components';
 import { ActionIcon, Box, Group, Loader, Stack, Text, Tooltip } from '@mantine/core';
 import { useHotkeys } from '@mantine/hooks';
 import { type MouseEvent as ReactMouseEvent, useRef, useState } from 'react';
 import { MediaItem } from '@ein/ui/signals';
-import { useShortcutHelp } from '@ein/ui/hooks';
-import { fileUrl, formatClock, gridSrcSet, gridUrl, WAVEFORM_ASPECT } from '@ein/ui/lib';
+import { useMediaTransport, usePlayerFullscreen, usePlayPauseKey, useShortcutHelp, useVolume } from '@ein/ui/hooks';
+import { fileUrl, formatClock, gridSrcSet, gridUrl, volumeIcon, WAVEFORM_ASPECT } from '@ein/ui/lib';
 import { useAudioPictureInPicture } from '../hooks/useAudioPictureInPicture.ts';
-import { useMediaTransport } from '../hooks/useMediaTransport.ts';
 import { useNearbyCaptions, useNearbyPlayback } from '../hooks/useNearbyPlayback.ts';
-import { usePlayerFullscreen } from '../hooks/usePlayerFullscreen.ts';
-import { usePlayPauseKey } from '../hooks/usePlayPauseKey.ts';
 import { type PlayerTranscript, transcriptLabel, useSubtitles } from '../hooks/useSubtitles.ts';
-import { useVolume } from '../hooks/useVolume.ts';
-import { volumeIcon } from '../lib/player-settings.ts';
+import { inLightbox } from '../lib/lightbox-keys.ts';
 import { speakerColor, speakerLabel } from '../lib/vtt.ts';
-import { Scrubber } from './Scrubber.tsx';
-import { VolumeSlider } from './VolumeSlider.tsx';
+import { attachPlayback, publishPosition } from '../signals/playback.ts';
 
 /** What the skip buttons move by, in seconds. */
 const SKIP_SECONDS = 10;
@@ -86,14 +81,18 @@ export function AudioPlayer(
     onEnded,
     onPlay,
     onRefused: onStalled,
+    // The transcript panel follows the playhead, and seeks.
+    onPosition: publishPosition,
+    onAttach: attachPlayback,
   });
   const { position, duration, skip } = transport;
   // While the screen near the browser waits for more, the player stands with it but counts as playing.
   const playing = transport.playing || nearby.waiting;
   const toggle = nearby.casting && !nearby.here ? nearby.castHere : nearby.waiting ? nearby.pauseWaiting : transport.toggle;
-  usePlayPauseKey(toggle, keysEnabled);
+  usePlayPauseKey(toggle, keysEnabled, inLightbox);
 
-  const subtitles = useSubtitles(transcript, bust(`${fileUrl(media.path)}/metadata/transcript`), position);
+  const subtitles = useSubtitles(transcript, bust(`${fileUrl(media.path)}/metadata/transcript`));
+  const cue = subtitles.lineAt(position);
   useNearbyCaptions(nearby.here && transcript !== undefined, subtitles.on);
   useShortcutHelp('Audio', AUDIO_SHORTCUTS);
   const { volume, muted, canSetVolume, toggleMute, changeVolume } = useVolume(audioRef);
@@ -229,12 +228,12 @@ export function AudioPlayer(
           c='gray.2'
           style={{ minHeight: '2.8em', lineHeight: 1.4 }}
         >
-          {subtitles.namedVoices && subtitles.cue?.speaker && (
-            <b style={{ color: `var(--mantine-color-${speakerColor(subtitles.cue.speaker.speaker)}-4)`, marginRight: '0.4em' }}>
-              {speakerLabel(subtitles.cue.speaker)}
+          {subtitles.namedVoices && cue?.speaker && (
+            <b style={{ color: `var(--mantine-color-${speakerColor(cue.speaker.speaker)}-4)`, marginRight: '0.4em' }}>
+              {speakerLabel(cue.speaker)}
             </b>
           )}
-          {subtitles.cue?.text}
+          {cue?.text}
         </Text>
       )}
 

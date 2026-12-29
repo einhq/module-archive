@@ -2,7 +2,8 @@
  * `staging status`: one user's staging area in numbers, read without writing anything. Each
  * category costs one aggregate within its directory and one read of its organizer's checkpoint;
  * the destinations one batched read; what was decided, one aggregate over the journal for every
- * category; and what waits in it outside the groups, two queries.
+ * category; what waits in it outside the groups, two queries; and the albums of Google Photos exports
+ * in it, one aggregate.
  */
 import type { StagingAlbumRef, StagingCategoryStatus, StagingFileCounts, StagingStatus, StagingWaiting } from '@archive/staging/api';
 import { GEDCOM_MIMETYPE } from '@archive/people/gedcom-import';
@@ -12,6 +13,7 @@ import { CATEGORY_ATTR, type CategoryEntry, readCategories } from '@archive/stag
 import { journalTotals } from '@archive/staging/journal';
 import { readOrganizerSummary } from '@archive/staging/organizer';
 import { categoryAlbumsPath, DEFAULT_CATEGORY, stagingRoots, uploadPathFor } from '@archive/staging/paths';
+import { DECISION_ATTR, RECORD_ATTR } from '@archive/staging/takeout-albums';
 import { basename } from '@std/path';
 
 type Vfs = Command['sys']['vfs'];
@@ -99,6 +101,18 @@ const waitingIn = async (vfs: Vfs, access: Access, path: string): Promise<Stagin
   return { routes, trees };
 };
 
+/** How many albums of the Google Photos exports in the category at `path` nobody has decided on, and how many are ignored. */
+const countTakeoutAlbums = async (vfs: Vfs, access: Access, path: string): Promise<StagingCategoryStatus['takeoutAlbums']> => {
+  const [counts] = await vfs.aggregate(access, {
+    within: path,
+    types: ['file'],
+    where: [{ ref: RECORD_ATTR, op: 'exists' }],
+    group: [{ column: 'type' }],
+    counts: { open: [{ ref: DECISION_ATTR, op: 'missing' }], ignored: [{ ref: { path: [DECISION_ATTR, 'ignored'] }, op: 'exists' }] },
+  });
+  return { open: counts?.counts?.open ?? 0, ignored: counts?.counts?.ignored ?? 0 };
+};
+
 /** The albums `ids` name, as references, by id; one the asker cannot see or that is gone is absent. */
 export const albumRefs = async (vfs: Vfs, access: Access, ids: string[]): Promise<Map<string, StagingAlbumRef>> => {
   const refs = new Map<string, StagingAlbumRef>();
@@ -147,6 +161,7 @@ export const categoryStatuses = async (
       organizer: await readOrganizerSummary(vfs, access, albumsPath),
       decided: decided.get(category.name) ?? { filed: 0, discarded: 0 },
       waiting: await waitingIn(vfs, access, category.path),
+      takeoutAlbums: await countTakeoutAlbums(vfs, access, category.path),
     });
   }
   return statuses;

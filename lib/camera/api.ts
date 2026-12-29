@@ -20,6 +20,33 @@ export type ClipTrigger = typeof CLIP_TRIGGERS[number];
 /** How many days its clips are kept when it says nothing (`clipDays`); 0 keeps them. */
 export const DEFAULT_CLIP_DAYS = 30;
 
+/** A registered camera, as every camera command wants to see it. */
+export type CameraEntry = {
+  /** Node name under `/cameras` — the id the UI routes on. */
+  id: string;
+  path: string;
+  name: string;
+  make?: string;
+  model?: string;
+  serialNumber?: string;
+  timezone?: string;
+  digitizer?: boolean;
+  quicktimeUtc?: boolean;
+  description?: string;
+  /** Who may change the camera. */
+  ownership: NodeOwnership;
+};
+
+/** One camera of `camera-list`. */
+export type CameraListEntry = CameraEntry & {
+  /** Where the picture chosen for it is. */
+  cover?: string;
+  /** With `--count`: how many files of the library it took, and the years of the first and the last with a date. */
+  files?: number;
+  firstYear?: number;
+  lastYear?: number;
+};
+
 /** `camera-timeline`: what happened with one camera, in the corpus-wide feed's entries. */
 export type CameraTimeline = {
   /** The camera's path. */
@@ -68,8 +95,9 @@ export type ScanResult = {
 /**
  * Pictures and videos of one folder that no camera is linked to and whose metadata names none that
  * could be matched, from one source, as their names or folders say (`source`, absent when they do not).
+ * `takeout` when the folder lies in a Google Photos export, whatever its files' names say.
  */
-export type UnnamedMedia = { folder: string; source?: Exclude<StagingSource, 'generic'>; paths: string[] };
+export type UnnamedMedia = { folder: string; source?: Exclude<StagingSource, 'generic'>; takeout?: true; paths: string[] };
 
 /**
  * `camera-scan --within <folder>`: the pictures and videos in the tree there that no camera is linked

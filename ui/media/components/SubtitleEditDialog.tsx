@@ -13,15 +13,14 @@
  * j, l) work without it.
  */
 
-import { Dialog, DialogActions, TablerIcon } from '@ein/ui/components';
-import { useShortcutHelp } from '@ein/ui/hooks';
+import { Dialog, DialogActions, Scrubber, TablerIcon } from '@ein/ui/components';
+import { useMediaTransport, useShortcutHelp } from '@ein/ui/hooks';
 import { bust, displayDims, fileUrl, gridUrl, posterUrl, VIDEO_SOURCE_TYPE } from '@ein/ui/lib';
 import type { MediaItem } from '@ein/ui/signals';
 import { ActionIcon, Badge, Box, Button, Group, Loader, ScrollArea, Text, Textarea, TextInput, Tooltip } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { memo, type MutableRefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MediaSpeaker } from '@archive/media/api';
-import { useMediaTransport } from '../hooks/useMediaTransport.ts';
 import type { PlayerTranscript } from '../hooks/useSubtitles.ts';
 import { useTranscriptCues } from '../hooks/useTranscriptCues.ts';
 import {
@@ -44,7 +43,6 @@ import { attachSpeakers, cueAt, namesVoices, speakerColor } from '../lib/vtt.ts'
 import { PEOPLE_ROOT } from '@archive/paths';
 import { type PersonEntry, usePeople } from '../../people/hooks/usePeople.ts';
 import { LineSpeakerPicker } from './LineSpeaker.tsx';
-import { Scrubber } from './Scrubber.tsx';
 
 /** What j, l and their Alt forms move the playhead by, in seconds: a few words. */
 const NUDGE_SECONDS = 2;
@@ -142,7 +140,7 @@ function SubtitleEditor({ media, reloadToken, transcript, narrow, onSave, onClos
     }
     return at;
   });
-  const transport = useMediaTransport(mediaRef, { fallbackDuration: media.duration, startAt, publish: false });
+  const transport = useMediaTransport(mediaRef, { fallbackDuration: media.duration, startAt });
   const { playing, position, duration, toggle, seek, skip } = transport;
   // The playhead to the frame, for the actions that set a time: `position` lags by a `timeupdate`.
   const positionRef = useRef(position);

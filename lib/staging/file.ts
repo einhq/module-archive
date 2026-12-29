@@ -6,24 +6,25 @@
  * duplicate findings are kept true as they go (`@archive/staging/duplicates`).
  *
  * A decision is planned before anything changes (`planFiling`, `snapshotGroups`): every move by
- * node id and every group link that will leave, which its journal entry holds so `staging undo`
- * can put each back.
+ * node id and every group link that will leave. `staging undo` goes by the audit trail, where every
+ * write has the decision's id, and by what the server writes down of the groups (`recordLeft`).
  */
 
-import type { GroupSnapshot, SharedAlike, StagedAccess, StagingUndoPlan } from '@archive/staging/api';
+import type { GroupSnapshot } from '@archive/staging/api';
 import type { Command } from '@ein/client';
-import { shq, verifyAccess } from '@ein/client';
+import { isAdmin, isHiddenMode, shq, verifyAccess } from '@ein/client';
 import { monotonicUlid } from '@std/ulid';
-import { basename, dirname, join } from '@std/path';
-import { groupsDirOf, parseStagedPath, stagedPlace } from '@archive/staging/paths';
+import { basename, dirname, join, resolve } from '@std/path';
+import { groupsDirOf, parseStagedPath, stagedPlace, stagedSteps } from '@archive/staging/paths';
 import { leaveSuggestedAlbums, snapshotGroups, suggestionsOf } from '@archive/staging/membership';
 import { createJournalEntry, finishJournalEntry, type JournalDraft, type JournalEntry, journalTitle } from '@archive/staging/journal';
-import { recordFiling, sharingInside } from '@archive/staging/ownership';
+import { recordLeft } from '@archive/staging/left-groups';
 import { forgetStaged, markTrashed, refreshReferences } from '@archive/staging/duplicates';
 import { idsAt, nodesAt } from '@archive/staging/nodes-at';
 import { takenNames } from '@archive/sources';
 import { withAlbumLock } from '@archive/media/album-lock';
 import { everyonesAccess } from '@archive/media/album-members';
+import { takeName } from '@archive/media/free-name';
 import { carryMediaStacks, MEDIA_STACKS_ATTR, mediaStackSource, parseAlbumMediaStacks } from '@archive/media/media-stacks';
 
 const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error);
@@ -43,15 +44,26 @@ type FiledFile = { path: string; to: string; relinked: number };
 /** A move or a trashing that did not happen, and why. */
 type Failure = { path: string; error: string };
 
-/** `name`, or `name (2).ext`, `name (3).ext`, … — the first not in `used`. */
-export const freeName = (name: string, used: Set<string>): string => {
-  if (!used.has(name)) return name;
-  const dot = name.lastIndexOf('.');
-  const stem = dot > 0 ? name.slice(0, dot) : name;
-  const ext = dot > 0 ? name.slice(dot) : '';
-  for (let n = 2;; n++) {
-    const candidate = `${stem} (${n})${ext}`;
-    if (!used.has(candidate)) return candidate;
+/**
+ * Refuse staged `files` that are softlinks or that a softlink within the staging area leads to,
+ * before anything changes: filing moves and shares a file where it lies, which for such a path is
+ * somewhere else. A link in a folder that is filed goes along with the folder. A path the caller
+ * finds nothing at is passed over, and where a link leads is said only to who may read the link.
+ */
+export const assertNoLinks = async (vfs: Vfs, access: Access, files: string[]): Promise<void> => {
+  const found = await idsAt(vfs, access, files);
+  const steps = new Map(files.filter((file) => found.has(file)).map((file) => [file, stagedSteps(file)]));
+  // The caller got through every step, so they are read whether or not the caller may list each.
+  const nodes = await nodesAt(vfs, { ...access, admin: true, seesHidden: true }, [...new Set([...steps.values()].flat())]);
+  for (const [file, through] of steps) {
+    // The first link on the way: what is found past it lies elsewhere.
+    const link = through.find((step) => nodes.get(step)?.props.softlink !== undefined);
+    if (link === undefined) continue;
+    const { props } = nodes.get(link)!;
+    const isReadable = (isAdmin(access) || verifyAccess(access, props, 'r')) && (!isHiddenMode(props.mode) || access.seesHidden === true);
+    const leadsTo = isReadable ? `, which leads to ${resolve(dirname(link), props.softlink!)}` : '';
+    const what = link === file ? `${link} is a link` : `${file} is reached through the link ${link}`;
+    throw new Error(`nothing was filed: ${what}${leadsTo}; file what it leads to instead, or discard the link`);
   }
 };
 
@@ -79,11 +91,7 @@ export const assertMovable = async (vfs: Vfs, access: Access, files: string[]): 
 /** Staged files planned to be filed into `albumDir`: each one's move, and the groups they leave. */
 type FilingPlan = {
   albumDir: string;
-  moves: ({ id: string; from: string; to: string } & StagedAccess)[];
-  /** Where the softlinks among them are staged. */
-  links: Set<string>;
-  /** The sharing of what the folders among them hold. */
-  inside: SharedAlike[];
+  moves: { id: string; from: string; to: string }[];
   groups: GroupSnapshot[];
   /** The files by the directory of their inbox's suggested groups. */
   inboxes: Map<string, string[]>;
@@ -91,13 +99,13 @@ type FilingPlan = {
 
 /**
  * Plan filing staged `files` into `albumDir`, a directory of a library album outside staging,
- * reading only: each file under its own name or the first free one there (`freeName`, `takenNames`), with its
- * id and its sharing now, a folder with that of what it holds, and the groups it will leave. An `albumDir` that is not there yet, one a
+ * reading only: each file under its own name or the first free one there (`takeName`, `takenNames`), with its
+ * id, and the groups they will leave. An `albumDir` that is not there yet, one a
  * promote is about to move there, has the names of `movingIn` taken, the directory that will be it;
  * one that will be made is taken as empty. The caller checks it may make either.
  *
- * Throws for a file that is not staged or that the caller may not move (`assertMovable`), and for an
- * existing `albumDir` the caller cannot write into.
+ * Throws for a file that is not staged, is a link or lies past one (`assertNoLinks`), or that the
+ * caller may not move (`assertMovable`), and for an existing `albumDir` the caller cannot write into.
  */
 export const planFiling = async (cmd: Command, files: string[], albumDir: string, movingIn?: string): Promise<FilingPlan> => {
   const { vfs } = cmd.sys;
@@ -115,35 +123,18 @@ export const planFiling = async (cmd: Command, files: string[], albumDir: string
   const named = dir ? albumDir : movingIn !== undefined && await vfs.exists(cmd.access, movingIn) ? movingIn : undefined;
   const used = named ? await takenNames(vfs, cmd.access, named) : new Set<string>();
 
+  await assertNoLinks(vfs, cmd.access, unique);
   const ids = await idsAt(vfs, cmd.access, unique);
   const missing = unique.find((file) => !ids.has(file));
   if (missing) throw new Error(`not found: ${missing}`);
   await assertMovable(vfs, cmd.access, unique);
-  const nodes = await vfs.getNodesByIds(cmd.access, [...ids.values()]);
   const moves = unique.map((file) => {
-    const id = ids.get(file)!;
-    const props = nodes.get(id)?.props;
-    const name = freeName(basename(file), used);
-    used.add(name);
-    return {
-      id,
-      from: file,
-      to: join(albumDir, name),
-      mode: props?.mode ?? 0o600,
-      gid: props?.gid ?? cmd.access.gid,
-      ...(props?.acl && props.acl.length > 0 ? { acl: props.acl } : {}),
-    };
+    return { id: ids.get(file)!, from: file, to: join(albumDir, takeName(basename(file), used)) };
   });
 
   const groups: GroupSnapshot[] = [];
   for (const [albumsPath, staged] of inboxes) groups.push(...await snapshotGroups(vfs, cmd.access, staged, albumsPath));
-  const links = new Set(unique.filter((file) => nodes.get(ids.get(file)!)?.props.softlink !== undefined));
-  const folders = unique.filter((file) => {
-    const node = nodes.get(ids.get(file)!);
-    return node && node.type !== 'file' && !links.has(file);
-  });
-  const inside = await sharingInside(vfs, cmd.access, folders);
-  return { albumDir, moves, links, inside, groups, inboxes };
+  return { albumDir, moves, groups, inboxes };
 };
 
 /** The library album a filing goes into. */
@@ -187,7 +178,7 @@ type Filed = { filed: FiledFile[]; failed: Failure[]; groupsRemoved: string[]; g
  * Carry out `plan` into `album`, whose `albumDir` exists by now:
  *
  * 1. each file is shared as `albumDir` is (`access-set --reference`), so a file that cannot be stays
- *    private where it was; a softlink keeps its own sharing, and what it leads to is not touched;
+ *    private where it was;
  * 2. the files leave their inbox's suggested albums, which group only what is still in the inbox;
  * 3. they move as planned in one `renameMany`, and the links to each — and to anything under it —
  *    follow in the same transactions, and what a person chose about their stacks comes along
@@ -199,7 +190,7 @@ type Filed = { filed: FiledFile[]; failed: Failure[]; groupsRemoved: string[]; g
  */
 export const applyFiling = async (cmd: Command, plan: FilingPlan, album: FiledAlbum): Promise<Filed> => {
   const { vfs } = cmd.sys;
-  const files = plan.moves.map((move) => move.from).filter((file) => !plan.links.has(file));
+  const files = plan.moves.map((move) => move.from);
   for (let i = 0; i < files.length; i += COMMAND_CHUNK) {
     const chunk = files.slice(i, i + COMMAND_CHUNK);
     // `-L`: a softlink put in a file's place since the plan was made is not followed.
@@ -231,14 +222,12 @@ export const applyFiling = async (cmd: Command, plan: FilingPlan, album: FiledAl
 /** The words a journal entry's summary uses for `count` files. */
 export const filesWord = (count: number): string => `${count.toLocaleString('en')} ${count === 1 ? 'file' : 'files'}`;
 
-/** The undo plan of a filing. */
-const filedPlan = (plan: FilingPlan): Extract<StagingUndoPlan, { kind: 'filed' }> => ({ kind: 'filed', moves: plan.moves, inside: plan.inside, groups: plan.groups });
-
 /**
  * File staged `files` into `albumDir`, a directory of the library album `album` (`planFiling`,
  * `applyFiling`), one journal entry per staging category they come from, recorded as `file`
  * decisions. Answers what moved and the entries, with whose staging area each is in, put in `journal` as they are made; throws, once every entry is finished, when any
- * file did not move — the files that moved stay filed, and their entries undo them.
+ * file did not move — the files that moved stay filed, and their entries undo them. A link among
+ * `files` is refused before the first entry (`assertNoLinks`).
  */
 export const fileStagedMany = async (
   cmd: Command,
@@ -257,29 +246,33 @@ export const fileStagedMany = async (
     byCategory.set(key, entry);
   }
 
+  await assertNoLinks(cmd.sys.vfs, cmd.access, [...new Set(files)]);
+
   const filed: FiledFile[] = [];
   const failed: Failure[] = [];
+  const { id: into } = await cmd.sys.vfs.get(cmd.access, albumDir);
   for (const { user, category, files: staged } of byCategory.values()) {
+    // Every write of it has the filing's id, by which it is undone (`undoByTrail`).
+    const deciding = cmd.forDecision(monotonicUlid());
     const plan = await planFiling(cmd, staged, albumDir);
-    const undo = filedPlan(plan);
-    const entry = await createJournalEntry(cmd.sys.vfs, cmd.access, user, {
+    const entry = await createJournalEntry(cmd.sys.vfs, deciding.access, user, {
       category,
       action: 'file',
       files: plan.moves.length,
       summary: `${filesWord(plan.moves.length)} → ${album.created ? album.title : await journalTitle(cmd.sys.vfs, cmd.access, album.path, album.title)}`,
       albums: [album.id],
       ...(album.created ? { created: [album.id] } : {}),
-    }, undo);
+    });
     journal.push({ user, id: entry.id });
-    await recordFiling(cmd, user, entry.node, undo, album);
     let state: 'done' | 'partial' = 'partial';
     try {
-      const result = await applyFiling(cmd, plan, album);
+      await recordLeft(cmd.sys.vfs, entry.node, plan.groups, { into, ...(album.created ? { made: album.id } : {}) });
+      const result = await applyFiling(deciding, plan, album);
       filed.push(...result.filed);
       failed.push(...result.failed);
       if (result.failed.length === 0) state = 'done';
     } finally {
-      await finishJournalEntry(cmd.sys.vfs, cmd.access, entry, { state });
+      await finishJournalEntry(cmd.sys.vfs, deciding.access, entry, { state });
     }
   }
   if (failed.length > 0) {
@@ -329,7 +322,8 @@ type DiscardOptions = {
 
 /**
  * Discard `paths` — staged files and folders, all in `user`'s category `category` — into the
- * caller's trash, as one journal entry made before anything changes:
+ * caller's trash, as one journal entry made before anything changes. `cmd` is the decision's
+ * (`Command.forDecision`): every write has its id, by which it is undone (`undoDiscard`):
  *
  * 1. `options.before`, when given;
  * 2. their duplicate findings take the trashed form (`markTrashed`), so none is in the inbox's
@@ -337,7 +331,7 @@ type DiscardOptions = {
  * 3. they leave the category's suggested groups (`leaveSuggestedAlbums`), a group left empty
  *    deleted;
  * 4. they go into trash batches of at most 2,000 entries, labelled `options.label`, whose ids are
- *    chosen beforehand and recorded in the plan, a few hundred paths per `trash put`;
+ *    chosen beforehand, a few hundred paths per `trash put`;
  * 5. the copies of the originals among them, left in the inbox, are decided again, and their
  *    look-alikes left there checked again (`refreshReferences`).
  *
@@ -368,12 +362,13 @@ export const discardStagedMany = async (cmd: Command, user: string, category: st
     batches,
     ...(options.groups && options.groups.length > 0 ? { groups: options.groups } : {}),
   };
-  const entry: JournalEntry = await createJournalEntry(vfs, cmd.access, user, draft, { kind: 'trashed', home, batches, groups: snapshots });
+  const entry: JournalEntry = await createJournalEntry(vfs, cmd.access, user, draft);
 
   const result: Discarded = { journal: entry.id, files, batches: [], groupsRemoved: [], groupsChanged: [], failed: [] };
   let state: 'done' | 'partial' = 'partial';
   let marked: Awaited<ReturnType<typeof markTrashed>> | undefined;
   try {
+    await recordLeft(vfs, entry.node, snapshots, {});
     await options.before?.();
     marked = await markTrashed(cmd, user, targets.files, targets.dirs);
     if (albumsPath) {

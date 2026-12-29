@@ -1,7 +1,7 @@
 /**
  * When two files are one picture or recording in other bytes, and when they are two shots
- * (`@archive/media/near-duplicates`): the likeness floor, the capture-time rules that tell a
- * burst's frames apart, the keyframe vote, recordings by chromaprint and length, and ranking with
+ * (`@archive/media/near-duplicates`): the likeness floor, the clocks that tell two moments apart,
+ * what shows one picture to be a version of another, edits and animations, the keyframe vote, recordings by chromaprint and length, and ranking with
  * the hub guard.
  */
 import {
@@ -14,6 +14,7 @@ import {
   nearPictures,
   nearRecordings,
   nearVideos,
+  oneCapture,
   parseVector,
   rankPeers,
   sameLength,
@@ -27,52 +28,107 @@ const photo = (id: string, facts: Partial<NearFacts> = {}): NearFacts => ({
   height: 3000,
   takenAtUtc: '2021-07-04T10:15:30Z',
   takenAtSource: 'camera',
-  camera: '/cameras/camera-a',
+  name: `${id}.jpg`,
   ...facts,
 });
 
-Deno.test('a downscaled re-encode is one picture; another photo of the scene is not', () => {
-  const original = photo('a');
-  const smaller = photo('b', { width: 2000, height: 1500 });
-  assertEquals(nearPictures(original, smaller, 0.97), true);
-  assertEquals(nearPictures(original, smaller, NEAR.image), true, 'the floor is inclusive');
-  assertEquals(nearPictures(original, smaller, 0.74), false);
+/** A photo scaled down to 2000×1500. */
+const half = { width: 2000, height: 1500 };
+/** What a messenger sends: smaller, and with no capture time. */
+const sent = { ...half, takenAtSource: undefined, takenAtUtc: undefined };
+/** The camera's own reading in a file's metadata. */
+const reading = (at: string, written = '') => ({ reading: { at, written } });
+
+Deno.test('a downscaled re-encode is one picture; one less alike is not', () => {
+  assertEquals(nearPictures(photo('a'), photo('b', half), 0.97), true);
+  assertEquals(nearPictures(photo('a'), photo('b', sent), NEAR.image), true, 'the floor is inclusive');
+  assertEquals(nearPictures(photo('a'), photo('b', sent), 0.94), false);
 });
 
-Deno.test('a crop is judged by its likeness, whatever its shape', () => {
-  assertEquals(nearPictures(photo('a'), photo('b', { width: 3000, height: 3000 }), 0.88), true);
-  assertEquals(nearPictures(photo('a'), photo('b', { width: 1200, height: 1600 }), 0.6), false);
+Deno.test('a picture of another shape is a crop, not a version', () => {
+  assertEquals(nearPictures(photo('a'), photo('b', { ...sent, width: 1500, height: 1500 }), 0.97), false);
+  assertEquals(nearPictures(photo('a'), photo('b', { ...sent, width: 1500, height: 2000 }), 0.97), false);
+  assertEquals(nearPictures(photo('a'), photo('b', { ...sent, width: 640, height: 476 }), 0.97), true, 'a side rounded to whole blocks');
+  assertEquals(nearPictures(photo('a'), photo('b', { ...sent, width: undefined, height: undefined }), 0.97), true, 'a size not known yet says nothing');
 });
 
 Deno.test('capture times a second or more apart from one kind of clock are two shots', () => {
-  const later = photo('b', { takenAtUtc: '2021-07-04T10:15:32Z' });
+  const later = photo('b', { ...half, takenAtUtc: '2021-07-04T10:15:32Z' });
   assertEquals(nearPictures(photo('a'), later, 0.99), false);
   // GPS against the camera's clock: not compared, as two clocks may disagree.
-  assertEquals(nearPictures(photo('a'), photo('b', { takenAtUtc: '2021-07-04T10:15:32Z', takenAtSource: 'gps', width: 2000, height: 1500 }), 0.9), true);
+  assertEquals(nearPictures(photo('a'), { ...later, takenAtSource: 'gps' }, 0.97), true);
   // A copy that lost its time (an app's re-save named by date) is still one picture.
-  assertEquals(nearPictures(photo('a'), photo('b', { takenAtSource: 'name', takenAtUtc: '2021-07-04T00:00:00Z', width: 1600, height: 1200 }), 0.9), true);
+  assertEquals(nearPictures(photo('a'), photo('b', { ...half, takenAtSource: 'name', takenAtUtc: '2021-07-04T00:00:00Z' }), 0.97), true);
+});
+
+Deno.test("the camera's own readings are compared whatever source the capture times came from", () => {
+  // Google Takeout: its instant placed the camera's clock, so the time's source is the sidecar.
+  const first = photo('a', { takenAtSource: 'sidecar', takenAtUtc: '2021-07-04T10:15:30Z', ...reading('2021-07-04T12:15:30') });
+  const second = { ...sent, takenAtSource: 'sidecar', takenAtUtc: '2021-07-04T10:15:50Z' };
+  assertEquals(nearPictures(first, photo('b', { ...second, ...reading('2021-07-04T12:15:50') }), 0.97), false, 'twenty seconds apart');
+  assertEquals(nearPictures(first, photo('b', { ...second, ...reading('2021-07-04T12:15:30') }), 0.97), true, 'one reading, whatever the instants');
+  // A receiver that kept its last fix gave two shots one instant.
+  const fix = { takenAtSource: 'gps', takenAtUtc: '2021-07-04T10:00:00Z' };
+  assertEquals(nearPictures(photo('a', { ...fix, ...reading('2021-07-04T12:15:30') }), photo('b', { ...half, ...fix, ...reading('2021-07-04T12:15:41') }), 0.97), false);
+  // One reading written with its offset and without, or in UTC, is one moment by the instants.
+  const local = photo('a', reading('2021-07-04T12:15:30', '+02:00'));
+  assertEquals(nearPictures(local, photo('b', { ...half, ...reading('2021-07-04T10:15:30', 'Z') }), 0.97), true);
+  assertEquals(nearPictures(local, photo('b', { ...half, takenAtUtc: '2021-07-04T10:15:34Z', ...reading('2021-07-04T10:15:34', 'Z') }), 0.97), false);
 });
 
 Deno.test('one reading of the camera clock made into two instants by two time zones is one moment', () => {
   // The library's copy knew the trip's zone (+01:00); the staged one was placed in the archive's (+02:00).
   const library = photo('a', { takenAtUtc: '2014-04-25T11:48:38Z', clock: '2014-04-25T12:48:38' });
-  const staged = photo('b', { takenAtUtc: '2014-04-25T10:48:38Z', clock: '2014-04-25T12:48:38', width: 2000, height: 1500 });
+  const staged = photo('b', { ...half, takenAtUtc: '2014-04-25T10:48:38Z', clock: '2014-04-25T12:48:38' });
   assertEquals(nearPictures(library, staged, 0.99), true);
-  assertEquals(nearPictures(library, { ...staged, width: 4000, height: 3000 }, 0.9), false, 'one size: still perhaps a burst');
   assertEquals(nearPictures(library, { ...staged, clock: '2014-04-25T12:48:40' }, 0.99), false, 'readings apart too: two shots');
   assertEquals(nearPictures(library, { ...staged, clock: '2014-04-25' }, 0.99), false, 'a reading to the day says nothing');
 });
 
-Deno.test('frames of one size from one camera in one second are two shots unless one capture or as alike as a re-save', () => {
-  const frame = photo('b');
-  assertEquals(nearPictures(photo('a'), frame, 0.9), false, 'no sub-second time: only a re-save passes');
-  assertEquals(nearPictures(photo('a'), frame, 0.97), true);
-  assertEquals(nearPictures(photo('a', { subSecond: '21' }), photo('b', { subSecond: '48' }), 0.99), false, 'different sub-seconds: a burst');
-  assertEquals(nearPictures(photo('a', { subSecond: '21' }), photo('b', { subSecond: '21' }), 0.97), true, 'a re-save keeps the sub-second');
-  assertEquals(nearPictures(photo('a', { subSecond: '21' }), photo('b', { subSecond: '21' }), 0.86), true, 'so does an edit, black and white or mirrored');
-  assertEquals(nearPictures(photo('a', { subSecond: '21' }), photo('b', { subSecond: '21' }), 0.74), false, 'one capture still needs the likeness floor');
-  assertEquals(nearPictures(photo('a', { subSecond: '00' }), photo('b', { subSecond: '00' }), 0.9), false, 'zeros may be written for every frame');
-  assertEquals(nearPictures(photo('a'), photo('b', { camera: '/cameras/camera-b' }), 0.9), true, 'two cameras: no burst');
+Deno.test('two files of one size, both timed, are one picture only when shown to be one capture', () => {
+  assertEquals(nearPictures(photo('a'), photo('b'), 0.99), false, 'one second and nothing more: perhaps a burst');
+  assertEquals(nearPictures(photo('a', { subSecond: '21' }), photo('b', { subSecond: '21' }), 0.97), true, 'one fraction of the second');
+  assertEquals(nearPictures(photo('a', { subSecond: '21' }), photo('b', { subSecond: '210' }), 0.97), true, 'the same fraction, longer');
+  assertEquals(nearPictures(photo('a', { subSecond: '21' }), photo('b', { subSecond: '48' }), 0.99), false, 'two fractions: a burst');
+  assertEquals(nearPictures(photo('a', { subSecond: '00' }), photo('b', { subSecond: '00' }), 0.99), false, 'zeros may be written for every frame');
+  assertEquals(nearPictures(photo('a', { name: 'IMG_0001.jpg' }), photo('b', { name: 'IMG_0001(1).JPG' }), 0.97), true, 'one name');
+  assertEquals(nearPictures(photo('a', { name: 'IMG_0001.jpg' }), photo('b', { name: 'IMG_0001-2.jpg' }), 0.97), false, 'a number a burst gives its frames');
+  assertEquals(nearPictures(photo('a', { subSecond: '21' }), photo('b', { subSecond: '21' }), 0.9), false, 'one capture still needs the likeness floor');
+  assertEquals(nearPictures(photo('a', { subSecond: '21' }), photo('b', { ...half, subSecond: '48' }), 0.99), false, 'a smaller copy of the next frame');
+  assertEquals([oneCapture(photo('a'), photo('b')), oneCapture(photo('a', { subSecond: '21' }), photo('b', { ...half, subSecond: '21' }))], [false, true]);
+  assertEquals(oneCapture(photo('a', { name: 'x.jpg' }), photo('b', { ...sent, name: 'x.jpg' })), false, 'one name and no time says nothing');
+});
+
+Deno.test('an edit is no version of its original: by its name, or by the program that wrote it', () => {
+  const pairs: [string, string, boolean][] = [
+    ['IMG_0001.jpg', 'IMG_0001-edited.jpg', true],
+    ['IMG_0001-redigerad(1).jpg', 'IMG_0001.jpg', true],
+    ['IMG_0001.HEIC', 'IMG_E0001.jpg', true],
+    ['IMG_0001.jpg', 'IMG_0001(1).jpg', false],
+    ['IMG_0001.jpg', 'IMG_0002-edited.jpg', false],
+  ];
+  for (const [a, b, edit] of pairs) {
+    const one = photo('a', { subSecond: '21', name: a });
+    const two = photo('b', { subSecond: '21', name: b });
+    assertEquals([nearPictures(one, two, 0.99), nearPictures(two, one, 0.99)], [!edit, !edit], `${a} and ${b}`);
+  }
+  const one = { subSecond: '21', name: 'IMG_0001.jpg' };
+  assertEquals(nearPictures(photo('a', one), photo('b', { ...one, name: 'IMG_0001-edited.jpg' }), 0.99), false);
+  assertEquals(nearPictures(photo('a', { ...one, software: 'Camera 14' }), photo('b', { ...one, software: 'Darkroom 3' }), 0.99), false);
+  assertEquals(nearPictures(photo('a', { ...one, software: 'Camera 14' }), photo('b', { ...one, software: 'Camera 14' }), 0.99), true);
+  assertEquals(
+    nearPictures(photo('a', { ...one, software: 'Camera 14' }), photo('b', { ...one, ...half, software: 'Album export' }), 0.99),
+    true,
+    'scaled down on its way out',
+  );
+});
+
+Deno.test('an animation is no version of the photos it was made of', () => {
+  const animation = photo('b', { ...sent, mimetype: 'image/gif', frames: 5 });
+  assertEquals(nearPictures(photo('a'), animation, 0.99), false);
+  assertEquals(nearPictures(photo('a', { ...animation, id: 'a', width: 1000, height: 750 }), animation, 0.99), true, 'as many frames');
+  assertEquals(nearPictures(photo('a'), { ...animation, frames: 'several' }, 0.99), false);
+  assertEquals(nearPictures(photo('a'), { ...animation, frames: undefined }, 0.99), true, 'a GIF of one frame is a still');
 });
 
 Deno.test('a video is alike another when most keyframes match and the lengths agree', () => {

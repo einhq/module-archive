@@ -1,9 +1,9 @@
 {
   "name": "archive",
-  "version": "0.22.23",
+  "version": "0.22.24",
   "description": "The archive: people and their family tree, locations and the trips devices make, cameras, photos, videos and documents, and finding things among them",
   "license": "MIT",
-  "coreApi": "^0.16.71",
+  "coreApi": "^0.16.79",
   "exports": {
     "./labels/api": "./lib/labels/api.ts",
     "./location/api": "./lib/location/api.ts",
@@ -81,6 +81,7 @@
     "@archive/media/face-quality": "./lib/media/face-quality.ts",
     "@archive/media/face-redetect": "./lib/media/face-redetect.ts",
     "@archive/media/face-subcluster": "./lib/media/face-subcluster.ts",
+    "@archive/media/free-name": "./lib/media/free-name.ts",
     "@archive/media/media-stacks": "./lib/media/media-stacks.ts",
     "@archive/media/merge-duplicates": "./lib/media/merge-duplicates.ts",
     "@archive/media/name-quality": "./lib/media/name-quality.ts",
@@ -96,11 +97,13 @@
     "@archive/media/speaker-faces": "./lib/media/speaker-faces.ts",
     "@archive/media/speakers": "./lib/media/speakers.ts",
     "@archive/media/stack-links": "./lib/media/stack-links.ts",
+    "@archive/media/take-over": "./lib/media/take-over.ts",
     "@archive/media/trip-album": "./lib/media/trip-album.ts",
     "@archive/media/types": "./types/media/mod.ts",
     "@archive/media/xmp": "./lib/media/xmp.ts",
     "@archive/news-albums": "./lib/news-albums.ts",
     "@archive/people/family": "./lib/people/family.ts",
+    "@archive/people/files": "./lib/people/files.ts",
     "@archive/people/gedcom": "./lib/people/gedcom.ts",
     "@archive/people/gedcom-import": "./lib/people/gedcom-import.ts",
     "@archive/people/name-spellings": "./lib/people/name-spellings.ts",
@@ -129,6 +132,7 @@
     "@archive/staging/decide": "./lib/staging/decide.ts",
     "@archive/staging/dedupe": "./lib/staging/dedupe.ts",
     "@archive/staging/detect": "./lib/staging/detect.ts",
+    "@archive/staging/duplicate-folders": "./lib/staging/duplicate-folders.ts",
     "@archive/staging/duplicate-read": "./lib/staging/duplicate-read.ts",
     "@archive/staging/duplicate-rules": "./lib/staging/duplicate-rules.ts",
     "@archive/staging/duplicates": "./lib/staging/duplicates.ts",
@@ -137,6 +141,7 @@
     "@archive/staging/file": "./lib/staging/file.ts",
     "@archive/staging/home": "./lib/staging/home.ts",
     "@archive/staging/journal": "./lib/staging/journal.ts",
+    "@archive/staging/left-groups": "./lib/staging/left-groups.ts",
     "@archive/staging/lock": "./lib/staging/lock.ts",
     "@archive/staging/match": "./lib/staging/match.ts",
     "@archive/staging/membership": "./lib/staging/membership.ts",
@@ -148,13 +153,26 @@
     "@archive/staging/ownership": "./lib/staging/ownership.ts",
     "@archive/staging/phone": "./lib/staging/phone.ts",
     "@archive/staging/reject": "./lib/staging/reject.ts",
+    "@archive/staging/replace": "./lib/staging/replace.ts",
     "@archive/staging/rows": "./lib/staging/rows.ts",
     "@archive/staging/scoring": "./lib/staging/scoring.ts",
+    "@archive/staging/server-records": "./lib/staging/server-records.ts",
     "@archive/staging/signals": "./lib/staging/signals.ts",
     "@archive/staging/status": "./lib/staging/status.ts",
+    "@archive/staging/stores": "./lib/staging/stores.ts",
     "@archive/staging/strategy": "./lib/staging/strategy.ts",
+    "@archive/staging/takeout-albums": "./lib/staging/takeout-albums.ts",
+    "@archive/staging/takeout-file": "./lib/staging/takeout-file.ts",
+    "@archive/staging/takeout-photos": "./lib/staging/takeout-photos.ts",
+    "@archive/staging/takeout-repair": "./lib/staging/takeout-repair.ts",
+    "@archive/staging/trail": "./lib/staging/trail.ts",
+    "@archive/staging/trail-undo": "./lib/staging/trail-undo.ts",
+    "@archive/staging/trail-undo-discard": "./lib/staging/trail-undo-discard.ts",
+    "@archive/staging/trail-undo-replace": "./lib/staging/trail-undo-replace.ts",
+    "@archive/staging/trail-values": "./lib/staging/trail-values.ts",
     "@archive/staging/undo": "./lib/staging/undo.ts",
     "@archive/staging/undo-album": "./lib/staging/undo-album.ts",
+    "@archive/staging/undo-older": "./lib/staging/undo-older.ts",
     "@archive/subjects": "./lib/subjects.ts",
     "@archive/timeline": "./lib/timeline/mod.ts",
     "@archive/timeline/facets": "./lib/timeline/facets.ts",
@@ -473,6 +491,7 @@
       "root": "/archive/albums",
       "searchable": true,
       "plural": "Albums",
+      "facts": [{ "when": "timeStart", "until": "timeEnd" }, { "when": "autoAlbum.timeStart", "until": "autoAlbum.timeEnd" }],
       "description": "A collection of photos and videos that behaves as a directory. It holds its files, and links the ones added to it from elsewhere. It remembers its cover, the time span of its media, and the stacks of similar photos taken in a row."
     },
     {
@@ -483,6 +502,7 @@
       "root": "/archive/people",
       "searchable": true,
       "plural": "People",
+      "facts": [{ "born": "born", "died": "died" }],
       "description": "Someone in the archive, with names, dates of birth and death, and contact details. Parents, children and partners are links between people; the photos they appear in are found by their faces."
     },
     {
@@ -494,6 +514,7 @@
       "root": "/archive/locations",
       "searchable": true,
       "plural": "Locations",
+      "facts": [{ "text": "city" }],
       "description": "A location under /archive/locations: its name, the address it was written down with and how that was geocoded, the people who lived there and the photos linked to it. Where it is on the map is its child named position, a point, circle or outline."
     },
     {
@@ -559,6 +580,21 @@
       "id": "staging-owners",
       "description": "Gives staged photos that undoing an album in archive up to 0.22.21 left with the library's default owner back to the person whose staging area they are in",
       "command": "staging-owner-repair --apply"
+    },
+    {
+      "id": "look-alikes",
+      "description": "Checks staged photos' look-alikes again, as archive up to 0.22.23 listed different shots, edits and animations among them",
+      "command": "look-alike-repair --apply"
+    },
+    {
+      "id": "takeout-albums",
+      "description": "Lists which photos each album of a staged Google Photos export holds, as archive up to 0.22.23 noted no more of one than its title",
+      "command": "takeout-album-repair --apply"
+    },
+    {
+      "id": "camera-covers",
+      "description": "Gives the cameras an import left without a cover their newest picture",
+      "command": "camera-cover --all"
     }
   ],
   "indexes": [

@@ -703,13 +703,17 @@ export function MediaLightbox() {
   const [personFacePath, setPersonFacePath] = useState<string | null>(null);
   /** Whether the face's dialog answers for its whole unidentified person as it opens, or for the face alone. */
   const [personFaceScope, setPersonFaceScope] = useState<FaceScope>('face');
+  /** The face's box was just drawn, and goes again when its dialog is cancelled. */
+  const [personFaceDrawn, setPersonFaceDrawn] = useState(false);
   /** The face editor's: this one box is wrong. */
   const correctFace = useCallback((facePath: string) => {
+    setPersonFaceDrawn(false);
     setPersonFaceScope('face');
     setPersonFacePath(facePath);
   }, []);
   /** A face's name, or its row in the sidebar: who they are, in every face of theirs. */
   const nameFace = useCallback((facePath: string) => {
+    setPersonFaceDrawn(false);
     setPersonFaceScope('person');
     setPersonFacePath(facePath);
   }, []);
@@ -1251,6 +1255,7 @@ export function MediaLightbox() {
       }
       // Who the new face is, in its own dialog.
       nameFace(result.facePath);
+      setPersonFaceDrawn(true);
     } catch (error) {
       setFaceMessage({ color: 'red', text: error instanceof Error ? error.message : String(error) });
       throw error;
@@ -3580,7 +3585,13 @@ export function MediaLightbox() {
         scope={personFaceScope}
         named={namedPeople}
         suggested={faceSuggestions}
+        drawn={personFaceDrawn}
         onClose={() => setPersonFacePath(null)}
+        onCancel={() => {
+          setPersonFacePath(null);
+          // `removeFace` says in the bar what went wrong.
+          if (personFaceDrawn && personFacePath) void removeFace(personFacePath).catch(() => undefined);
+        }}
         onChanged={facePersonChanged}
         onNamePerson={nameReviewedPerson}
         onMergePerson={mergeReviewedPerson}

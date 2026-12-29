@@ -27,8 +27,8 @@ const random = (() => {
   };
 })();
 const direction = () => Array.from({ length: DIMENSIONS }, random);
-/** `base` with noise: about 0.9 alike. */
-const copyOf = (base: number[]) => base.map((value) => value + random() * 0.48);
+/** `base` with noise: about 0.97 alike. */
+const copyOf = (base: number[]) => base.map((value) => value + random() * 0.25);
 
 /** A photo's node with its fingerprint's embedding node under `metadata/`, as `createTree` takes them. */
 const photo = (name: string, attrs: Record<string, unknown>) => ({

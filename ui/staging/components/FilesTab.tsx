@@ -18,7 +18,7 @@ import type { DetectHint } from '../lib/detect-hint.ts';
 import { useDetectHints } from '../hooks/useDetectHints.ts';
 import { useFileDuplicates } from '../hooks/useFileDuplicates.ts';
 import { useSetActions } from '../hooks/useSetActions.ts';
-import { CompareDialog } from './CompareDialog.tsx';
+import { CopiesDialog } from './CopiesDialog.tsx';
 import { DetectHints } from './DetectHints.tsx';
 import { DiscardDialog } from './DiscardDialog.tsx';
 import { duplicateBadge } from './DuplicateBadge.tsx';
@@ -53,7 +53,8 @@ type Props = {
  * whatever its type, held to the category and filling the page below its header, with a side panel
  * that moves the selection to another folder or category or discards it (as Delete does there). A
  * subfolder can be moved or discarded from its card; the folder on screen from the header's ⋮. A picture with identical files, in the
- * library or here, carries the Sort stream's badge with how many there are, which compares them. In the default category, a newly arrived folder that
+ * library or here, carries the Sort stream's badge with how many there are, which says where they lie and
+ * chooses the one to keep. In the default category, a newly arrived folder that
  * looks like it came from one source (`staging detect`) says so above the folders, with a move to a
  * category and a new category for it.
  */
@@ -105,9 +106,9 @@ export function FilesTab({ category, categories, defaultCategory, reloadToken, o
     onChanged();
   };
 
-  // The drawn tiles' exact copies, compared and resolved here; the files dropped leave the list.
+  // The drawn tiles' exact copies, of which one is chosen to keep here; the files dropped leave the list.
   const duplicates = useFileDuplicates(reload);
-  const [comparing, setComparing] = useState<DuplicateSet | null>(null);
+  const [choosing, setChoosing] = useState<DuplicateSet | null>(null);
   const rereadDuplicates = duplicates.reread;
   const setActions = useSetActions(
     category.path,
@@ -118,7 +119,7 @@ export function FilesTab({ category, categories, defaultCategory, reloadToken, o
   );
   const renderOverlay = (item: MediaItem) => {
     const badge = duplicates.badge(item);
-    return badge ? duplicateBadge(badge, () => setComparing(duplicates.setOf(item.path) ?? null)) : null;
+    return badge ? duplicateBadge(badge, () => setChoosing(duplicates.setOf(item.path) ?? null)) : null;
   };
 
   const canChangeCategory = categories.length > 1;
@@ -143,6 +144,12 @@ export function FilesTab({ category, categories, defaultCategory, reloadToken, o
   );
 
   const empty = heldFiles(category.counts) === 0 && dir === '';
+  const { copies, other } = category.counts;
+  const emptyMessage = copies.library + copies.inbox > 0
+    ? 'No pictures, videos or recordings here, or only copies. Nodes shows every file.'
+    : other > 0 || subfolders.length > 0
+    ? 'No pictures, videos or recordings here. Nodes shows every file, whatever its type.'
+    : 'No pictures, videos or recordings here.';
   /** The selected entries in words: one by its name, more by how many. */
   const named = (paths: string[]) => paths.length === 1 ? `“${baseName(paths[0])}”` : countOf(paths.length, 'item', 'items');
 
@@ -248,9 +255,7 @@ export function FilesTab({ category, categories, defaultCategory, reloadToken, o
                   filters={INDEXED_ONLY}
                   granularity='day'
                   reloadToken={reload}
-                  emptyMessage={category.counts.other > 0 || subfolders.length > 0
-                    ? 'No pictures, videos or recordings here. Nodes shows every file, whatever its type.'
-                    : 'No pictures, videos or recordings here.'}
+                  emptyMessage={emptyMessage}
                   renderOverlay={renderOverlay}
                   selectionActions={({ selection, items, reload: reloadList }) => <SetTimeAction selection={selection} items={items} onApplied={reloadList} />}
                 />
@@ -269,11 +274,12 @@ export function FilesTab({ category, categories, defaultCategory, reloadToken, o
           onMoved={() => changed(pending.paths)}
         />
       )}
-      <CompareDialog
-        set={comparing}
-        onClose={() => setComparing(null)}
+      <CopiesDialog
+        category={category}
+        set={choosing}
+        onClose={() => setChoosing(null)}
         onResolve={(set, keep) => {
-          setComparing(null);
+          setChoosing(null);
           void setActions.resolve(set, keep);
         }}
       />

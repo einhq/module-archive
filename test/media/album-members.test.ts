@@ -7,6 +7,7 @@
 import { ALBUMS_ROOT, PEOPLE_ROOT } from '@archive/paths';
 import { assert, assertEquals } from '@std/assert';
 import type { ContainerListing } from '@ein/client';
+import type { DayInHistory } from '@archive/media/api';
 import { ADMIN_ACCESS, captureTime, createTestContext, testCommands } from '@ein/testing';
 
 const testCtx = createTestContext({ modules: ['archive'] });
@@ -51,6 +52,18 @@ Deno.test({ name: 'album members', sanitizeResources: false, sanitizeOps: false 
 
       const res = await client.execJson<Results>(`search --under ${ALBUMS_ROOT}/auto`);
       assertEquals(res.results.map((r) => [r.path, r.memberPath]), [[`${ALBUMS_ROOT}/imported/files/d2010.jpg`, `${ALBUMS_ROOT}/auto/m1`]]);
+    });
+
+    await t.step('dayinhistory --captions names the album a picture lies in, or one that links it, and its description', async () => {
+      await cmd.shouldSucceed('mkdir -p /archive/loose');
+      for (const name of ['linked', 'alone']) await mkmedia(`/archive/loose/${name}.jpg`, { ...captureTime('2010-05-05T13:00:00'), description: name });
+      await mklink(`${ALBUMS_ROOT}/auto`, 'm2', '/archive/loose/linked.jpg');
+      const captions = async (flag: string) =>
+        (await client.execJson<DayInHistory>(`dayinhistory 05-05 ${flag}`)).years.flatMap((year) => year.items)
+          .map((item) => [item.path.split('/').pop(), item.album?.name, item.description]).sort();
+      assertEquals(await captions('--captions'), [['alone.jpg', undefined, 'alone'], ['d2010.jpg', 'Imported', undefined], ['linked.jpg', 'Auto', 'linked']]);
+      assertEquals((await captions('')).map((row) => row.slice(1)), [[undefined, undefined], [undefined, undefined], [undefined, undefined]]);
+      await cmd.shouldSucceed(`rm -r /archive/loose ${ALBUMS_ROOT}/auto/m2`);
     });
 
     await t.step('a search after a write sees it: a member added, re-dated where it lives, removed, the album moved', async () => {

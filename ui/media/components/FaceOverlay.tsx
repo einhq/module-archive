@@ -15,16 +15,19 @@
  * is also how they are reachable without a pointer.
  *
  * A shown name is a link, as the sidebar's names are: it opens the person, or the dialog that asks
- * who an unnamed one is. Only a pinned box is a link as a whole: unpinned, a box is part of the
- * picture, so a double tap or double click that lands on a face zooms instead of opening a person
- * by accident. The lightbox's gestures leave alone what is marked `data-face-link`.
+ * who an unnamed one is. In edit mode a person's name opens that dialog too, for the one face: the
+ * sidebar lists a person once, however many faces of the picture are theirs. Only a pinned box is a
+ * link as a whole: unpinned, a box is part of the picture, so a double tap or double click that
+ * lands on a face zooms instead of opening a person by accident. The lightbox's gestures leave
+ * alone what is marked `data-face-link`.
  *
  * A name, and the editor's toolbar under a selected box, go under the box, or above it for a face
  * along the bottom edge, and stay inside the picture across (`placeBesideBox`).
  *
  * In edit mode every box is framed blue instead of white. A tag (a dashed box) keeps a move or
- * resize as soon as the drag ends. A new box, and a detection moved or resized, which costs it its
- * vector, wait for Done or Cancel. The selected box has a small toolbar in the style of the
+ * resize as soon as the drag ends, and a new box is saved then too, for its owner to ask who it is;
+ * one that could not be saved stays, to try again. A detection moved or resized, which costs it its
+ * vector, waits for Done or Cancel. The selected box has a small toolbar in the style of the
  * lightbox's: for what waits, a green check (Done) and × (Cancel), then a red bin (Remove, which
  * asks once more), and past a divider who the face is. It takes the keys: Enter is Done (or
  * confirms a remove), Delete removes (and again confirms it), Escape cancels or lets a selected face
@@ -36,6 +39,7 @@
  */
 
 import { TablerIcon } from '@ein/ui/components';
+import { useContentRect } from '@ein/ui/hooks';
 import { ActionIcon, Box, type BoxProps, Button, Divider, Group } from '@mantine/core';
 import {
   type CSSProperties,
@@ -48,7 +52,6 @@ import {
   useRef,
   useState,
 } from 'react';
-import { useContentRect } from '../hooks/useContentRect.ts';
 import type { FaceBox, MediaFace } from '../hooks/useMediaDetails.ts';
 import { type DrawPoint, editFaceBox, type FaceBoxEdit, faceBoxFromDrag, placeBesideBox, sameFaceBox } from '../lib/face-draw.ts';
 
@@ -156,7 +159,7 @@ type FaceOverlayProps = {
   onRemoveFace?: (facePath: string) => Promise<void>;
   /** Merge the selected face into another of the file's: `into` stays, the selected one goes. */
   onMergeFace?: (facePath: string, into: string) => Promise<void>;
-  /** Ask who a face is, from its path: what edit mode's selected face does, and a face with no person at all is opened with. */
+  /** Ask who a face is, from its path: what edit mode's selected face and a named face's name there do, and a face with no person at all is opened with. */
   onChangePerson?: (facePath: string) => void;
   /** Ask who an unnamed face is, and whoever else its unidentified person is: what its name opens, when given. */
   onNameFace?: (facePath: string) => void;
@@ -246,11 +249,13 @@ export function FaceOverlay(
   // Pinned, drawing and the slideshow show every face; otherwise only the hovered one is drawn.
   const allShown = labelsOnly || drawing || pinned;
   const linked = pinned && !drawing && !labelsOnly;
-  // What a click on a face's name, or on a pinned box, does: what a click on the name in the sidebar does.
+  // What a click on a face's name, or on a pinned box, does: what a click on the name in the sidebar
+  // does, but for a named face in edit mode, which is asked about alone.
   const openFace = (face: FaceMark) => {
     if (saving) return;
     // Another box selected is let go, so the arrows step on afterwards; what waits for Done or Cancel stays.
     if (pendingDraft && !draftPending) cancelDraft();
+    if (drawing && face.named && onChangePerson) return onChangePerson(face.facePath);
     // The route takes the person's directory name. Neither `personPath` itself (a VFS path no page
     // answers to) nor `personId` (the node's ULID, which the person page cannot look up) will do.
     if (face.named && face.personPath) onOpenPerson(`/people/${encodeURIComponent(face.personPath.split('/').pop() ?? face.personPath)}`);
@@ -266,7 +271,7 @@ export function FaceOverlay(
   const px = (value: number) => value / scale;
   const draftBox = pendingDraft?.box ?? (drag?.edit === 'draw' ? faceBoxFromDrag(drag.start, drag.current, rect, 0) : null);
   const draftAdjustable = pendingDraft !== null && !(fixedBoxes && pendingDraft.face);
-  // What waits for Done or Cancel: a new box, or a detection moved or resized, which would lose its
+  // What waits for Done or Cancel: a new box that could not be saved, or a detection moved or resized, which would lose its
   // vector. A tag's move is kept at once.
   const draftPending = pendingDraft !== null &&
     (!pendingDraft.face || (pendingDraft.face.hasFace && !sameFaceBox(pendingDraft.box, pendingDraft.face.box)));
@@ -334,22 +339,24 @@ export function FaceOverlay(
     }
     const box = faceBoxFromDrag(current.start, point, rect);
     if (!box) return;
-    setPendingDraft({ box });
+    const draft = { box };
+    setPendingDraft(draft);
     setRemoveArmed(false);
     onDraftChange?.(true);
+    void saveDraft(draft);
   };
-  const saveDraft = async () => {
-    if (!pendingDraft) return;
+  const saveDraft = async (draft = pendingDraft) => {
+    if (!draft) return;
     try {
-      if (pendingDraft.face?.facePath) {
+      if (draft.face?.facePath) {
         // Selecting a face to change who it is leaves its box where it was: nothing to save.
-        if (!sameFaceBox(pendingDraft.box, pendingDraft.face.box)) {
+        if (!sameFaceBox(draft.box, draft.face.box)) {
           if (!onUpdateFace) return;
-          await onUpdateFace(pendingDraft.face.facePath, pendingDraft.box);
+          await onUpdateFace(draft.face.facePath, draft.box);
         }
       } else {
         if (!onCreateFace) return;
-        await onCreateFace(pendingDraft.box);
+        await onCreateFace(draft.box);
       }
       setPendingDraft(null);
       setRemoveArmed(false);
@@ -642,7 +649,8 @@ export function FaceOverlay(
               />
             );
           })}
-          {pendingDraft && (
+          {/* A new box being saved has nothing to press yet. */}
+          {pendingDraft && (pendingDraft.face || !saving) && (
             <Beside
               box={pendingDraft.box}
               frame={rect}

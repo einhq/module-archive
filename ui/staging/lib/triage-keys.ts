@@ -140,8 +140,8 @@ export const parseKeys = (keys: string): { key: string; shift: boolean } => {
   return { key: key.length === 1 ? key.toLowerCase() : key, shift: parts.some((part) => part.toLowerCase() === 'shift') };
 };
 
-/** What a key event says, as the table compares it. */
-type KeyPress = { key: string; shiftKey: boolean; altKey: boolean; ctrlKey: boolean; metaKey: boolean };
+/** What a key event says, as a table of keys compares it. */
+export type KeyPress = { key: string; shiftKey: boolean; altKey: boolean; ctrlKey: boolean; metaKey: boolean };
 
 const pressed = (event: KeyPress) => ({ key: event.key.length === 1 ? event.key.toLowerCase() : event.key, shift: event.shiftKey });
 
@@ -193,18 +193,22 @@ const TYPING_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
 
 /** Controls that Enter and Space press: a focused one keeps them. */
 const PRESSED_BY_ENTER = 'button, a[href], summary, [role="button"], [role="link"], [role="tab"], [role="checkbox"], [role="switch"]';
+/** Fields pressed rather than typed in, which keep only the keys that press them or move between them. */
+const PRESSED_FIELDS = 'input[type="radio"], input[type="checkbox"]';
 /** Controls the arrow keys move within: a focused one keeps them. */
 const MOVED_BY_ARROWS = '[role="tab"], [role="tablist"], [role="radio"], [role="radiogroup"], [role="slider"]';
 
 /**
  * Whether the stream may act on `key` at all: not while the lightbox, the shell's dialog or one of
- * the page's own dialogs is open, and not when the key goes to a field, an editable element, a
- * menu or a list box. Enter or Space on a focused button or link, and an arrow on a focused tab, are
- * the control's own; every other key still reaches the stream from there.
+ * the page's own dialogs is open, and not when the key goes to a field that is typed in, an editable
+ * element, a menu or a list box. Enter or Space on a focused button or link, Space on a radio button
+ * or a checkbox, and an arrow on a focused tab or radio button, are the control's own; every other key
+ * still reaches the stream from there.
  */
 export function keysAllowed(target: KeyTarget | null, context: GuardContext, key: string): boolean {
   if (context.lightboxOpen || context.dialogOpen || context.modalOpen) return false;
   if (!target) return true;
+  if (target.closest?.(PRESSED_FIELDS)) return key !== ' ' && !key.startsWith('Arrow');
   if (target.tagName && TYPING_TAGS.has(target.tagName.toUpperCase())) return false;
   if (target.isContentEditable) return false;
   if (target.closest?.('[role="menu"], [role="listbox"], [contenteditable="true"]')) return false;
@@ -222,15 +226,13 @@ const HELP_GROUPS: readonly [TriageScope, string][] = [
   ['groups', 'Staging, with groups selected'],
 ];
 
-/**
- * The keys as the `?` overlay lists them, under a heading per scope: each scope's own keys, the
- * keys that share a label and their modifier in one row (`← → ↑ ↓`, `shift+J ↓`). What a scope does
- * not bind falls through to the group's, listed first.
- */
-export const TRIAGE_HELP: readonly { group: string; entries: readonly { keys: string; label: string }[] }[] = HELP_GROUPS.map(([scope, group]) => {
+/** Keys under one heading of the `?` overlay. */
+type KeyHelp = { group: string; entries: readonly { keys: string; label: string }[] };
+
+/** `table` as the `?` overlay lists it under `group`: the keys that share a label and their modifier in one row (`← → ↑ ↓`, `shift+J ↓`). */
+export const keyHelp = (group: string, table: readonly { keys: string; label: string }[]): KeyHelp => {
   const rows: { modifier: string; keys: string[]; label: string }[] = [];
-  for (const entry of TRIAGE_KEYS) {
-    if (entry.scope !== scope) continue;
+  for (const entry of table) {
     const at = entry.keys.lastIndexOf('+') + 1;
     const modifier = entry.keys.slice(0, at), key = entry.keys.slice(at);
     const row = rows.find((each) => each.label === entry.label && each.modifier === modifier);
@@ -238,4 +240,7 @@ export const TRIAGE_HELP: readonly { group: string; entries: readonly { keys: st
     else rows.push({ modifier, keys: [key], label: entry.label });
   }
   return { group, entries: rows.map((row) => ({ keys: row.modifier + row.keys.join(' '), label: row.label })) };
-});
+};
+
+/** The keys under a heading per scope, each scope's own. What a scope does not bind falls through to the group's, listed first. */
+export const TRIAGE_HELP: readonly KeyHelp[] = HELP_GROUPS.map(([scope, group]) => keyHelp(group, TRIAGE_KEYS.filter((entry) => entry.scope === scope)));

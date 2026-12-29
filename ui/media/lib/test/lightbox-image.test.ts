@@ -34,6 +34,12 @@ Deno.test('lightbox photo sources drop the failed rendition ladder for the origi
   );
 });
 
+Deno.test('an animation is shown from its original, which plays; one turned by hand from its renditions', () => {
+  const animation = { path, fullUrl: `/file${path}/thumbnails/1600x1600.avif`, srcSet: `/file${path}/thumbnails/800x800.avif 800w`, mimetype: 'image/gif' };
+  assertEquals(lightboxPhotoSources(animation, 2), { primary: { src: `/file${path}?v=2` } });
+  assertEquals(lightboxPhotoSources({ ...animation, angle: 90 }, 2).primary.src, `/file${path}/thumbnails/1600x1600.avif?v=2`);
+});
+
 Deno.test('lightbox photo sources do not retry an original as its own fallback', () => {
   assertEquals(lightboxPhotoSources({ path, fullUrl: `/file${path}`, srcSet: '' }, 0), {
     primary: { src: `/file${path}` },

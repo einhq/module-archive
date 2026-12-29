@@ -1,21 +1,60 @@
 /**
- * The decisions about a category's duplicate sets, one for its Duplicates and Look-alikes tabs:
- * sets removed or kept apart, off the list at once and run through a serial queue, a bulk run over
- * a whole class with its progress and Stop, and what Z undoes. It outlives the tabs, whose open one
- * says which sets it lists, and the category's page (`held-decisions.ts`). Pure.
+ * The decisions about a category's copies and look-alikes, one list for its Duplicates and
+ * Look-alikes tabs. A decision is drawn at once, in place of what it is about (a row, a group, a
+ * set), and says there what it is doing and what it did. It runs through a serial queue, a bounded
+ * call at a time, and is undone as one. It outlives the tabs, whose open one says which kind it
+ * lists, and the category's page (`held-decisions.ts`). Pure.
  */
-import type { DuplicateResolveResult, DuplicateSeparateResult, DuplicateSet } from '@archive/media/api';
-import type { StagingUndoResult } from '@archive/staging/api';
-import { bulkCommand, countWord, type DuplicateClass, resolveCommand, separateCommand, undoCommands } from './duplicate-sets.ts';
+import type { DuplicateKind, DuplicateResolveResult } from '@archive/media/api';
+import type { StagingReplaceResult, StagingUndoResult } from '@archive/staging/api';
+import { skipWords, undoCommands } from './duplicate-sets.ts';
 
-/** A bulk run: how many files it dropped, how many are left, its journal entries, and whether it was told to stop. */
-export type DuplicateBulk = { tab: DuplicateClass; dropped: number; remaining: number | null; journal: string[]; stopping: boolean };
+/** What a decision is about, does and says. */
+export type DecisionPlan = {
+  /** What it stands in place of: a row's, a group's or a set's id. */
+  id: string;
+  kind: DuplicateKind;
+  /** While it waits and runs: "Removing 33 from Photos from 2019". */
+  doing: string;
+  /** Once done, with the files it dropped: "33 copies removed, kept in Harbour spring". */
+  done: (files: number) => string;
+  /** Its commands, in the order they run. */
+  calls: string[];
+  /** The files they drop in all; 0 when they keep everything. */
+  files: number;
+  /** The commands that undo it, for one that makes no journal entry. */
+  undo?: string[];
+  /** What it leaves may make a set of its own, so the lists are read again after it. */
+  reread?: boolean;
+};
 
-/** What the tabs draw: the run under way, and the keys of the sets decided on, which no list shows. */
-export type DuplicateDecisionState = { bulk: DuplicateBulk | null; hidden: ReadonlySet<string> };
+/** `undoing` until the files are back; a decision undone is no longer one. */
+type DecisionStage = 'waiting' | 'running' | 'done' | 'undoing';
 
-/** The list on screen: its class, whether it holds a set, hidden or not, and how to read it again. */
-type OpenDuplicateList = Pick<DuplicateClass, 'kind' | 'where'> & { has: (key: string) => boolean; reload: () => void };
+/** A decision as its line shows it. */
+export type Decision = {
+  id: string;
+  kind: DuplicateKind;
+  stage: DecisionStage;
+  text: string;
+  /** More of its calls are to come, so it can be stopped between two. */
+  stoppable: boolean;
+  /** It ended before it was through or left some alone, so part of what it is about is still there. */
+  partial: boolean;
+  /** It keeps every file. */
+  keeps: boolean;
+};
+
+/** How far what runs while its list is not on screen has come. */
+type DecisionProgress = { what: string; dropped: number; files: number; stopping: boolean };
+
+export type DuplicateDecisionState = {
+  decisions: ReadonlyMap<string, Decision>;
+  /** What is waiting or running of the kind that no open tab lists. */
+  away: DecisionProgress | null;
+  /** Counts the times the lists on screen no longer hold, so that they are read again. */
+  reads: number;
+};
 
 /** A command the decisions run in their turn, and what follows as it ends. */
 export type DecisionTask<T> = {
@@ -29,8 +68,6 @@ export type DecisionTask<T> = {
 
 /** What the decisions ask of what holds them. */
 export type DuplicateDecisionHost = {
-  /** The path of the category whose files are resolved. */
-  scope: string;
   /** Their serial queue: `enqueue` answers the task's id, `cancel` whether the task had yet to start. */
   queue: { enqueue: <T>(task: DecisionTask<T>) => number; cancel: (id: number) => boolean };
   exec: <T>(command: string) => Promise<T>;
@@ -43,227 +80,281 @@ export type DuplicateDecisionHost = {
 };
 
 export type DuplicateDecisions = {
-  /** Drop a set's files but the one kept: the set's own, or the staged file `keep`. */
-  remove: (set: DuplicateSet, keep?: string) => void;
-  /** Record that a set's files are not the same picture. */
-  keepApart: (set: DuplicateSet) => void;
-  /** Resolve every set of a class of `count` files that resolves unasked, a bounded call at a time; nothing while a run is under way. */
-  startBulk: (tab: DuplicateClass, count: number) => void;
-  /** End the run: at once when its next call has not started, otherwise once that is done. */
-  stopBulk: () => void;
-  /** Undo the last removal of this visit not undone yet. */
-  undoLast: () => void;
-  /** A new visit to the category begins: what was removed before it is no longer `undoLast`'s, only its message's Undo. */
-  newVisit: () => void;
+  /** Do what `plan` says, unless its id has a decision that is not over. */
+  decide: (plan: DecisionPlan) => void;
+  /** Do all of `plans`, each a decision of its own; once they are over, `done` says so of all the files, with one Undo. */
+  decideAll: (plans: DecisionPlan[], done: (files: number) => string) => void;
+  /** Take back the decision about `id`: it is cancelled before its first call, and undone after. */
+  undo: (id: string) => void;
+  /** Take back the last decision about the kind on screen; answers what it was about. */
+  undoLast: () => string | undefined;
+  /** End the decision about `id` once the call in flight is done, keeping what it did. */
+  stop: (id: string) => void;
+  /** Cancel every decision that waits, and stop the one that runs. */
+  stopAll: () => void;
   /** The journal entries `ids` were undone elsewhere, so no undo here is for them. */
   undone: (ids: readonly string[]) => void;
-  /** Say which list is on screen; returns how to say it no longer is. */
-  open: (list: OpenDuplicateList) => () => void;
   /**
-   * A list is being read from its start. Call what it returns once the page is there: the sets
-   * decided before the read are then hidden no longer, since the page has them only if they came back.
+   * The list of `kind` is on screen, read from its start: the decisions about it that are over are
+   * no longer shown. Returns how to say it was left.
    */
-  reading: () => () => void;
+  open: (kind: DuplicateKind) => () => void;
 };
 
-/** A removal: what it is called, its class, the queue's task (0 for a bulk run), and the journal entries its answer named. */
-type Taken = { label: string; tab: Pick<DuplicateClass, 'kind' | 'where'>; queued: number; keys: string[]; journal: string[] };
+/** What a call answers, of those a decision makes: `staging dedupe`, `staging separate` or `staging replace`. */
+type Answer = Partial<Pick<DuplicateResolveResult, 'discarded' | 'journal' | 'skipped'> & Pick<StagingReplaceResult, 'replaced'>>;
 
-export function createDuplicateDecisions({ scope, queue, exec, say, changed, update }: DuplicateDecisionHost): DuplicateDecisions {
-  let bulk: DuplicateBulk | null = null;
-  /** The queue's task of the run's next call. */
-  let bulkTask = 0;
-  /** The sets decided on, by key: whether the decision's command has succeeded. */
-  const decided = new Map<string, boolean>();
-  let taken: Taken[] = [];
-  /** The removals of earlier visits. */
-  let earlier = new Set<Taken>();
-  let list: OpenDuplicateList | null = null;
+type Entry = {
+  plan: DecisionPlan;
+  stage: DecisionStage;
+  /** The queue's tasks of its calls. */
+  tasks: number[];
+  answered: number;
+  dropped: number;
+  journal: string[];
+  skipped: DuplicateResolveResult['skipped'];
+  /** What it was told while a call of its ran. */
+  ending?: 'stop' | 'undo';
+  /** What it says once it is over. */
+  said: string;
+  partial: boolean;
+  /** It is over, or was called off: told to what made several at once, which says for all of them what they did. */
+  settled?: (entry: Entry) => void;
+};
 
-  const publish = () => update({ bulk, hidden: new Set(decided.keys()) });
-  const setBulk = (next: DuplicateBulk | null) => {
-    bulk = next;
+const KIND_WORDS: Record<DuplicateKind, string> = { exact: 'copies', near: 'look-alikes' };
+
+/** What a decision's line says: what it does and how far it has come, or what it did. */
+const textOf = ({ plan, stage, dropped, ending, said }: Entry): string => {
+  if (stage === 'done') return said;
+  if (stage === 'undoing') return `Undoing: ${said}`;
+  const so = stage === 'running' && dropped > 0 ? `: ${dropped.toLocaleString()} so far` : '';
+  return `${plan.doing}${so}${ending === 'stop' ? ', stopping…' : ending === 'undo' ? ', then undoing it…' : ''}`;
+};
+
+export function createDuplicateDecisions({ queue, exec, say, changed, update }: DuplicateDecisionHost): DuplicateDecisions {
+  /** The decisions shown, by what they are about. */
+  const shown = new Map<string, Entry>();
+  /** Those that can still be undone, the last made last: shown or only named by a message. */
+  let made: Entry[] = [];
+  /** Those made since the queue was last idle, whose files are what a run's progress is of. */
+  let run: Entry[] = [];
+  let listed: DuplicateKind | null = null;
+  let reads = 0;
+
+  const active = (entry: Entry) => entry.stage === 'waiting' || entry.stage === 'running';
+  const left = (entry: Entry) => entry.plan.calls.length - entry.answered;
+
+  const publish = () => {
+    if (!run.some(active)) run = [];
+    const away = run.filter((entry) => entry.plan.kind !== listed && entry.plan.files > 0);
+    const kinds = [...new Set(away.map((entry) => KIND_WORDS[entry.plan.kind]))];
+    update({
+      decisions: new Map([...shown].map(([id, entry]) => [id, {
+        id,
+        kind: entry.plan.kind,
+        stage: entry.stage,
+        text: textOf(entry),
+        stoppable: entry.stage === 'running' && left(entry) > 1 && entry.ending === undefined,
+        partial: entry.partial,
+        keeps: entry.plan.files === 0,
+      }])),
+      away: away.some(active)
+        ? {
+          what: kinds.join(' and '),
+          dropped: away.reduce((sum, entry) => sum + entry.dropped, 0),
+          files: away.reduce((sum, entry) => sum + entry.plan.files, 0),
+          stopping: away.every((entry) => !active(entry) || entry.ending !== undefined),
+        }
+        : null,
+      reads,
+    });
+  };
+
+  /** Show it no longer; `stale` when the lists on screen no longer hold. */
+  const hide = (entry: Entry, stale = false) => {
+    if (shown.get(entry.plan.id) === entry) shown.delete(entry.plan.id);
+    if (stale) reads++;
     publish();
   };
-  const hide = (key: string) => {
-    decided.set(key, false);
-    publish();
+  const forget = (entry: Entry) => {
+    made = made.filter((each) => each !== entry);
+    run = run.filter((each) => each !== entry);
   };
-  const show = (keys: readonly string[]) => {
-    for (const key of keys) decided.delete(key);
-    publish();
-  };
-  const forget = (entry: Taken) => {
-    taken = taken.filter((each) => each !== entry);
+  /** Cancel those of its calls that have not started. */
+  const cancelRest = (entry: Entry) => {
+    for (const task of entry.tasks) queue.cancel(task);
   };
 
-  /** Cancelled when it has not run, otherwise its journal entries undone behind it in the queue; once only. */
-  const undo = (entry: Taken) => {
-    if (!taken.includes(entry)) return;
-    forget(entry);
-    if (queue.cancel(entry.queued)) return;
+  const enqueueUndo = (entry: Entry) => {
+    made = made.filter((each) => each !== entry);
+    entry.stage = 'undoing';
+    publish();
     queue.enqueue({
-      label: `Undoing: ${entry.label}`,
+      label: `Undoing: ${entry.plan.doing}`,
       run: async () => {
-        const answers: StagingUndoResult[] = [];
-        for (const line of undoCommands(entry.journal)) answers.push(await exec<StagingUndoResult>(line));
+        const answers: Partial<StagingUndoResult>[] = [];
+        for (const line of entry.plan.undo ?? undoCommands(entry.journal)) answers.push(await exec<Partial<StagingUndoResult>>(line));
         return answers;
       },
       onDone: (answers) => {
-        const failed = answers.flatMap((answer) => answer.failed);
-        show(entry.keys);
-        const listed = list?.kind === entry.tab.kind && list.where === entry.tab.where;
-        if (entry.keys.length === 0 || (listed && entry.keys.some((key) => !list?.has(key)))) list?.reload();
-        say(failed.length > 0 ? `Undone in part: ${failed[0].reason}` : `Undone: ${entry.label}`, undefined, failed.length > 0 ? 'yellow' : undefined);
+        const failed = answers.flatMap((answer) => answer.failed ?? []);
+        hide(entry, true);
+        if (failed.length > 0) say(`Undone in part: ${failed[0].reason}`, undefined, 'yellow');
+        else if (entry.plan.kind !== listed) say(`Undone: ${entry.said}`);
         changed();
       },
-      onFail: (err) => say(`Couldn't undo: ${err.message}`, undefined, 'red'),
-    });
-  };
-
-  const remove = (set: DuplicateSet, keep?: string) => {
-    hide(set.key);
-    const entry: Taken = {
-      label: `Removing ${countWord(set.kind, set.discard.length)}`,
-      tab: { kind: set.kind, where: set.where },
-      queued: 0,
-      keys: [set.key],
-      journal: [],
-    };
-    entry.queued = queue.enqueue({
-      label: entry.label,
-      run: () => exec<DuplicateResolveResult>(resolveCommand(scope, [set.key], keep)),
-      onDone: (answer) => {
-        if (answer.resolved === 0) {
-          forget(entry);
-          show([set.key]);
-          say(`Left as it is: ${answer.skipped[0]?.reason ?? 'it changed'}`, undefined, 'red');
-          return;
-        }
-        decided.set(set.key, true);
-        entry.journal = answer.journal ? [answer.journal] : [];
-        say(`${answer.discarded.toLocaleString()} removed`, entry.journal.length > 0 ? () => undo(entry) : undefined, 'green');
-        changed();
-      },
-      onFail: (err) => {
-        forget(entry);
-        show([set.key]);
-        say(`Couldn't remove the ${set.kind === 'near' ? 'look-alikes' : 'copies'}: ${err.message}`, undefined, 'red');
-      },
-      onCancel: () => show([set.key]),
-    });
-    taken = [...taken, entry];
-  };
-
-  const keepApart = (set: DuplicateSet) => {
-    const command = separateCommand(set);
-    if (!command) return;
-    hide(set.key);
-    queue.enqueue({
-      label: 'Keeping look-alikes apart',
-      run: () => exec<DuplicateSeparateResult>(command),
-      onDone: () => {
-        decided.set(set.key, true);
-        say('Kept apart: not the same picture', () => {
-          queue.enqueue({
-            label: 'Undoing: kept apart',
-            run: () => exec<DuplicateSeparateResult>(`${command} --off`),
-            onDone: () => {
-              show([set.key]);
-              if (list?.kind === set.kind) list.reload();
-              changed();
-            },
-            onFail: (err) => say(`Couldn't undo: ${err.message}`, undefined, 'red'),
-          });
-        }, 'green');
-        changed();
-      },
-      onFail: (err) => {
-        show([set.key]);
-        say(`Couldn't keep them apart: ${err.message}`, undefined, 'red');
+      onFail: (error) => {
+        entry.stage = 'done';
+        made = [...made, entry];
+        publish();
+        say(`Couldn’t undo: ${error.message}`, undefined, 'red');
       },
     });
   };
 
-  /** The run is over: what it dropped is one decision, undone as one. */
-  const endBulk = (run: DuplicateBulk, error?: Error) => {
-    setBulk(null);
-    const entry: Taken = { label: `Removing ${countWord(run.tab.kind, run.dropped)}`, tab: run.tab, queued: 0, keys: [], journal: run.journal };
-    const undoable = run.journal.length > 0;
-    if (undoable) taken = [...taken, entry];
-    say(
-      error ? `Stopped: ${error.message}` : `${countWord(run.tab.kind, run.dropped)} removed`,
-      undoable ? () => undo(entry) : undefined,
-      error ? 'red' : 'green',
-    );
-    list?.reload();
+  const undo = (entry: Entry) => {
+    if (!made.includes(entry)) return;
+    if (entry.stage === 'done') enqueueUndo(entry);
+    else if (entry.stage === 'waiting') {
+      cancelRest(entry);
+      forget(entry);
+      hide(entry);
+      entry.settled?.(entry);
+    } else if (entry.stage === 'running') {
+      entry.ending = 'undo';
+      cancelRest(entry);
+      publish();
+    }
+  };
+
+  const stop = (entry: Entry) => {
+    if (entry.stage !== 'running' || entry.ending) return;
+    entry.ending = 'stop';
+    cancelRest(entry);
+    publish();
+  };
+
+  /** Its last call is done, or failed with `error`: say what it did, and what it left. */
+  const finish = (entry: Entry, error?: Error) => {
+    const { plan, dropped, skipped } = entry;
+    const did = plan.files > 0 ? dropped > 0 : error === undefined;
+    const why = skipped.length > 0 ? skipWords(skipped[0].reason) : undefined;
+    if (!did) {
+      forget(entry);
+      hide(entry, why !== undefined);
+      if (error) say(`${plan.doing} failed: ${error.message}`, undefined, 'red');
+      else if (entry.ending !== 'undo') say(`Nothing removed: ${why ?? skipWords('changed')}`, undefined, 'red');
+      entry.settled?.(entry);
+      return;
+    }
+    const alone = why === undefined
+      ? ''
+      : `. ${skipped.length === 1 ? '1 photo was left as it is' : `${skipped.length.toLocaleString()} photos were left as they are`}: ${why}`;
+    entry.said = `${plan.done(dropped)}${error ? `, then it failed: ${error.message}` : entry.ending === 'stop' ? ', then stopped' : ''}${alone}`;
+    entry.partial = error !== undefined || entry.ending === 'stop' || why !== undefined;
+    entry.stage = 'done';
     changed();
+    if (entry.ending === 'undo') {
+      enqueueUndo(entry);
+      entry.settled?.(entry);
+      return;
+    }
+    if (entry.partial || plan.reread) reads++;
+    publish();
+    if (error) say(entry.said, () => undo(entry), 'red');
+    else if (plan.kind !== listed && !entry.settled) say(entry.said, () => undo(entry), 'green');
+    entry.settled?.(entry);
   };
 
-  /** The next call of the run, from `from`; the run ends when the class is done or it was told to stop. */
-  const bulkStep = (run: DuplicateBulk, from: string | null) => {
-    bulkTask = queue.enqueue({
-      label: `Removing ${run.tab.bulk}: ${run.dropped.toLocaleString()} so far`,
-      run: () => exec<DuplicateResolveResult>(bulkCommand(scope, run.tab, from)),
-      onDone: (answer) => {
-        const next: DuplicateBulk = {
-          ...run,
-          dropped: run.dropped + answer.discarded,
-          remaining: answer.remaining,
-          journal: answer.journal ? [...run.journal, answer.journal] : run.journal,
-          stopping: bulk?.stopping ?? false,
-        };
-        if (!answer.more || next.stopping) {
-          endBulk(next);
-          return;
-        }
-        setBulk(next);
-        bulkStep(next, answer.cursor);
-      },
-      onFail: (err) => endBulk(run, err),
-    });
+  const start = (plan: DecisionPlan, settled?: Entry['settled']): Entry | undefined => {
+    const before = shown.get(plan.id);
+    if (plan.calls.length === 0 || (before && before.stage !== 'done')) return undefined;
+    const entry: Entry = { plan, stage: 'waiting', tasks: [], answered: 0, dropped: 0, journal: [], skipped: [], said: '', partial: false, settled };
+    shown.set(plan.id, entry);
+    made = [...made, entry];
+    run = [...run, entry];
+    for (const command of plan.calls) {
+      entry.tasks.push(queue.enqueue({
+        label: plan.doing,
+        run: () => {
+          entry.stage = 'running';
+          publish();
+          return exec<Answer>(command);
+        },
+        onDone: (answer) => {
+          entry.answered++;
+          entry.dropped += answer.discarded ?? (answer.replaced === undefined ? 0 : 1);
+          entry.skipped.push(...answer.skipped ?? []);
+          if (answer.journal) entry.journal.push(answer.journal);
+          if (left(entry) === 0 || entry.ending) finish(entry);
+          else {
+            publish();
+            changed();
+          }
+        },
+        onFail: (error) => {
+          cancelRest(entry);
+          finish(entry, error);
+        },
+      }));
+    }
+    publish();
+    return entry;
   };
 
   return {
-    remove,
-    keepApart,
-    startBulk: (tab, count) => {
-      if (bulk) return;
-      const run: DuplicateBulk = { tab, dropped: 0, remaining: count, journal: [], stopping: false };
-      setBulk(run);
-      bulkStep(run, null);
+    decide: (plan) => {
+      start(plan);
     },
-    stopBulk: () => {
-      if (!bulk) return;
-      if (queue.cancel(bulkTask)) endBulk(bulk);
-      else setBulk({ ...bulk, stopping: true });
+    decideAll: (plans, done) => {
+      const entries: Entry[] = [];
+      let open = plans.length;
+      const settled = () => {
+        if (--open > 0) return;
+        const over = entries.filter((entry) => entry.stage === 'done');
+        const files = over.reduce((sum, entry) => sum + entry.dropped, 0);
+        if (files > 0) say(done(files), () => over.forEach(undo), 'green');
+      };
+      for (const plan of plans) {
+        const entry = start(plan, settled);
+        if (entry) entries.push(entry);
+        else open--;
+      }
+    },
+    undo: (id) => {
+      const entry = shown.get(id);
+      if (entry) undo(entry);
     },
     undoLast: () => {
-      const last = taken.at(-1);
-      if (last && !earlier.has(last)) undo(last);
+      const last = made.findLast((entry) => entry.plan.kind === listed && shown.get(entry.plan.id) === entry && entry.ending !== 'undo');
+      if (last) undo(last);
+      return last?.plan.id;
     },
-    newVisit: () => {
-      earlier = new Set(taken);
+    stop: (id) => {
+      const entry = shown.get(id);
+      if (entry) stop(entry);
+    },
+    stopAll: () => {
+      for (const entry of [...run].reverse()) entry.stage === 'waiting' ? undo(entry) : stop(entry);
     },
     undone: (ids) => {
-      taken = taken.flatMap((entry) => {
-        if (!entry.journal.some((id) => ids.includes(id))) return [entry];
+      for (const entry of made) {
+        if (entry.stage !== 'done' || !entry.journal.some((id) => ids.includes(id))) continue;
         entry.journal = entry.journal.filter((id) => !ids.includes(id));
-        return entry.journal.length > 0 ? [entry] : [];
-      });
+        if (entry.journal.length > 0) continue;
+        forget(entry);
+        hide(entry);
+      }
     },
-    open: (opened) => {
-      list = opened;
+    open: (kind) => {
+      listed = kind;
+      for (const [id, entry] of shown) if (entry.plan.kind === kind && entry.stage === 'done') shown.delete(id);
+      publish();
       return () => {
-        if (list === opened) list = null;
-      };
-    },
-    reading: () => {
-      const before = [...decided].filter(([, done]) => done).map(([key]) => key);
-      return () => {
-        // One undone and decided on again since is a decision of its own.
-        const gone = before.filter((key) => decided.get(key));
-        if (gone.length > 0) show(gone);
+        if (listed !== kind) return;
+        listed = null;
+        publish();
       };
     },
   };

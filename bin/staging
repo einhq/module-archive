@@ -4,12 +4,14 @@ import { accessOfUser, collectUnknownFlags, isAdmin, parseArgs, reportUnknownFla
 import { resolve } from '@std/path';
 import type {
   DuplicateCounts,
+  DuplicateFolders,
   DuplicateKind,
   DuplicatePage,
   DuplicateRefreshResult,
   DuplicateRepairResult,
   DuplicateResolveResult,
   DuplicateSeparateResult,
+  DuplicateSkip,
   DuplicateWhere,
 } from '@archive/media/api';
 import type {
@@ -30,6 +32,7 @@ import type {
   StagingPromoteResult,
   StagingQueued,
   StagingQueueReport,
+  StagingReplaceResult,
   StagingStatus,
   StagingUndoResult,
 } from '@archive/staging/api';
@@ -43,6 +46,7 @@ import { organizeCategory, queueRun, readOwner, recordFailure } from '@archive/s
 import { categoryAlbumsPath, categoryPath, DEFAULT_CATEGORY, isStagingGroup, parseStagedPath, stagedPlace, stagingRoots } from '@archive/staging/paths';
 import { groupsChangedSince, matchDue, matchGroups, profileIndex, readsEveryAlbum } from '@archive/staging/match';
 import { rejectAlbum } from '@archive/staging/reject';
+import { replacePhoto } from '@archive/staging/replace';
 import { categoryStatuses, stagingStatus } from '@archive/staging/status';
 import { DETECT_MAX, detectFolders } from '@archive/staging/detect';
 import { inboxOf, refreshScope, repairInbox, separate } from '@archive/staging/duplicates';
@@ -60,16 +64,18 @@ import {
   readDuplicatePage,
   readFileSets,
   readGroupSets,
+  readNamedSets,
 } from '@archive/staging/duplicate-read';
+import { readDuplicateFolders } from '@archive/staging/duplicate-folders';
 import { DEDUPE_FILES_MAX, DEDUPE_SETS_MAX, dedupeApply, dedupeGroupScope, dedupeKeys, dedupeScope } from '@archive/staging/dedupe';
 
 /** The subcommands a dry run is for: each then says what it would do and does none of it. */
-const DRY_RUNS = ['init', 'organize', 'promote', 'discard', 'accept', 'dedupe', 'duplicates'];
+const DRY_RUNS = ['init', 'organize', 'promote', 'discard', 'accept', 'dedupe', 'replace', 'duplicates'];
 
 /** Files a `duplicates --refresh` announces per call unless `--limit` says otherwise. */
 const REFRESH_LIMIT = 5_000;
 
-const JOURNAL_ACTIONS: StagingJournalAction[] = ['promote', 'file', 'discard', 'dedupe', 'edit', 'reject'];
+const JOURNAL_ACTIONS: StagingJournalAction[] = ['promote', 'file', 'discard', 'dedupe', 'replace', 'edit', 'reject'];
 
 const currentUsername = (cmd: Command): string => cmd.env.USER || cmd.env.HOME?.split('/').filter(Boolean).pop() || 'admin';
 
@@ -201,6 +207,29 @@ const writeSets = async (cmd: Command, page: DuplicatePage): Promise<void> => {
   if (page.cursor) await cmd.writeLn(`more after --cursor ${page.cursor}`);
 };
 
+/** The copies by folder as text: one line per folder of the library's, then one per set of folders. */
+const writeFolders = async (cmd: Command, { library, inbox, lost }: DuplicateFolders): Promise<void> => {
+  for (const row of library) {
+    await cmd.writeLn(
+      `${row.path}  ${row.files} of ${row.holds} in the library${row.albums.length > 0 ? `: ${row.albums.map((album) => `${album.name} (${album.files})`).join(', ')}` : ''}`,
+    );
+  }
+  for (const row of inbox) {
+    await cmd.writeLn(`${row.keys.length} photo(s) in ${row.files} file(s), to keep in ${row.folders.map((folder) => folder.path).join(', or in ')}`);
+  }
+  if (lost > 0) await cmd.writeLn(`${lost} copies whose original is not where they say: staging duplicates --repair decides them again`);
+};
+
+/** Why `staging dedupe` left a set alone, in words. */
+const SKIP_WORDS: Record<DuplicateSkip, string> = {
+  changed: 'it is not as it was, or has nothing to drop here',
+  'keep-gone': 'its original is gone or changed',
+  'keep-not-writable': 'you may not change the file kept, which would gain from the others',
+  'needs-review': 'it is for a person to look at',
+  'not-in-folder': 'none of its files lies in that folder',
+  'library-stays': 'its library photo stays, so keeping that one drops nothing',
+};
+
 const ACCESS_CHOICES = ['private', 'unshared', 'default'] as const;
 const CONFIDENCES: MatchConfidence[] = ['high', 'medium', 'low'];
 
@@ -208,7 +237,7 @@ const staging = async (cmd: Command): CmdReturn => {
   const subcommand = cmd.args[0];
   if (!subcommand) {
     await cmd.writeError(
-      'usage: staging <init|status|check|detect|category|organize|promote|discard|accept|undo|journal|move|split|regroup|merge|delete|rename|pin|reject|match|dedupe|duplicates|separate> [options]\n',
+      'usage: staging <init|status|check|detect|category|organize|promote|discard|accept|undo|journal|move|split|regroup|merge|delete|rename|pin|reject|match|dedupe|duplicates|separate|replace> [options]\n',
     );
     return 1;
   }
@@ -231,7 +260,10 @@ const staging = async (cmd: Command): CmdReturn => {
       'except',
       'expect',
       'where',
+      'by',
       'keep',
+      'keep-in',
+      'from',
       'at',
       'since',
     ],
@@ -241,6 +273,7 @@ const staging = async (cmd: Command): CmdReturn => {
       'apply',
       'counts',
       'off',
+      'mutual',
       'dry-run',
       'layout-only',
       'create',
@@ -697,9 +730,11 @@ const staging = async (cmd: Command): CmdReturn => {
       const where = whereFlag(flags.where);
       const kind = kindFlag(flags);
       const dryRun = Boolean(flags['dry-run']);
+      const folderFlag = (name: 'keep-in' | 'from'): string | undefined => flags[name] === undefined ? undefined : scopePath(cmd, user, String(flags[name]));
+      const [keepIn, from] = [folderFlag('keep-in'), folderFlag('from')];
       let result: DuplicateResolveResult;
       if (flags.apply) {
-        if (keys.length > 0 || flags.keep !== undefined) throw new Error('--apply resolves every set of the scope; name sets without it');
+        if (keys.length > 0 || flags.keep !== undefined || keepIn || from) throw new Error('--apply resolves every set of the scope; name sets without it');
         result = await dedupeApply(cmd, scope, {
           ...(kind ? { kind } : {}),
           ...(where ? { where } : {}),
@@ -710,7 +745,12 @@ const staging = async (cmd: Command): CmdReturn => {
       } else {
         if (keys.length === 0) throw new Error('staging dedupe needs the sets to resolve (exact:<id> or near:<id>), or --apply');
         if (where || kind || flags.limit !== undefined || flags.cursor) throw new Error('--exact, --near, --where, --limit and --cursor are for --apply');
-        result = await dedupeKeys(cmd, scope, keys, { ...(flags.keep !== undefined ? { keep: String(flags.keep) } : {}), dryRun });
+        result = await dedupeKeys(cmd, scope, keys, {
+          ...(flags.keep !== undefined ? { keep: String(flags.keep) } : {}),
+          ...(keepIn !== undefined ? { keepIn } : {}),
+          ...(from !== undefined ? { from } : {}),
+          dryRun,
+        });
       }
       if (cmd.json) await cmd.writeJSON(result satisfies DuplicateResolveResult);
       else {
@@ -721,17 +761,18 @@ const staging = async (cmd: Command): CmdReturn => {
             (result.remaining !== null ? `; ${result.remaining} left` : '') +
             (result.more ? `; more after --cursor ${result.cursor}` : ''),
         );
-        for (const skip of result.skipped) await cmd.writeLn(`${skip.key}: left alone, ${skip.reason}`);
+        for (const skip of result.skipped) await cmd.writeLn(`${skip.key}: left alone, ${SKIP_WORDS[skip.reason]}`);
       }
       return 0;
     }
 
     // The duplicate findings of staged media, kept by `@archive/staging/duplicates`: read as sets
-    // a page at a time, counted (`--counts`), announced again where they do not hold
-    // (`--refresh`), or checked against where their files are now (`--repair`).
+    // a page at a time or by key, the copies told by folder (`--by folder`), counted (`--counts`),
+    // announced again where they do not hold (`--refresh`), or checked against where their files
+    // are now (`--repair`).
     if (subcommand === 'duplicates') {
-      const modes = [flags.refresh, flags.repair, flags.counts].filter(Boolean).length;
-      if (modes > 1) throw new Error('--refresh, --repair and --counts go one at a time');
+      const modes = [flags.refresh, flags.repair, flags.counts, flags.by !== undefined].filter(Boolean).length;
+      if (modes > 1) throw new Error('--refresh, --repair, --counts and --by go one at a time');
       if (flags['dry-run'] && !flags.refresh) throw new Error('--dry-run is only for --refresh');
       if (flags.repair) {
         const users = await selectedUsers(cmd, flags);
@@ -752,7 +793,17 @@ const staging = async (cmd: Command): CmdReturn => {
         return 0;
       }
       const [user] = await selectedUsers(cmd, flags);
-      const named = (flags._ as unknown[]).map((raw) => scopePath(cmd, user, String(raw)));
+      const raws = (flags._ as unknown[]).map(String);
+      const keys = raws.filter(isSetKey);
+      const named = raws.filter((raw) => !isSetKey(raw)).map((raw) => scopePath(cmd, user, raw));
+      if (keys.length > 0) {
+        if (named.length > 1) throw new Error('staging duplicates takes one category or folder with the sets named');
+        if (modes > 0 || flags.where || kindFlag(flags) || flags.limit !== undefined || flags.cursor) throw new Error('sets named by key are read as they are, without flags');
+        const page = await readNamedSets(cmd, duplicateScope(user, named[0] ?? stagingRoots(user).filesPath), keys);
+        if (cmd.json) await cmd.writeJSON(page satisfies DuplicatePage);
+        else await writeSets(cmd, page);
+        return 0;
+      }
       // Staged files, named one by one, are read for the sets they belong to.
       const found = await nodesAt(cmd.sys.vfs, cmd.access, named);
       if (named.length > 1 || (named.length === 1 && found.get(named[0])?.type === 'file')) {
@@ -813,6 +864,14 @@ const staging = async (cmd: Command): CmdReturn => {
       }
       const where = whereFlag(flags.where);
       const kind = kindFlag(flags);
+      if (flags.by !== undefined) {
+        if (flags.by !== 'folder') throw new Error('--by is folder');
+        if (kind === 'near' || flags.limit !== undefined || flags.cursor) throw new Error('--by folder tells every exact copy of the scope at once');
+        const folders = await readDuplicateFolders(cmd, scope, where);
+        if (cmd.json) await cmd.writeJSON(folders satisfies DuplicateFolders);
+        else await writeFolders(cmd, folders);
+        return 0;
+      }
       const page = await readDuplicatePage(cmd, scope, {
         ...(kind ? { kind } : {}),
         ...(where ? { where } : {}),
@@ -826,15 +885,32 @@ const staging = async (cmd: Command): CmdReturn => {
 
     // A person's word that look-alikes are not the same picture, kept on the staged ones.
     if (subcommand === 'separate') {
-      const [file, ...others] = (flags._ as unknown[]).map((raw) => resolve(cmd.cwd, String(raw)));
-      if (file === undefined || others.length === 0) throw new Error('staging separate needs a file, then the files that are not the same picture as it');
-      for (const path of [file, ...others]) {
+      const files = (flags._ as unknown[]).map((raw) => resolve(cmd.cwd, String(raw)));
+      if (files.length < 2) throw new Error('staging separate needs a file, then the files that are not the same picture as it');
+      for (const path of files) {
         const owner = parseStagedPath(path)?.user;
         if (owner && !canActAs(cmd, owner)) throw new Error(`not your staging: ${path}`);
       }
-      const answer = await separate(cmd, file, others, Boolean(flags.off));
+      const answer = await separate(cmd, files, { undo: Boolean(flags.off), mutual: Boolean(flags.mutual) });
       if (cmd.json) await cmd.writeJSON(answer satisfies DuplicateSeparateResult);
       else await cmd.writeLn(`${answer.pairs} pair(s) ${answer.undone ? 'no longer kept apart' : 'kept apart: not the same picture'}`);
+      return 0;
+    }
+
+    // The better version of a library photo turned up in staging: it takes that one's place, which goes to the caller's own trash.
+    if (subcommand === 'replace') {
+      const paths = (flags._ as unknown[]).map((raw) => resolve(cmd.cwd, String(raw)));
+      if (paths.length !== 2) throw new Error('staging replace takes a library photo, then the staged file to have in its place');
+      const [user] = await selectedUsers(cmd, flags);
+      if (user !== currentUsername(cmd)) throw new Error(`staging replace moves the photo to your own trash: run it as ${user}`);
+      const result = await replacePhoto(cmd, user, paths[0], paths[1], Boolean(flags['dry-run']));
+      if (cmd.json) await cmd.writeJSON(result satisfies StagingReplaceResult);
+      else {
+        await cmd.writeLn(
+          `${result.dryRun ? 'Would put' : 'Put'} ${result.path} in the place of ${result.replaced}${result.journal ? ` (journal ${result.journal})` : ''}` +
+            (result.filled.length > 0 ? `; it ${result.dryRun ? 'would get' : 'got'} from that: ${result.filled.join(', ')}` : ''),
+        );
+      }
       return 0;
     }
 
@@ -872,6 +948,7 @@ staging.spec = {
         'match',
         'dedupe',
         'separate',
+        'replace',
       ],
       type: 'choice' as const,
       choices: [
@@ -898,6 +975,7 @@ staging.spec = {
         'dedupe',
         'duplicates',
         'separate',
+        'replace',
       ],
     },
     {
@@ -905,7 +983,7 @@ staging.spec = {
       type: 'path' as const,
       variadic: true,
       description:
-        `a category's name, or suggested groups by path or slug in the default category of --user, as required; detect takes at most ${DETECT_MAX} folders, of staging or not (by default the folders newly arrived in the default category); organize takes the categories to organize (every one by default); discard also takes staged files and folders; accept takes at most ${ACCEPT_MAX} groups (${ACCEPT_PLAN_MAX} with --dry-run); undo takes at most ${UNDO_MAX} journal entries; move takes what to move, then the folder; regroup takes the group, then the staged files to move into it (at most ${REGROUP_MAX}), or with --new the files alone; merge takes the group to keep, then the groups to fold into it; rename takes the new name after it; reject takes the group, then the library album it does not go into; match takes groups (every group of the user's by default); duplicates takes a category, a folder of staged files (all of them by default), a suggested group, or staged files (at most ${FILE_SETS_MAX}) for the sets they belong to; dedupe takes the sets to resolve (exact:<id> or near:<id>), with a category, a folder in one or a suggested group to drop their files from (the default category by default); separate takes a staged file, then the look-alikes that are not the same picture as it`,
+        `a category's name, or suggested groups by path or slug in the default category of --user, as required; detect takes at most ${DETECT_MAX} folders, of staging or not (by default the folders newly arrived in the default category); organize takes the categories to organize (every one by default); discard also takes staged files and folders; accept takes at most ${ACCEPT_MAX} groups (${ACCEPT_PLAN_MAX} with --dry-run); undo takes at most ${UNDO_MAX} journal entries; move takes what to move, then the folder; regroup takes the group, then the staged files to move into it (at most ${REGROUP_MAX}), or with --new the files alone; merge takes the group to keep, then the groups to fold into it; rename takes the new name after it; reject takes the group, then the library album it does not go into; match takes groups (every group of the user's by default); duplicates takes a category, a folder of staged files (all of them by default), a suggested group, staged files (at most ${FILE_SETS_MAX}) for the sets they belong to, or sets by key (at most ${DUPLICATE_PAGE_MAX}); dedupe takes the sets to resolve (exact:<id> or near:<id>), with a category, a folder in one or a suggested group to drop their files from (the default category by default); separate takes a staged file, then the look-alikes that are not the same picture as it; replace takes a library photo, then the staged file to have in its place`,
     },
   ],
   flags: [
@@ -983,7 +1061,23 @@ staging.spec = {
       type: 'string' as const,
       description: `duplicates, dedupe --apply: only copies or look-alikes of library photos (library), or of files within the inbox (inbox); both, in that order, by default`,
     },
-    { name: 'keep', type: 'string' as const, description: 'dedupe: keep this staged file (its id) of the one set named, instead of the one the rules keep' },
+    {
+      name: 'by',
+      type: 'string' as const,
+      description:
+        'duplicates: `folder` tells every exact copy of the scope by the folders it lies in, those of library photos and those within the inbox apart, with the sets by key',
+    },
+    {
+      name: 'keep',
+      type: 'string' as const,
+      description: 'dedupe: keep this file (its id) of the one set named, instead of the one the rules keep: a staged one, or of look-alikes one in the library too',
+    },
+    {
+      name: 'keep-in',
+      type: 'path' as const,
+      description: 'dedupe: of each set of copies named, keep the file that lies directly in this folder; a set with none there is left alone',
+    },
+    { name: 'from', type: 'path' as const, description: 'dedupe: drop only the files of the sets named that lie directly in this folder' },
     {
       name: 'apply',
       writes: true,
@@ -996,6 +1090,7 @@ staging.spec = {
       type: 'bool' as const,
       description: 'pin: unpin, so the organizer manages the group again; separate: no longer keep the files apart',
     },
+    { name: 'mutual', type: 'bool' as const, description: 'separate: no two of the files named are the same picture, not only the first and each other one' },
     { name: 'exact', type: 'bool' as const, description: 'duplicates, dedupe --apply: only byte copies' },
     { name: 'near', type: 'bool' as const, description: 'duplicates, dedupe --apply: only look-alikes: the same picture in other bytes' },
     { name: 'loose-batch', type: 'string' as const, description: "init: the default category's folder that loose entries of files/ move into (default unsorted)" },
@@ -1041,7 +1136,11 @@ staging.spec = {
     'staging move /home/anna/staging/files/inbox/box-3 /home/anna/staging/files/scans',
     'staging duplicates inbox --where library --limit 30',
     'staging duplicates --counts',
+    'staging duplicates inbox --by folder',
+    'staging duplicates inbox exact:01JA2B3C4D5E6F7G8H9J0K1M2N near:01JA2B3C4D5E6F7G8H9J0K1M2P',
     'staging dedupe inbox exact:01JA2B3C4D5E6F7G8H9J0K1M2N',
+    "staging dedupe inbox exact:01JA2B3C4D5E6F7G8H9J0K1M2N --keep-in '/home/anna/staging/files/inbox/takeout/Lake weekend'",
+    'staging dedupe inbox exact:01JA2B3C4D5E6F7G8H9J0K1M2N --from /home/anna/staging/files/inbox/old-phone/DCIM/Camera',
     'staging dedupe inbox --apply --where library',
     'staging duplicates --refresh --user anna --dry-run',
     'staging duplicates --repair --all',
@@ -1051,9 +1150,12 @@ staging.spec = {
     'staging dedupe inbox near:01JA2B3C4D5E6F7G8H9J0K1M2N --keep 01JA2B3C4D5E6F7G8H9J0K1M2P',
     'staging dedupe inbox --apply --near --where library',
     'staging separate /home/anna/staging/files/inbox/IMG_0001.jpg /home/anna/staging/files/inbox/IMG_0002.jpg',
+    'staging separate --mutual /home/anna/staging/files/inbox/IMG_0001.jpg /home/anna/staging/files/inbox/IMG_0002.jpg /home/anna/staging/files/inbox/IMG_0003.jpg',
+    'staging replace /archive/albums/Lake_Trip_2019/IMG_0001-small.jpg /home/anna/staging/files/inbox/IMG_0001.jpg --dry-run',
+    'staging replace /archive/albums/Lake_Trip_2019/IMG_0001-small.jpg /home/anna/staging/files/inbox/IMG_0001.jpg',
   ],
   returns:
-    'promote: StagingPromoteResult; discard: StagingDiscardResult; accept: StagingAcceptResult; undo: StagingUndoResult; journal: StagingJournalPage; move: StagingMoveResult; split, regroup, merge, delete, rename, pin, reject: StagingEditResult; match: StagingMatchResult; organize: StagingOrganizeReport, with --queue StagingQueueReport; init: StagingInitAnswer; status: StagingStatus; check: StagingCheckAnswer; detect: StagingDetectAnswer; category: StagingCategoryAnswer; duplicates: DuplicatePage; duplicates --counts: DuplicateCounts; dedupe: DuplicateResolveResult; separate: DuplicateSeparateResult; duplicates --refresh: DuplicateRefreshResult; duplicates --repair: DuplicateRepairResult',
+    'promote: StagingPromoteResult; discard: StagingDiscardResult; accept: StagingAcceptResult; undo: StagingUndoResult; journal: StagingJournalPage; move: StagingMoveResult; split, regroup, merge, delete, rename, pin, reject: StagingEditResult; match: StagingMatchResult; organize: StagingOrganizeReport, with --queue StagingQueueReport; init: StagingInitAnswer; status: StagingStatus; check: StagingCheckAnswer; detect: StagingDetectAnswer; category: StagingCategoryAnswer; duplicates: DuplicatePage; duplicates --counts: DuplicateCounts; duplicates --by folder: DuplicateFolders; dedupe: DuplicateResolveResult; separate: DuplicateSeparateResult; replace: StagingReplaceResult; duplicates --refresh: DuplicateRefreshResult; duplicates --repair: DuplicateRepairResult',
 };
 
 export default staging;

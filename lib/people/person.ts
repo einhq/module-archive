@@ -23,7 +23,8 @@
 
 import { fileOfSpeaker, longestTurn, type Span } from '@archive/media/speakers';
 import { PEOPLE_ROOT } from '@archive/paths';
-import { moveSources, readSources, SOURCES_DIR } from '@archive/sources';
+import { freeName, moveSources, readSources, SOURCES_DIR, takenNames } from '@archive/sources';
+import { PERSON_FILES_DIR } from '@archive/people/files';
 import type { AttrCondition, Command, NodeAggregateQuery } from '@ein/client';
 import { ADMIN_ACCESS, unlistedRoots } from '@ein/client';
 import { HOMES_PATH, USER_TRASH_DIR } from '@ein/paths';
@@ -176,7 +177,7 @@ const VOICE_HOLDINGS: AttrCondition[] = [{ ref: 'embeddingType', op: 'eq', value
  * entries in another, as each one named costs the aggregate a walk. Read with administrative
  * access, as the unlisted trees are: leaving rows out of a count reveals nothing.
  */
-const trashRoots = async (vfs: Vfs): Promise<string[]> => {
+export const trashRoots = async (vfs: Vfs): Promise<string[]> => {
   const homes = await vfs.children(ADMIN_ACCESS, HOMES_PATH).catch(() => []);
   const links = await vfs.getChildLinksByIds(ADMIN_ACCESS, homes.map((home) => home.node.id));
   return homes.filter((home) => links.get(home.node.id)?.some((link) => link.name === USER_TRASH_DIR)).map((home) => `${HOMES_PATH}/${home.name}/${USER_TRASH_DIR}`);
@@ -586,7 +587,7 @@ const nameUnderLock = async (
   return { id: node.id, path, slug };
 };
 
-const EXPECTED_CHILDREN = new Set([EVENTS_DIR, PARENTS_DIR, CHILDREN_DIR, PARTNERS_DIR, SOURCES_DIR, 'homes', 'measurements', 'comments', 'coverPhoto']);
+const EXPECTED_CHILDREN = new Set([EVENTS_DIR, PARENTS_DIR, CHILDREN_DIR, PARTNERS_DIR, SOURCES_DIR, PERSON_FILES_DIR, 'homes', 'measurements', 'comments', 'coverPhoto']);
 
 type MergeOptions = {
   dryRun?: boolean;
@@ -610,6 +611,8 @@ export type MergeReport = {
   links: number;
   /** Links to the files the source person was read from, moved to the destination's `sources/`. */
   sources: number;
+  /** Files and folders kept with the source person, moved to the destination's `files/`. */
+  files: number;
   /** Images that end up showing the surviving person twice — reported, not fixed. */
   conflicts: number;
   /**
@@ -622,6 +625,26 @@ export type MergeReport = {
   skippedChildren: string[];
   deleted: boolean;
   dryRun: boolean;
+};
+
+/**
+ * Move what is in `from`'s `files/` to `to`'s, each under its own name or the first free one.
+ * Returns how many files and folders that is; `dryRun` only counts them.
+ */
+const moveFiles = async (vfs: Vfs, access: Access, from: string, to: string, dryRun: boolean): Promise<number> => {
+  const src = `${from}/${PERSON_FILES_DIR}`;
+  const dst = `${to}/${PERSON_FILES_DIR}`;
+  if (!await vfs.exists(access, src)) return 0;
+  const entries = await vfs.children(access, src, { follow: false });
+  if (dryRun || entries.length === 0) return entries.length;
+  await ensureDir(vfs, access, dst);
+  const taken = await takenNames(vfs, access, dst);
+  for (const { name } of entries) {
+    const free = freeName(name, taken);
+    taken.add(free);
+    await vfs.rename(access, src, name, dst, free, { failIfExists: true });
+  }
+  return entries.length;
 };
 
 /**
@@ -683,6 +706,7 @@ const mergeUnderLock = async (
     relations: 0,
     links: 0,
     sources: 0,
+    files: 0,
     conflicts: 0,
     beforeBirth: [],
     born: typeof dst.attrs.born === 'string' ? dst.attrs.born : null,
@@ -743,6 +767,9 @@ const mergeUnderLock = async (
   // --- sources: the files that describe the source person describe the destination ---
   if (dryRun) report.sources = (await readSources(vfs, access, srcPath)).length;
   else report.sources = await moveSources(vfs, access, srcPath, dstPath);
+
+  // --- files: what is kept with the source person is kept with the destination ---
+  report.files = await moveFiles(vfs, access, srcPath, dstPath, dryRun);
 
   // --- relations ---
   const RELATION_DIRS = [

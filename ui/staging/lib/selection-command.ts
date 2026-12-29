@@ -12,8 +12,11 @@ import type { SectionSelection } from '@ein/ui/lib';
 import * as commands from './decision-commands.ts';
 import { foldedByFront, type StackMember, withFolded } from './group-stacks.ts';
 
+/** What decisions are made on, as the queue knows it: its name in the list, its path, and how many pictures it counts for. */
+export type DecisionRow = { name: string; path: string; memberCount?: number };
+
 /** A suggested group as a command names it, and as a run counts it. */
-export type GroupRef = { name: string; path: string; title: string; memberCount?: number; staging: { memberKey: string } };
+export type GroupRef = DecisionRow & { title: string; staging: { memberKey: string } };
 
 /** Groups each `staging promote`, `discard` and `accept` names at most: `staging accept`'s cap. */
 const GROUPS_PER_COMMAND = 20;
@@ -40,7 +43,7 @@ export type SelectionParts<G extends GroupRef = GroupRef> = {
  * One call of a run: its command, the groups it decides whole, the groups it changes in part, how
  * many groups it decides (whole or but for some pictures) and how many pictures it moves.
  */
-export type Chunk = { command: string; groups: GroupRef[]; touched: GroupRef[]; decides: number; files: number };
+export type Chunk = { command: string; groups: DecisionRow[]; touched: DecisionRow[]; decides: number; files: number };
 
 const chunks = <T>(list: readonly T[], size: number): T[][] => {
   const out: T[][] = [];

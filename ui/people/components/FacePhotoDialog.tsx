@@ -2,10 +2,9 @@ import { ActionIcon, Badge, Box, Center, Group, Image, Tooltip } from '@mantine/
 import { useHotkeys } from '@mantine/hooks';
 import { type RefObject, useRef, useState } from 'react';
 import { Dialog, TablerIcon } from '@ein/ui/components';
-import { usePhone } from '@ein/ui/hooks';
+import { useContentRect, usePhone } from '@ein/ui/hooks';
 import { displayDims, gridUrl, lightboxRoute, mediaItemFrom, posterUrl } from '@ein/ui/lib';
 import type { PersonFace } from '../hooks/usePersonFaces.ts';
-import { useContentRect } from '../../media/hooks/useContentRect.ts';
 import { useMediaDetails } from '../../media/hooks/useMediaDetails.ts';
 import { formatTaken } from '../../media/lib/capture-time.ts';
 

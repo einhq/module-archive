@@ -1,0 +1,30 @@
+/* The chapters' starts while they are edited: a lane of marks over the timeline, to drag. */
+.mrx-video-marks {
+  position: relative;
+  height: 16px;
+  margin-top: 4px;
+}
+
+.mrx-video-mark {
+  position: absolute;
+  bottom: 0;
+  width: 14px;
+  height: 14px;
+  margin-left: -7px;
+  padding: 0;
+  border: 0;
+  background: white;
+  clip-path: polygon(0 0, 100% 0, 100% 45%, 50% 100%, 0 45%);
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.mrx-video-bar[data-compact] .mrx-video-marks {
+  height: 24px;
+}
+
+.mrx-video-bar[data-compact] .mrx-video-mark {
+  width: 22px;
+  height: 22px;
+  margin-left: -11px;
+}

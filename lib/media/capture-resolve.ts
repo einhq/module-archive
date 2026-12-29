@@ -69,7 +69,7 @@ export type CaptureDateParts = {
  * Appended at extraction time, it would also leak `+00:00` into an attr every range query
  * compares as bytes.
  */
-const partsToWallClock = (parts: CaptureDateParts): string =>
+export const partsToWallClock = (parts: CaptureDateParts): string =>
   `${parts.year}-${parts.month}-${parts.day}` +
   `T${parts.hour}:${parts.minute}:${parts.second ?? '00'}`;
 
@@ -329,6 +329,9 @@ export const resolveTime = (sources: TimeSources): ResolvedTime | null => {
 
   return null;
 };
+
+/** Whether `takenAt` says all that the typed time `typed` does, each being as precise as it is long: a camera's 2019-06-14T10:12:33 says all of a typed 2019-06. */
+export const saysAllOf = (takenAt: string | null | undefined, typed: string): boolean => takenAt?.startsWith(typed) === true;
 
 /**
  * A wall clock a person stated (an XMP date) as the pair of attrs: with its own offset as it is; a

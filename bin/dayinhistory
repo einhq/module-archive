@@ -22,7 +22,7 @@ const count = (raw: string | undefined, fallback: number): number | undefined =>
 
 const dayinhistory = async (cmd: Command): CmdReturn => {
   const unknown: string[] = [];
-  const flags = parseArgs(cmd.args, { string: ['years', 'per-year'], unknown: collectUnknownFlags(unknown) });
+  const flags = parseArgs(cmd.args, { string: ['years', 'per-year'], boolean: ['captions'], unknown: collectUnknownFlags(unknown) });
 
   if (await reportUnknownFlags(cmd, unknown)) return 1;
 
@@ -40,7 +40,7 @@ const dayinhistory = async (cmd: Command): CmdReturn => {
     return 1;
   }
 
-  const day = await onThisDay(cmd, { monthDay, years, perYear });
+  const day = await onThisDay(cmd, { monthDay, years, perYear, captions: flags.captions });
 
   if (cmd.json) {
     await cmd.writeJSON(day satisfies DayInHistory);
@@ -53,7 +53,10 @@ const dayinhistory = async (cmd: Command): CmdReturn => {
   }
   for (const { year, items } of day.years) {
     await cmd.writeLn(`${year}:`);
-    for (const item of items) await cmd.writeLn(`  ${item.takenAt ?? item.takenAtUtc}  ${item.path}`);
+    for (const item of items) {
+      const caption = [item.album?.name, item.description].filter(Boolean).join(': ');
+      await cmd.writeLn(`  ${item.takenAt ?? item.takenAtUtc}  ${item.path}${caption ? `  ${caption}` : ''}`);
+    }
   }
   return 0;
 };
@@ -68,11 +71,13 @@ dayinhistory.spec = {
   flags: [
     { name: 'years', type: 'string' as const, description: `years with media to collect, newest first, or all of them (default ${DEFAULT_YEARS})` },
     { name: 'per-year', type: 'number' as const, description: `media kept per year, earliest first (default ${DEFAULT_PER_YEAR})` },
+    { name: 'captions', type: 'bool' as const, description: "say each one's description and the album it is in" },
   ],
   examples: [
     'dayinhistory',
     'dayinhistory 06-21 --years 20 --per-year 1',
     'dayinhistory --years all --per-year 1',
+    'dayinhistory 06-21 --captions',
   ],
   returns: 'monthDay, and the years that have media taken on that day, newest first, each with its first media.',
 };

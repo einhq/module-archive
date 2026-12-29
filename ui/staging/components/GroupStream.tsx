@@ -62,7 +62,7 @@ import { inLane, isLaneGroup, laneCounts, LANES, shownLane, type StagingLane } f
 import { fileCount, foldedByFront, hasStack, type StackMember, withFolded } from '../lib/group-stacks.ts';
 import { type PartSection, stepPart } from '../lib/part-sections.ts';
 import { nextAfterDecision, stepFrom, streamOrder } from '../lib/stream-order.ts';
-import { TRIAGE_HELP, type TriageAction, type TriageScope } from '../lib/triage-keys.ts';
+import { matchTriageKey, TRIAGE_HELP, type TriageAction, type TriageScope } from '../lib/triage-keys.ts';
 import { type StreamGeometry, streamHits } from '../lib/lasso-hits.ts';
 import {
   acceptChunks,
@@ -80,9 +80,9 @@ import {
 import type { BulkSpec } from '../lib/bulk-run.ts';
 import type { Decision, OpenStream } from '../lib/group-decisions.ts';
 import { type GroupDecisionsHandle, useGroupDecisionState } from '../hooks/useGroupDecisions.ts';
-import { useTriageKeys } from '../hooks/useTriageKeys.ts';
+import { usePageKeys } from '../hooks/usePageKeys.ts';
 import { BulkConfirmDialog } from './BulkConfirmDialog.tsx';
-import { CompareDialog } from './CompareDialog.tsx';
+import { CopiesDialog } from './CopiesDialog.tsx';
 import { duplicateBadge } from './DuplicateBadge.tsx';
 import { DeleteGroupDialog } from './DeleteGroupDialog.tsx';
 import { GroupSelectionBar } from './GroupSelectionBar.tsx';
@@ -90,7 +90,7 @@ import { DiscardGroupDialog } from './DiscardGroupDialog.tsx';
 import { GroupPickerDialog } from './GroupPickerDialog.tsx';
 import type { GroupActions, GroupDrop, GroupFailure, GroupSelected } from './GroupHeader.tsx';
 import { closedSectionEstimate, closedSectionHeight, gridEstimate, GroupSection, type PartMatch, SECTION_INSET, SECTION_METRICS } from './GroupSection.tsx';
-import { type AlbumSetup, type AlbumStart, finishAlbum } from '../../media/hooks/useAlbumDraft.ts';
+import { type AlbumSetup, type AlbumStart, finishMade } from '../../media/hooks/useAlbumDraft.ts';
 import { daysOf } from '../../media/lib/album-details.ts';
 import { CreateAlbumDialog } from './CreateAlbumDialog.tsx';
 import { AddToExistingDialog } from './AddToExistingDialog.tsx';
@@ -144,9 +144,6 @@ const PART_MARGIN = 8;
 
 /** The name a new album of the group is offered, or made under unasked: the proposed one, else the group's, without the dates it ends with. */
 const suggestedTitle = (row: GroupRow, proposal: Proposal): string => cardTitle(proposal.action === 'new' ? proposal.title : row.title);
-
-/** Set the rest of the album a decision made at `path`; answers whether that leaves the decision to undo, which finds no pictures hidden from the reader. */
-const finishMade = async (setup: AlbumSetup, path: string | undefined): Promise<boolean> => path === undefined || !(await finishAlbum(setup, path)).gone;
 
 /** Two groups merge only when neither is a lane's. */
 const mergeable = (a: GroupRow, b: GroupRow): boolean => !isLaneGroup(a) && !isLaneGroup(b);
@@ -744,20 +741,15 @@ export function GroupStream({ category, decisions, onChanged, onShowFiles, still
     }
     const count = partsCount(what);
     let made: AlbumTarget | undefined;
-    const madeBy = (answer: unknown) => {
-      const { album } = answer as StagingPromoteResult;
-      if (album) made = { path: album.path, title: album.title };
-      return made;
-    };
     startRun({
       verb: 'Filing',
       label: `Filing ${selectionWords(count)} in a new album “${title}”`,
       chunks: [start.first],
-      then: (answer) => {
-        const album = madeBy(answer);
-        return album ? fileChunks(start.rest, album.path) : [];
+      answered: (answer) => {
+        const { album } = answer as StagingPromoteResult;
+        if (album) made ??= { path: album.path, title: album.title };
       },
-      partly: madeBy,
+      then: () => made ? fileChunks(start.rest, made.path) : [],
       ...(setup.finish ? { last: () => finishMade(setup, made?.path) } : {}),
       total: count,
       done: (tally) => `${photos(tally.files)} filed in “${made?.title ?? title}”`,
@@ -806,9 +798,9 @@ export function GroupStream({ category, decisions, onChanged, onShowFiles, still
   const [dating, setDating] = useState<{ row: GroupRow; items: MediaItem[] } | null>(null);
   /** The pictures whose camera is being said, of which group. */
   const [choosingCamera, setChoosingCamera] = useState<{ row: GroupRow; paths: string[] } | null>(null);
-  // A picture's exact copies, which join no group: a badge on its tile, which compares them.
+  // A picture's exact copies, which join no group: a badge on its tile, which says where they lie and chooses the one to keep.
   const duplicates = useFileDuplicates(0);
-  const [comparing, setComparing] = useState<DuplicateSet | null>(null);
+  const [choosingCopy, setChoosingCopy] = useState<DuplicateSet | null>(null);
   const rereadDuplicates = duplicates.reread;
   const setActions = useSetActions(
     category.path,
@@ -820,13 +812,13 @@ export function GroupStream({ category, decisions, onChanged, onShowFiles, still
   const { badge: duplicateOf, setOf: duplicateSetOf } = duplicates;
   const renderDuplicate = useCallback((item: MediaItem) => {
     const badge = duplicateOf(item);
-    return badge ? duplicateBadge(badge, () => setComparing(duplicateSetOf(item.path) ?? null)) : null;
+    return badge ? duplicateBadge(badge, () => setChoosingCopy(duplicateSetOf(item.path) ?? null)) : null;
   }, [duplicateOf, duplicateSetOf]);
 
   const modalOpen = useRef<boolean>(false);
   modalOpen.current = creating !== null || suggestingRow !== null || discarding !== null || deleting !== null || moving !== null || dating !== null ||
     choosingCamera !== null ||
-    bulkCreating !== null || bulkPicking !== null || bulkDiscarding !== null || accepting !== null || comparing !== null;
+    bulkCreating !== null || bulkPicking !== null || bulkDiscarding !== null || accepting !== null || choosingCopy !== null;
 
   /**
    * T: set the time of `files` of the group, or of every picture in it, those folded under a stack's
@@ -1216,7 +1208,7 @@ export function GroupStream({ category, decisions, onChanged, onShowFiles, still
     toCandidate,
   ]);
 
-  useTriageKeys(!phone, scope, act, modalOpen);
+  usePageKeys(!phone, (event) => matchTriageKey(event, scope)?.action, act, modalOpen);
 
   // Dragging: a selected picture carries the selection, which drops on group headers. What a drag carries is kept beside it, so the drop acts on that
   // selection as it was.
@@ -1593,11 +1585,12 @@ export function GroupStream({ category, decisions, onChanged, onShowFiles, still
       {/* What was just done, and what is next, for a screen reader. */}
       <VisuallyHidden aria-live='polite'>{announce}</VisuallyHidden>
 
-      <CompareDialog
-        set={comparing}
-        onClose={() => setComparing(null)}
+      <CopiesDialog
+        category={category}
+        set={choosingCopy}
+        onClose={() => setChoosingCopy(null)}
         onResolve={(set, keep) => {
-          setComparing(null);
+          setChoosingCopy(null);
           void setActions.resolve(set, keep);
         }}
       />

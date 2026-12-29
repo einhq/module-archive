@@ -4,7 +4,7 @@ import { shq } from '@ein/ui/lib';
 import { closeLightboxWithoutReturn, currentMediaItem, execCommand, mediaRestored, notify } from '@ein/ui/signals';
 import { useCallback } from 'react';
 import { mediaMoved } from '../../media/signals/album.ts';
-import { droppedPaths, resolveCommand } from '../lib/duplicate-sets.ts';
+import { countWord, droppedPaths, resolveCommands, skipWords } from '../lib/duplicate-sets.ts';
 
 /**
  * Resolves a set of exact copies in the category at `category`, keeping any staged file of it
@@ -16,9 +16,10 @@ export function useSetActions(category: string, changed: () => void): {
 } {
   const resolve = useCallback(async (set: DuplicateSet, keep: string) => {
     try {
-      const answer = await execCommand<DuplicateResolveResult>(resolveCommand(category, [set.key], keep === set.keep ? undefined : keep));
+      const [command] = resolveCommands(category, [set.key], keep === set.keep ? '' : `--keep ${shq(keep)}`);
+      const answer = await execCommand<DuplicateResolveResult>(command);
       if (answer.resolved === 0) {
-        notify({ message: `Left as it is: ${answer.skipped[0]?.reason ?? 'it changed'}`, color: 'red' });
+        notify({ message: `Nothing removed: ${skipWords(answer.skipped[0]?.reason ?? 'changed')}`, color: 'red' });
         changed();
         return;
       }
@@ -28,7 +29,7 @@ export function useSetActions(category: string, changed: () => void): {
       changed();
       const journal = answer.journal;
       notify({
-        message: `${answer.discarded.toLocaleString()} removed`,
+        message: `${countWord(set.kind, answer.discarded)} removed`,
         color: 'green',
         action: journal
           ? {
@@ -46,7 +47,7 @@ export function useSetActions(category: string, changed: () => void): {
           : undefined,
       });
     } catch (err) {
-      notify({ message: `Couldn't remove the duplicates: ${err instanceof Error ? err.message : String(err)}`, color: 'red' });
+      notify({ message: `Couldn't remove the copies: ${err instanceof Error ? err.message : String(err)}`, color: 'red' });
     }
   }, [category, changed]);
 

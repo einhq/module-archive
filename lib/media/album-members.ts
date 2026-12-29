@@ -168,6 +168,30 @@ export const albumsHolding = async (cmd: Command, paths: string[], albums: Reado
   return holding;
 };
 
+/**
+ * The album to name each of the files at `paths` by, among those the caller reads: the one it lies
+ * in, or else the first by path that links it. One in no album is left out. Each directory is read once.
+ */
+export const albumOfEach = async (cmd: Command, paths: string[]): Promise<Map<string, { path: string; name: string }>> => {
+  const wanted = [...new Set(paths)];
+  const links = (await cmd.sys.vfs.findLinks(cmd.access, wanted, Number.MAX_SAFE_INTEGER)).map((link) => link.absPath);
+  const albums = new Map<string, string>();
+  const candidates = new Set([...wanted, ...links].map((path) => dirname(path)).flatMap((dir) => basename(dir) === FILES_DIR_NAME ? [dir, dirname(dir)] : [dir]));
+  await Promise.all([...candidates].map(async (dir) => {
+    const node = await cmd.sys.vfs.get<{ name?: string }>(cmd.access, dir).catch(() => null);
+    if (node?.type === NODE_TYPE_ALBUM) albums.set(dir, node.attrs.name || basename(dir));
+  }));
+
+  const holding = await albumsHolding(cmd, wanted, new Set(albums.keys()));
+  const named = new Map<string, { path: string; name: string }>();
+  for (const [path, held] of holding) {
+    const own = albumOfDir(dirname(path), held);
+    const album = own ?? [...held].sort()[0];
+    named.set(path, { path: album, name: albums.get(album)! });
+  }
+  return named;
+};
+
 /** The members the album shows: a stack's front, never the photos folded under it. */
 export const visibleMembers = (members: AlbumMember[]): AlbumMember[] => members.filter((member) => !member.front);
 

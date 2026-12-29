@@ -2,7 +2,7 @@ import { ActionIcon, Box, Button, Group, Loader, Text, Tooltip } from '@mantine/
 import { useHotkeys } from '@mantine/hooks';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
-import type { DayInHistory } from '@archive/media/api';
+import type { DatedMedia, DayInHistory } from '@archive/media/api';
 import { PageLoader, TablerIcon } from '@ein/ui/components';
 import { useCommand, useShortcutHelp, useSurface, useWakeLock } from '@ein/ui/hooks';
 import { mediaItemFrom, posterUrl } from '@ein/ui/lib';
@@ -10,11 +10,14 @@ import { type MediaItem, openMediaAt } from '@ein/ui/signals';
 import '../components/memories.css';
 import { aheadImage } from '../media/lib/ahead-image.ts';
 import { yearsAgo } from '../components/MemoryRings.tsx';
+import { StoryVideo } from '../components/StoryVideo.tsx';
 
 export const handle = { fullBleed: true };
 
 /** How long one picture stays. */
 const SLIDE_SECONDS = 5;
+/** The most of a video the story plays before it goes on. */
+const VIDEO_SECONDS = 30;
 /** Pictures a year can bring to the story. */
 const PER_YEAR = 24;
 /** Longer than the cross-fade (twice `--mrx-dur-slow`), after which the old picture goes. */
@@ -28,14 +31,34 @@ const slideSource = (item: MediaItem): { src: string; srcSet?: string } => ({
   srcSet: item.srcSet || undefined,
 });
 
-/** A picture on screen, and whether it has loaded (it fades in, and starts moving, once it has). */
-type Layer = { key: string; src: string; srcSet?: string; variant: 'a' | 'b'; loaded: boolean };
+/**
+ * A picture or a video (`video` is its file, `src` its still) on screen, and whether it has loaded
+ * (it fades in, and starts moving, once it has).
+ */
+type Layer = { key: string; src: string; srcSet?: string; video?: string; variant: 'a' | 'b'; loaded: boolean };
+
+/** What the story says of a picture: its description, and the album it is in. */
+function StoryCaption({ media }: { media: DatedMedia }) {
+  if (!media.description && !media.album) return null;
+  return (
+    <Box className='mrx-story-caption'>
+      {media.description && <Text c='white' lineClamp={3}>{media.description}</Text>}
+      {media.album && (
+        <Group gap={6} wrap='nowrap' c='gray.3'>
+          <TablerIcon name='album' size={16} />
+          <Text size='sm' truncate>{media.album.name}</Text>
+        </Group>
+      )}
+    </Box>
+  );
+}
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
 /**
  * One calendar day across the years, as a story: each year's pictures in turn, newest year first,
- * a bar per picture filling as it shows. A tap on the left third steps back, anywhere else on, a
+ * a bar per picture filling as it shows, its description and album under it. A video plays, with
+ * its sound, for its first `VIDEO_SECONDS`; one this browser cannot play shows its still. A tap on the left third steps back, anywhere else on, a
  * held press pauses; the arrows and space do the same from a keyboard. Opened full screen from the
  * memory rings (`?year=` says which year to start at); Back or Escape closes it.
  */
@@ -43,13 +66,18 @@ export default function MemoriesPage() {
   const { day = '' } = useParams();
   const [searchParams] = useSearchParams();
   const surface = useSurface();
-  const { data, loading } = useCommand<DayInHistory>(`dayinhistory ${day} --years all --per-year ${PER_YEAR}`);
+  const { data, loading } = useCommand<DayInHistory>(`dayinhistory ${day} --years all --per-year ${PER_YEAR} --captions`);
 
   const years = useMemo(() => (data?.years ?? []).filter((year) => year.items.length > 0), [data]);
   const startYear = Number(searchParams.get('year'));
   const [yearIndex, setYearIndex] = useState<number | null>(null);
   const [index, setIndex] = useState(0);
   const [paused, setPaused] = useState(false);
+  const [muted, setMuted] = useState(false);
+  /** Videos this browser could not play, by path. */
+  const [unplayable, setUnplayable] = useState<ReadonlySet<string>>(new Set());
+  /** How the video of the slide `key` stands: its length, and whether it waits for more of the file. */
+  const [video, setVideo] = useState<{ key: string; seconds?: number; buffering: boolean } | null>(null);
   const pressRef = useRef<{ at: number; held: boolean; timer: number } | null>(null);
 
   // Start at the year the ring was for, once the answer is in.
@@ -68,9 +96,18 @@ export default function MemoriesPage() {
   // two cross-fade, so a slide never cuts to black while its picture is on the way, and the old
   // one's edges never show round a new one of another shape.
   const [layers, setLayers] = useState<Layer[]>([]);
+  const plays = item?.type === 'video' && !unplayable.has(item.path);
   const slide = useMemo(
-    () => (item && current ? { key: `${current.year}/${index}`, ...slideSource(item), variant: index % 2 ? 'b' as const : 'a' as const } : undefined),
-    [item, current, index],
+    () =>
+      item && current
+        ? {
+          key: `${current.year}/${index}${plays ? '/video' : ''}`,
+          ...slideSource(item),
+          ...(plays ? { video: item.fullUrl } : {}),
+          variant: index % 2 ? 'b' as const : 'a' as const,
+        }
+        : undefined,
+    [item, current, index, plays],
   );
   useEffect(() => {
     if (!slide) return;
@@ -92,7 +129,9 @@ export default function MemoriesPage() {
     return () => globalThis.clearTimeout(timer);
   }, [settled]);
   // Until the picture is in, its bar waits too, so a slow one still gets its full time.
-  const waiting = layers.at(-1)?.loaded !== true;
+  const playback = video && video.key === slide?.key ? video : undefined;
+  const waiting = layers.at(-1)?.key !== slide?.key || layers.at(-1)?.loaded !== true || playback?.buffering === true;
+  const seconds = plays ? Math.min(playback?.seconds ?? VIDEO_SECONDS, VIDEO_SECONDS) : SLIDE_SECONDS;
 
   const step = (direction: 1 | -1) => {
     if (yearIndex === null) return;
@@ -109,12 +148,14 @@ export default function MemoriesPage() {
     { keys: '→', label: 'Next picture' },
     { keys: '←', label: 'Previous picture' },
     { keys: 'space', label: 'Pause or play' },
+    { keys: 'm', label: 'Mute or unmute the videos' },
     { keys: 'Esc', label: 'Close' },
   ]);
   useHotkeys([
     ['ArrowRight', () => step(1)],
     ['ArrowLeft', () => step(-1)],
     ['space', () => setPaused((value) => !value)],
+    ['m', () => setMuted((value) => !value)],
   ]);
 
   const press = () => {
@@ -176,25 +217,50 @@ export default function MemoriesPage() {
 
   return (
     <Box className='mrx-story' data-paused={paused || undefined} data-waiting={waiting || undefined}>
-      {layers.map((layer, i) => (
-        <img
-          key={layer.key}
-          className={`mrx-story-image mrx-lightbox-ken-burns mrx-lightbox-ken-burns-${layer.variant}`}
-          data-loaded={layer.loaded || undefined}
-          data-leaving={(i < layers.length - 1 && layers.at(-1)?.loaded) || undefined}
-          style={{ animationDuration: `${SLIDE_SECONDS + 1}s` }}
-          src={layer.src}
-          srcSet={layer.srcSet}
-          alt=''
-          draggable={false}
-          onLoad={() => markLoaded(layer.key)}
-          onError={() => markLoaded(layer.key)}
-        />
-      ))}
+      {layers.map((layer, i) => {
+        const leaving = i < layers.length - 1 && layers.at(-1)?.loaded === true;
+        return layer.video
+          ? (
+            <StoryVideo
+              key={layer.key}
+              className='mrx-story-image'
+              src={layer.video}
+              poster={layer.src}
+              loaded={layer.loaded}
+              leaving={leaving}
+              playing={layer.key === slide?.key && layer.loaded && !paused}
+              muted={muted}
+              onReady={(length) => {
+                setVideo({ key: layer.key, seconds: length, buffering: false });
+                markLoaded(layer.key);
+              }}
+              onBuffering={(buffering) => setVideo((previous) => (previous?.key === layer.key ? { ...previous, buffering } : previous))}
+              onSoundRefused={() => setMuted(true)}
+              onFailed={() => layer.key === slide?.key && setUnplayable((previous) => new Set(previous).add(item.path))}
+            />
+          )
+          : (
+            <img
+              key={layer.key}
+              className={`mrx-story-image mrx-lightbox-ken-burns mrx-lightbox-ken-burns-${layer.variant}`}
+              data-loaded={layer.loaded || undefined}
+              data-leaving={leaving || undefined}
+              style={{ animationDuration: `${SLIDE_SECONDS + 1}s` }}
+              src={layer.src}
+              srcSet={layer.srcSet}
+              alt=''
+              draggable={false}
+              onLoad={() => markLoaded(layer.key)}
+              onError={() => markLoaded(layer.key)}
+            />
+          );
+      })}
       {layers.every((layer) => !layer.loaded) && <Loader className='mrx-story-loader' />}
 
       <Box className='mrx-story-tap mrx-story-tap-back' onPointerDown={press} onPointerUp={() => release(-1)} onPointerCancel={() => release(-1)} />
       <Box className='mrx-story-tap mrx-story-tap-on' onPointerDown={press} onPointerUp={() => release(1)} onPointerCancel={() => release(1)} />
+
+      <StoryCaption media={current.items[index]} />
 
       <Box className='mrx-story-top'>
         <Box className='mrx-story-progress'>
@@ -202,7 +268,7 @@ export default function MemoriesPage() {
             <span key={entry.path}>
               <i
                 data-state={i < index ? 'done' : i === index ? 'now' : 'next'}
-                style={i === index ? { animationDuration: `${SLIDE_SECONDS}s` } : undefined}
+                style={i === index ? { animationDuration: `${seconds}s` } : undefined}
                 onAnimationEnd={i === index ? () => step(1) : undefined}
               />
             </span>
@@ -214,6 +280,13 @@ export default function MemoriesPage() {
             <Text size='sm' c='gray.3'>{dayOfMonth} {MONTHS[month - 1]} {current.year}</Text>
           </Box>
           <Group gap='xs' wrap='nowrap'>
+            {plays && (
+              <Tooltip label={muted ? 'Unmute (m)' : 'Mute (m)'} withArrow>
+                <ActionIcon variant='subtle' color='gray.0' size='lg' onClick={() => setMuted((value) => !value)} aria-label={muted ? 'Unmute' : 'Mute'}>
+                  <TablerIcon name={muted ? 'volume-off' : 'volume'} size={20} />
+                </ActionIcon>
+              </Tooltip>
+            )}
             <Tooltip label={paused ? 'Play (space)' : 'Pause (space)'} withArrow>
               <ActionIcon variant='subtle' color='gray.0' size='lg' onClick={() => setPaused((value) => !value)} aria-label={paused ? 'Play' : 'Pause'}>
                 <TablerIcon name={paused ? 'player-play' : 'player-pause'} size={20} />

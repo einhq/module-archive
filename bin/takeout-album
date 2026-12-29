@@ -1,0 +1,177 @@
+#!ts
+/**
+ * takeout-album — the albums of the Google Photos exports in a staging area.
+ *
+ *   takeout-album list [<folder>] [--user u] [--ignored | --all] [--limit n] [--cursor c]
+ *   takeout-album create <album>… [--name <title>] [--description <text>] [--access private|unshared|default] [--dry-run]
+ *   takeout-album add <album> <library album> [--dry-run]
+ *   takeout-album ignore <album>… [--off]
+ *
+ * An export has a folder for each album, with a `metadata.json` that names it. Staging notes which photos
+ * the album holds, so it is known after its copies are cleaned up and its photos filed elsewhere. `list`
+ * says where they are now, `create` makes a library album of them, titled as in Google Photos, and `add`
+ * puts them in one that is there: those still in staging are filed into it, those the library has are
+ * linked. Each album is one decision, which `staging undo` takes back. `ignore` leaves an album out until
+ * `--off` brings it back. An album is named by its folder.
+ */
+import type { CmdReturn, Command } from '@ein/client';
+import { collectUnknownFlags, isAdmin, parseArgs, reportUnknownFlags } from '@ein/client';
+import { resolve } from '@std/path';
+import type { TakeoutAlbum, TakeoutAlbumFileAnswer, TakeoutAlbumIgnoreAnswer, TakeoutAlbumPage } from '@archive/staging/api';
+import { parseStagedPath, stagingRoots } from '@archive/staging/paths';
+import { decideTakeoutAlbum, takeoutAlbumAt } from '@archive/staging/takeout-albums';
+import { fileTakeoutAlbum } from '@archive/staging/takeout-file';
+import { listTakeoutAlbums } from '@archive/staging/takeout-photos';
+
+const USAGE = 'usage: takeout-album list [<folder>] | create <album>... | add <album> <library album> | ignore <album>...';
+
+/** Albums a page lists, unless `--limit` says otherwise, and at most. */
+const PAGE = 25;
+const PAGE_MAX = 200;
+
+const ACCESS = ['private', 'unshared', 'default'] as const;
+
+const currentUsername = (cmd: Command): string => cmd.env.USER || cmd.env.HOME?.split('/').filter(Boolean).pop() || 'admin';
+
+/** Refuse a path in someone else's staging area, but to an administrator. */
+const assertOwn = (cmd: Command, path: string): string => {
+  const staged = parseStagedPath(path);
+  if (staged?.area !== 'files') throw new Error(`${path} is not in staging`);
+  if (!isAdmin(cmd.access) && staged.user !== currentUsername(cmd)) throw new Error(`cannot access staging for '${staged.user}'`);
+  return staged.user;
+};
+
+/** An album as a line of the plain listing. */
+const line = ({ title, days, photos, staged, library, missing, path, decision }: TakeoutAlbum): string =>
+  [
+    title,
+    days ? (days.from === days.to ? days.from : `${days.from}..${days.to}`) : '-',
+    `${photos} photos: ${staged} in staging, ${library} in the library${missing > 0 ? `, ${missing} not there` : ''}`,
+    ...(decision ? [decision.ignored ? 'ignored' : 'in the library'] : []),
+    path,
+  ].join('\t');
+
+const list = async (cmd: Command, folder: string | undefined, flags: Record<string, unknown>): Promise<number> => {
+  const user = folder === undefined ? String(flags.user ?? currentUsername(cmd)) : undefined;
+  const within = folder === undefined ? stagingRoots(user!).filesPath : resolve(cmd.cwd, folder);
+  const owner = assertOwn(cmd, within);
+  const limit = flags.limit === undefined ? PAGE : Number(flags.limit);
+  if (!Number.isInteger(limit) || limit < 1 || limit > PAGE_MAX) throw new Error(`--limit takes 1 to ${PAGE_MAX}`);
+  if (flags.ignored && flags.all) throw new Error('--ignored and --all cannot both be given');
+  const page = await listTakeoutAlbums(cmd, owner, within, {
+    state: flags.all ? 'all' : flags.ignored ? 'ignored' : 'open',
+    limit,
+    ...(flags.cursor ? { cursor: String(flags.cursor) } : {}),
+  });
+  if (cmd.json) await cmd.writeJSON(page satisfies TakeoutAlbumPage);
+  else {
+    for (const album of page.albums) await cmd.writeLn(line(album));
+    if (page.cursor) await cmd.writeError(`more: --cursor ${page.cursor}\n`);
+  }
+  return 0;
+};
+
+/** Answer what became of each album, as `create` and `add` do. */
+const answer = async (cmd: Command, albums: TakeoutAlbumFileAnswer['albums'], dryRun: boolean): Promise<number> => {
+  const failed = albums.flatMap((album) => album.failed);
+  if (cmd.json) await cmd.writeJSON({ ok: failed.length === 0, dryRun, journal: albums.flatMap((album) => album.journal ?? []), albums } satisfies TakeoutAlbumFileAnswer);
+  else {
+    for (const { album, filed, linked, already, missing } of albums) {
+      const notes = [already > 0 ? `${already} there already` : '', missing > 0 ? `${missing} not to be found` : ''].filter(Boolean);
+      await cmd.writeLn(`${dryRun ? 'Would file' : 'Filed'} ${filed} and link ${linked} in ${album?.path ?? 'no album'}${notes.length > 0 ? ` (${notes.join(', ')})` : ''}`);
+    }
+  }
+  for (const { path, error } of failed) await cmd.writeError(`takeout-album: ${path}: ${error}\n`);
+  return failed.length > 0 ? 1 : 0;
+};
+
+const takeoutAlbum = async (cmd: Command): CmdReturn => {
+  const unknown: string[] = [];
+  const flags = parseArgs(cmd.args, {
+    string: ['user', 'limit', 'cursor', 'name', 'description', 'access'],
+    boolean: ['ignored', 'all', 'off', 'dry-run'],
+    unknown: collectUnknownFlags(unknown),
+  });
+  if (await reportUnknownFlags(cmd, unknown)) return 1;
+  const [sub, ...rest] = flags._.map(String);
+  const dryRun = Boolean(flags['dry-run']);
+
+  try {
+    if (sub === 'list' && rest.length <= 1) return await list(cmd, rest[0], flags);
+
+    if (sub === 'create' && rest.length > 0) {
+      const access = flags.access as typeof ACCESS[number] | undefined;
+      if (access !== undefined && !ACCESS.includes(access)) throw new Error(`--access is one of ${ACCESS.join(', ')}`);
+      if (rest.length > 1 && (flags.name !== undefined || flags.description !== undefined)) throw new Error('--name and --description are for one album');
+      const folders = [...new Set(rest.map((path) => resolve(cmd.cwd, path)))];
+      for (const folder of folders) assertOwn(cmd, folder);
+      const made = [];
+      for (const folder of folders) {
+        made.push(await fileTakeoutAlbum(cmd, folder, { name: flags.name as string | undefined, description: flags.description as string | undefined, access }, dryRun));
+      }
+      return await answer(cmd, made, dryRun);
+    }
+
+    if (sub === 'add' && rest.length === 2) {
+      const folder = resolve(cmd.cwd, rest[0]);
+      assertOwn(cmd, folder);
+      return await answer(cmd, [await fileTakeoutAlbum(cmd, folder, { into: rest[1] }, dryRun)], dryRun);
+    }
+
+    if (sub === 'ignore' && rest.length > 0) {
+      const albums = [];
+      for (const path of new Set(rest.map((each) => resolve(cmd.cwd, each)))) {
+        assertOwn(cmd, path);
+        albums.push(await takeoutAlbumAt(cmd.sys.vfs, cmd.access, path));
+      }
+      for (const album of albums) await decideTakeoutAlbum(cmd.sys.vfs, cmd.access, album, flags.off ? null : { ignored: true });
+      const folders = albums.map((album) => album.folder);
+      if (cmd.json) await cmd.writeJSON({ ok: true, ignored: !flags.off, albums: folders } satisfies TakeoutAlbumIgnoreAnswer);
+      else await cmd.writeLn(`${flags.off ? 'Brought back' : 'Ignored'} ${folders.length} album(s)`);
+      return 0;
+    }
+  } catch (error) {
+    await cmd.writeError(`takeout-album: ${error instanceof Error ? error.message : String(error)}\n`);
+    return 1;
+  }
+  await cmd.writeError(`takeout-album: ${USAGE}\n`);
+  return 1;
+};
+
+takeoutAlbum.spec = {
+  name: 'takeout-album',
+  effect: 'read' as const,
+  description: 'List the albums of the Google Photos exports in staging, and make library albums of them',
+  args: [
+    { name: 'subcommand', type: 'string' as const, writes: ['create', 'add', 'ignore'], description: 'list | create | add | ignore' },
+    {
+      name: 'albums',
+      type: 'path' as const,
+      variadic: true,
+      description:
+        "list: the category or folder to look in, the whole staging area by default; create, ignore: the albums, each by its folder in staging; add: an album's folder, then the library album its photos go to",
+    },
+  ],
+  flags: [
+    { name: 'user', type: 'string' as const, description: "list: this user's staging area (defaults to the current user)" },
+    { name: 'ignored', type: 'bool' as const, description: 'list: the albums that were ignored, instead of those to decide on' },
+    { name: 'all', type: 'bool' as const, description: 'list: every album, those ignored and those in the library already among them' },
+    { name: 'limit', type: 'string' as const, description: `list: albums per page (default ${PAGE}, max ${PAGE_MAX})` },
+    { name: 'cursor', type: 'string' as const, description: "list: the page after the one whose answer's cursor this is" },
+    { name: 'name', type: 'string' as const, description: 'create: the title, instead of the one in Google Photos' },
+    { name: 'description', type: 'string' as const, description: 'create: the description, instead of the one in Google Photos' },
+    { name: 'access', type: 'string' as const, description: 'create: private, yours alone; unshared, yours alone until it is shared; default, as your new albums are' },
+    { name: 'off', type: 'bool' as const, description: 'ignore: bring the albums back' },
+    { name: 'dry-run', type: 'bool' as const, dryRun: true, description: 'create, add: say what would be filed and linked, changing nothing' },
+  ],
+  examples: [
+    'takeout-album list /home/anna/staging/files/google-photos',
+    "takeout-album create '/home/anna/staging/files/google-photos/Takeout/Google Photos/Sommar i Exempelstad'",
+    "takeout-album add '/home/anna/staging/files/google-photos/Takeout/Google Photos/Sommar i Exempelstad' /archive/albums/Sommar_2019",
+    "takeout-album ignore '/home/anna/staging/files/google-photos/Takeout/Google Photos/Sommar i Exempelstad'",
+  ],
+  returns:
+    'for `list`, each album with where its photos are now, the first of them, the library album that holds most of them and what was decided on it, and the cursor of the next page (TakeoutAlbumPage); for `create` and `add`, per album the library album, how many photos were filed, linked, there already or not to be found, and the staging journal entry that undoes it (TakeoutAlbumFileAnswer); for `ignore`, the albums (TakeoutAlbumIgnoreAnswer).',
+};
+
+export default takeoutAlbum;

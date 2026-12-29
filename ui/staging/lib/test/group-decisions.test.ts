@@ -137,7 +137,7 @@ Deno.test('group decisions: an album whose photos did not all move still gets th
   let finished: unknown;
   decisions.run({
     ...run(C),
-    partly: (answer) => album = answer,
+    answered: (answer) => album = answer,
     last: () => {
       finished = album;
       return Promise.resolve(true);
@@ -146,6 +146,19 @@ Deno.test('group decisions: an album whose photos did not all move still gets th
   await step(failedWith(partial));
   await step(true);
   assertEquals(finished, partial);
+});
+
+Deno.test('group decisions: the calls that follow the first one are made once', async () => {
+  const { decisions, step, commands, waiting } = setup();
+  let album: string | undefined;
+  decisions.run({
+    ...run(A),
+    answered: (answer) => album ??= (answer as { album: string }).album,
+    then: () => [chunk(B), chunk(C)].map((each) => ({ ...each, command: `${each.command} into ${album}` })),
+  });
+  for (let i = 0; i < 3; i++) await step({ album: '/archive/albums/A' });
+  assertEquals(commands, ['file a', 'file b into /archive/albums/A', 'file c into /archive/albums/A']);
+  assertEquals(waiting.length, 0);
 });
 
 Deno.test('group decisions: Z cancels a single decision still waiting when the stream is back', async () => {

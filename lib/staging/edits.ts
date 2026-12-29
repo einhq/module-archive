@@ -213,10 +213,9 @@ const journaled = async (
 ): Promise<StagingEditResult> => {
   const { vfs } = cmd.sys;
   const entry = await createJournalEntry(vfs, cmd.access, place.user, { category: place.category.name, action: 'edit', files, summary }, {
-    kind: 'groups',
-    albums: place.albumsPath,
-    groups,
-  }, { edit });
+    plan: { kind: 'groups', albums: place.albumsPath, groups },
+    edit,
+  });
   let state: 'done' | 'partial' = 'partial';
   try {
     const result = await change();

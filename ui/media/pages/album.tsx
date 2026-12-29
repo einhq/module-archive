@@ -259,7 +259,7 @@ export default function AlbumDetailPage() {
       {/* Header. A suggested album adds why it was grouped and how to take it over. */}
       <EntityDetailHeader
         tabs={
-          <Tabs.List>
+          <Tabs.List className='mrx-browse-tabs'>
             <Tabs.Tab value='media' leftSection={<TablerIcon name='photo' size={16} />}>Media</Tabs.Tab>
             {/* An album made of a trip of a track (`trip-album`). */}
             {info.trip && <Tabs.Tab value='trip' leftSection={<TablerIcon name='map-route' size={16} />}>Trip</Tabs.Tab>}
@@ -375,8 +375,6 @@ export default function AlbumDetailPage() {
             trash: suggested ? undefined : { path: albumPath, name: info.title, leaveTo: '/albums' },
           }
           : { items: showOnItems, nearby: slideshowTarget }}
-        // The search box above the tabs, where it has the width.
-        controlsAbove
         controls={tab === 'media'
           ? (
             // How the media are searched, narrowed and ordered: the other tabs have no list for them to act on.

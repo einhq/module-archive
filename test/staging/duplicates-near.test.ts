@@ -3,8 +3,9 @@
  * the library and in its inbox, found by fingerprint and kept apart from a burst's frames; a
  * recording's, found by chromaprint among those as long; the cascade that makes a look-alike one
  * both ways; the reverse check a library file's fingerprints start; the prints `compute-fingerprint`
- * stores compared once they land; `staging separate`, which a recheck never undoes; the hub
- * guard; and reading, resolving and counting the sets (`staging duplicates`, `staging dedupe`),
+ * stores compared once they land; shots a Takeout timed told apart by the camera's own clock, and an
+ * animation from its photos; `staging separate`, for one file or for all of them, which a recheck
+ * never undoes; the hub guard; the repair of what an older release found (`look-alike-repair`); and reading, resolving and counting the sets (`staging duplicates`, `staging dedupe`),
  * for a folder, a suggested group and files named one by one.
  *
  * The files are invented photos with invented fingerprints: a random direction per scene, and a
@@ -15,7 +16,7 @@
 import { ALBUMS_ROOT } from '@archive/paths';
 import { CHROMAPRINT_MIMETYPE, encodeChromaprint } from '@media/chromaprint';
 import type { DuplicateCounts, DuplicateFinding, DuplicatePage, DuplicateResolveResult, DuplicateSeparateResult } from '@archive/media/api';
-import type { StagingJournalPage } from '@archive/staging/api';
+import type { LookAlikeRepairAnswer, StagingJournalPage, StagingReplaceResult, StagingUndoResult } from '@archive/staging/api';
 import { assert, assertEquals } from '@std/assert';
 import { MODE_HIDDEN } from '@ein/client';
 import { ADMIN_ACCESS, createTestContext, testCommands } from '@ein/testing';
@@ -137,6 +138,15 @@ Deno.test({ name: 'staged near findings', sanitizeResources: false, sanitizeOps:
     await vfs.update(ADMIN_ACCESS, path, { attrs: { fingerprintedAt: new Date().toISOString().replace(/\.\d+Z$/, 'Z') } });
     return path;
   };
+  /** What `exif-extract` read from the file at `path`: its camera's clock, `HH:MM:SS` on the day the photos here are from, and raw tags. */
+  const exif = async (path: string, clock: string | null, raw: Record<string, unknown> = {}) => {
+    const [hour, minute, second] = (clock ?? '').split(':');
+    await vfs.createTree(ADMIN_ACCESS, `${path}/metadata`, [{
+      type: 'exif',
+      name: 'exif',
+      attrs: { when: clock ? { device: { year: '2021', month: '07', day: '04', hour, minute, second } } : {}, raw },
+    }]);
+  };
   const record = (...paths: string[]) => cmd.shouldSucceed(`duplicates --record ${paths.join(' ')}`);
   const peersOf = async (path: string) => (await finding(path))?.peers?.map((peer) => peer.id) ?? [];
 
@@ -150,7 +160,7 @@ Deno.test({ name: 'staged near findings', sanitizeResources: false, sanitizeOps:
     const smaller = await photo(`${UPLOAD}/IMG_0001-small.jpg`, alike(lake, 0.97), { width: 2000, height: 1500, size: 400_000 });
     const pier = scene();
     const first = await photo(`${UPLOAD}/IMG_0100.jpg`, pier);
-    const second = await photo(`${UPLOAD}/IMG_0101.jpg`, alike(pier, 0.9));
+    const second = await photo(`${UPLOAD}/IMG_0101.jpg`, alike(pier, 0.98));
     const later = await photo(`${UPLOAD}/IMG_0102.jpg`, alike(pier, 0.99), { takenAtUtc: '2021-07-04T10:15:33Z' });
 
     await t.step('a downscaled re-encode of a library photo is near it; a burst of distinct shots is not', async () => {
@@ -162,7 +172,7 @@ Deno.test({ name: 'staged near findings', sanitizeResources: false, sanitizeOps:
         where: 'library',
         peers: [{ id: await idOf(library), method: 'sscd', score: 0.97 }],
       });
-      // One size, one camera, one second, alike but not a re-save: two frames of a burst.
+      // One size and one second, with nothing to say they are one capture: two frames of a burst.
       assertEquals([(await finding(first))?.kind, (await finding(second))?.kind], [undefined, undefined]);
       // Three seconds on, by the camera's clock: another shot, however alike.
       assertEquals((await finding(later))?.kind, undefined);
@@ -176,7 +186,7 @@ Deno.test({ name: 'staged near findings', sanitizeResources: false, sanitizeOps:
     await t.step('the cascade makes a look-alike one both ways when only one side finds the other', async () => {
       await record(a, b);
       assertEquals(await peersOf(a), [], 'its look-alike had no fingerprint yet');
-      await fingerprint(b, alike(bay, 0.95));
+      await fingerprint(b, alike(bay, 0.96));
       await record(b);
       assertEquals(await peersOf(b), [await idOf(a)]);
       assertEquals(await peersOf(a), [await idOf(b)], 'checked again with the one that found it');
@@ -233,7 +243,7 @@ Deno.test({ name: 'staged near findings', sanitizeResources: false, sanitizeOps:
       assertEquals(page.sets.map((set) => set.key), [`near:${await idOf(a)}`]);
       const [set] = page.sets;
       assertEquals([set.keep, set.discard, set.reasons[0].rule, set.bulk, set.blocked], [await idOf(a), [await idOf(b)], 'pixels', false, 'needs-review']);
-      assertEquals(set.staged.find((member) => member.id === set.discard[0])?.score, 0.95);
+      assertEquals(set.staged.find((member) => member.id === set.discard[0])?.score, 0.96);
     });
 
     await t.step('reading copies of library photos: the library file is kept, and a smaller staged one resolves unasked', async () => {
@@ -247,25 +257,116 @@ Deno.test({ name: 'staged near findings', sanitizeResources: false, sanitizeOps:
       const field = await photo(`${LAKE}/IMG_0400.jpg`, null, { takenAtSource: 'name' });
       const meadow = scene();
       await fingerprint(field, meadow);
-      await fingerprint(same, alike(meadow, 0.9));
+      await fingerprint(same, alike(meadow, 0.97));
       await record(same);
       const sameKey = `near:${await idOf(same)}`;
       const equal = (await client.execJson<DuplicatePage>(`staging duplicates inbox --near --where library`)).sets.find((each) => each.key === sameKey)!;
       assertEquals([equal.bulk, equal.blocked], [false, 'needs-review']);
-      // Smaller but only somewhat alike, as a burst frame saved smaller is: also for a person.
+      // Compressed again at its size, under its name and in its second: a lesser version, so unasked.
       const pond = scene();
-      const shore = await photo(`${LAKE}/IMG_0500.jpg`, null, { takenAtSource: 'name' });
-      const frame = await photo(`${UPLOAD}/IMG_0500-2.jpg`, null, { takenAtSource: 'name', width: 2000, height: 1500, size: 400_000 });
-      await fingerprint(shore, pond);
-      await fingerprint(frame, alike(pond, 0.85));
-      await record(frame);
-      const frameKey = `near:${await idOf(frame)}`;
-      const frameSet = (await client.execJson<DuplicatePage>(`staging duplicates inbox --near --where library`)).sets.find((each) => each.key === frameKey)!;
-      assertEquals([frameSet.keep, frameSet.bulk, frameSet.blocked], [await idOf(shore), false, 'needs-review']);
+      const shore = await photo(`${LAKE}/IMG_0500.jpg`, pond);
+      const recompressed = await photo(`${UPLOAD}/IMG_0500.jpg`, alike(pond, 0.98), { size: 700_000 });
+      await record(recompressed);
+      const lesserKey = `near:${await idOf(recompressed)}`;
+      const lesser = (await client.execJson<DuplicatePage>(`staging duplicates inbox --near --where library`)).sets.find((each) => each.key === lesserKey)!;
+      assertEquals([lesser.keep, lesser.bulk, lesser.flags], [await idOf(shore), true, []]);
+      assertEquals((await finding(recompressed))?.peers?.[0].capture, true);
       const counts = await client.execJson<DuplicateCounts>('staging duplicates inbox --counts');
       assertEquals(counts.near, { library: 4, inbox: 2 });
       const applied = await client.execJson<DuplicateResolveResult>('staging dedupe inbox --apply --near --where library --dry-run');
-      assertEquals([applied.resolved, applied.discarded, applied.skipped.map((skip) => skip.reason).sort()], [2, 2, ['needs-review', 'needs-review']]);
+      assertEquals([applied.resolved, applied.discarded, applied.skipped.map((skip) => skip.reason).sort()], [3, 3, ['needs-review']]);
+    });
+
+    await t.step("shots a Takeout had a say in the time of are told apart by the camera's own clock", async () => {
+      const cape = scene();
+      const timed = (utc: string) => ({ takenAtSource: 'sidecar', takenAtUtc: utc });
+      const one = await photo(`${UPLOAD}/IMG_0800.jpg`, cape, timed('2021-07-04T10:20:00Z'));
+      const next = await photo(`${UPLOAD}/IMG_0801.jpg`, alike(cape, 0.98), timed('2021-07-04T10:20:20Z'));
+      const sent = await photo(`${UPLOAD}/IMG-WA0001.jpg`, alike(cape, 0.99), { takenAtSource: undefined, takenAtUtc: undefined, width: 1600, height: 1200 });
+      await exif(one, '12:20:00');
+      await exif(next, '12:20:20');
+      await record(one, next);
+      assertEquals(
+        [await peersOf(one), await peersOf(next)],
+        [[await idOf(sent)], [await idOf(sent)]],
+        'twenty seconds apart; what a messenger sent, with no time, could be of either',
+      );
+      await cmd.shouldSucceed(`rm -r ${one} ${next} ${sent}`);
+    });
+
+    await t.step('an animation is not alike the photos it was made of', async () => {
+      const dance = scene();
+      const still = await photo(`${UPLOAD}/IMG_0810.jpg`, dance);
+      const small = { mimetype: 'image/gif', width: 1000, height: 750, takenAtSource: undefined, takenAtUtc: undefined };
+      const animation = await photo(`${UPLOAD}/IMG_0810-ANIMATION.gif`, alike(dance, 0.98), small);
+      await exif(animation, null, { FrameCount: 6 });
+      const saved = await photo(`${UPLOAD}/IMG_0810-still.gif`, alike(dance, 0.98), small);
+      await exif(saved, null);
+      await record(still, animation, saved);
+      assertEquals([await peersOf(animation), await peersOf(saved)], [[], [await idOf(still)]]);
+      await cmd.shouldSucceed(`rm -r ${still} ${animation} ${saved}`);
+    });
+
+    await t.step('keep all: no two of a set are the same picture, by one call, and one undoes it', async () => {
+      const fair = scene();
+      const none = { takenAtSource: 'name' };
+      const large = await photo(`${UPLOAD}/fair/IMG_1.jpg`, fair, none);
+      const middle = await photo(`${UPLOAD}/fair/IMG_2.jpg`, alike(fair, 0.99), { ...none, width: 2000, height: 1500 });
+      const little = await photo(`${UPLOAD}/fair/IMG_3.jpg`, alike(fair, 0.99), { ...none, width: 1000, height: 750 });
+      const kept = await photo(`${LAKE}/IMG_0900.jpg`, alike(fair, 0.99), { ...none, width: 8000, height: 6000 });
+      const files = [large, middle, little];
+      await record(...files);
+      const read = async () => (await client.execJson<DuplicatePage>(`staging duplicates ${UPLOAD}/fair --near`)).sets;
+      const [set, ...more] = await read();
+      assertEquals([more.length, set.staged.length, set.existing.map((member) => member.path)], [0, 3, [kept]], 'one set');
+      const answer = await client.execJson<DuplicateSeparateResult>(`staging separate --mutual ${files.join(' ')} ${kept}`);
+      assertEquals(answer, { ok: true, pairs: 6, undone: false });
+      assertEquals([await read(), await Promise.all(files.map(peersOf))], [[], [[], [], []]]);
+      await client.execJson<DuplicateSeparateResult>(`staging separate --mutual ${files.join(' ')} ${kept} --off`);
+      assertEquals((await read()).map((each) => each.key), [set.key]);
+      await cmd.shouldSucceed(`rm -r ${files.join(' ')} ${kept}`);
+    });
+
+    await t.step('two shots that one small version resembles are one set, and neither goes for the other', async () => {
+      const gate = scene();
+      const none = { takenAtSource: undefined, takenAtUtc: undefined };
+      const one = await photo(`${UPLOAD}/gate/IMG_1.jpg`, gate, { takenAtUtc: '2021-07-04T11:00:00Z' });
+      const two = await photo(`${UPLOAD}/gate/IMG_2.jpg`, alike(gate, 0.98), { takenAtUtc: '2021-07-04T11:00:05Z' });
+      const sent = await photo(`${UPLOAD}/gate/IMG_3.jpg`, alike(gate, 0.99), { ...none, width: 1600, height: 1200 });
+      await record(one, two, sent);
+      const { sets } = await client.execJson<DuplicatePage>(`staging duplicates ${UPLOAD}/gate --near`);
+      assertEquals(sets.map((set) => [set.staged.length, set.discard, set.flags, set.bulk]), [[3, [await idOf(sent)], ['several-originals'], false]]);
+      await cmd.shouldSucceed(`rm -r ${one} ${two} ${sent}`);
+    });
+
+    await t.step('look-alike-repair takes back what an older release found, and leaves the rest', async () => {
+      const dock = scene();
+      const one = await photo(`${UPLOAD}/dock/IMG_1.jpg`, dock, { takenAtSource: 'sidecar', takenAtUtc: '2021-07-04T12:00:00Z' });
+      const two = await photo(`${UPLOAD}/dock/IMG_2.jpg`, alike(dock, 0.98), { takenAtSource: 'sidecar', takenAtUtc: '2021-07-04T12:00:09Z' });
+      await exif(one, '14:00:00');
+      await exif(two, '14:00:09');
+      const older = async (path: string, more: Partial<DuplicateFinding>) => {
+        const { sha256 } = (await vfs.get(ADMIN_ACCESS, path)).attrs as { sha256: string };
+        await vfs.update(ADMIN_ACCESS, path, { attrs: { duplicate: { inbox: 'admin', sha256, at: new Date().toISOString(), ...more } } });
+      };
+      await older(one, { kind: 'near', where: 'inbox', peers: [{ id: await idOf(two), method: 'sscd', score: 0.98 }] });
+      await older(two, { kind: 'near', where: 'inbox', peers: [{ id: await idOf(one), method: 'sscd', score: 0.98 }] });
+      // One called alike to too many by the older rules, though it is a version of one library photo.
+      const pine = scene();
+      const filed = await photo(`${LAKE}/IMG_0910.jpg`, pine, { takenAtSource: 'name' });
+      const hub = await photo(`${UPLOAD}/dock/IMG_3.jpg`, alike(pine, 0.98), { takenAtSource: 'name', width: 2000, height: 1500 });
+      await older(hub, { hub: 'many' });
+
+      const before = await finding(smaller);
+      const dry = await client.execJson<LookAlikeRepairAnswer>('look-alike-repair');
+      assertEquals([dry.changed, dry.failed, dry.complete, dry.applied], [3, 0, true, false]);
+      assertEquals([(await finding(one))?.kind, (await finding(hub))?.hub], ['near', 'many'], 'a dry run writes nothing');
+      const applied = await client.execJson<LookAlikeRepairAnswer>('look-alike-repair --apply');
+      assertEquals([applied.checked, applied.changed, applied.failed], [dry.checked, 3, 0]);
+      assertEquals([(await finding(one))?.kind, (await finding(two))?.kind, await peersOf(hub)], [undefined, undefined, [await idOf(filed)]]);
+      assertEquals(await finding(smaller), before, 'a finding that holds is not written again');
+      assertEquals((await client.execJson<LookAlikeRepairAnswer>('look-alike-repair --apply')).changed, 0, 'run again, it finds nothing to do');
+      await cmd.shouldSucceed(`rm -r ${one} ${two} ${hub} ${filed}`);
     });
 
     await t.step('staged files named one by one read the sets they belong to, in the whole inbox', async () => {
@@ -296,10 +397,39 @@ Deno.test({ name: 'staged near findings', sanitizeResources: false, sanitizeOps:
       assertEquals((await client.execJson<DuplicatePage>(`staging duplicates ${group}`)).sets.map((set) => set.key), [`near:${await idOf(smaller)}`]);
     });
 
+    await t.step('a staged photo that takes a small library one’s place is the one the others are versions of', async () => {
+      const cove = scene();
+      const [tiny, half] = [{ width: 800, height: 600 }, { width: 2000, height: 1500 }];
+      const kept = await photo(`${LAKE}/IMG_0800.jpg`, cove, tiny);
+      const other = await photo(`${LAKE}/IMG_0801.jpg`, alike(cove, 0.985), tiny);
+      const best = await photo(`${UPLOAD}/cove/IMG_0800.jpg`, alike(cove, 0.99));
+      const more = await Promise.all(['IMG_0800-1.jpg', 'IMG_0800-2.jpg'].map((name) => photo(`${UPLOAD}/cove/${name}`, alike(cove, 0.98), half)));
+      await record(best, ...more);
+      const read = async () => (await client.execJson<DuplicatePage>(`staging duplicates ${UPLOAD}/cove --near`)).sets;
+      const [before] = await read();
+      assertEquals([before.where, before.existing.map((member) => member.replaceable), before.flags.includes('staged-larger')], ['library', [true, true], true]);
+
+      const [bestId, ids] = [await idOf(best), await Promise.all(more.map(idOf))];
+      const entries = [(await client.execJson<StagingReplaceResult>(`staging replace ${kept} ${best}`)).journal];
+      // Alike to the one that is in the library now, and not to each other.
+      for (const id of ids) {
+        const result = await client.execJson<DuplicateResolveResult>(`staging dedupe inbox near:${id} --keep ${bestId}`);
+        assertEquals([result.resolved, result.discarded, result.skipped], [1, 1, []]);
+        entries.unshift(result.journal);
+      }
+      assertEquals([await idOf(kept), await vfs.exists(ADMIN_ACCESS, other), await read()], [bestId, true, []]);
+
+      const undone = await client.execJson<StagingUndoResult>(`staging undo ${entries.join(' ')}`);
+      assertEquals([undone.failed, undone.restoredFiles, await idOf(best), await Promise.all(more.map(idOf))], [[], 3, bestId, ids]);
+      const [again] = await read();
+      assertEquals([again.key, again.keep, again.discard.sort()], [before.key, before.keep, before.discard.sort()]);
+      await cmd.shouldSucceed(`rm -r ${kept} ${other} ${best} ${more.join(' ')}`);
+    });
+
     await t.step('a picture alike to thirty files or more is a hub, alike to none', async () => {
       const chart = scene();
       for (let i = 0; i < 30; i++) await photo(`${LAKE}/chart/IMG_${1000 + i}.jpg`, alike(chart, 0.98), { takenAtSource: 'name' });
-      const staged = await photo(`${UPLOAD}/IMG_0500.jpg`, chart, { takenAtSource: 'name' });
+      const staged = await photo(`${UPLOAD}/IMG_1500.jpg`, chart, { takenAtSource: 'name' });
       await record(staged);
       assertEquals([(await finding(staged))?.kind, (await finding(staged))?.hub, (await finding(staged))?.peers], [undefined, 'many', undefined]);
     });

@@ -66,6 +66,7 @@ const personMerge = async (cmd: Command): CmdReturn => {
     relations: sum((r) => r.relations),
     links: sum((r) => r.links),
     sources: sum((r) => r.sources),
+    files: sum((r) => r.files),
     conflicts: sum((r) => r.conflicts),
     beforeBirth: sum((r) => r.beforeBirth.length),
   };
@@ -87,7 +88,9 @@ const personMerge = async (cmd: Command): CmdReturn => {
       `${report.src} -> ${report.dst}: ${report.faces} face${report.faces === 1 ? '' : 's'}, ` +
         `${report.voices} voice${report.voices === 1 ? '' : 's'}, ` +
         `${report.events} event${report.events === 1 ? '' : 's'}, ${report.relations} relation${report.relations === 1 ? '' : 's'}, ` +
-        `${report.links} link${report.links === 1 ? '' : 's'}, ${report.sources} source${report.sources === 1 ? '' : 's'}` +
+        `${report.links} link${report.links === 1 ? '' : 's'}, ${report.sources} source${report.sources === 1 ? '' : 's'}, ${report.files} file${
+          report.files === 1 ? '' : 's'
+        }` +
         (report.dryRun ? ' (dry run)' : report.deleted ? ', source removed' : ', source kept'),
     );
     if (report.beforeBirth.length > 0) {
@@ -106,7 +109,7 @@ const personMerge = async (cmd: Command): CmdReturn => {
   }
   if (merged.length > 1) {
     await cmd.writeLn(
-      `${merged.length} merged into ${dst}: ${totals.faces} faces, ${totals.events} events, ${totals.relations} relations, ${totals.links} links, ${totals.sources} sources`,
+      `${merged.length} merged into ${dst}: ${totals.faces} faces, ${totals.events} events, ${totals.relations} relations, ${totals.links} links, ${totals.sources} sources, ${totals.files} files`,
     );
   }
   for (const failure of failed) {
@@ -118,7 +121,7 @@ const personMerge = async (cmd: Command): CmdReturn => {
 personMerge.spec = {
   name: 'person-merge',
   effect: 'write' as const,
-  description: 'Merge people into another (faces, events, relations and links to them move; the sources are removed)',
+  description: 'Merge people into another (faces, events, relations, files and links to them move; the sources are removed)',
   args: [
     { name: 'src...', type: 'path' as const, description: 'people to merge away' },
     { name: 'dst', type: 'path' as const, description: 'person to keep' },

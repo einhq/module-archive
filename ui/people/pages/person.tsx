@@ -6,6 +6,7 @@ import { SplitPersonModal } from '../components/SplitPersonModal.tsx';
 import { TimelineFeed } from '../../components/TimelineFeed.tsx';
 import { FamilyTree, FillWindow, PageLoader, TablerIcon } from '@ein/ui/components';
 import { Anchor, Container, Stack, Tabs, Text } from '@mantine/core';
+import { PersonFilesTab } from '../components/PersonFilesTab.tsx';
 import { PersonFacesTab } from '../components/PersonFacesTab.tsx';
 import { PersonVoices } from '../components/PersonVoices.tsx';
 import { PersonHeader } from '../components/PersonHeader.tsx';
@@ -19,13 +20,14 @@ import { forgetSubjectFacets, useSubjectFacets } from '../../hooks/useSubjectFac
 import { useSubjectTimeline } from '../../hooks/useSubjectTimeline.ts';
 import { useFollowPath } from '../../hooks/useFollowPath.ts';
 import { useAccessIds } from '@ein/ui/hooks';
-import { canWrite, mediaItemFrom, subjectArg } from '@ein/ui/lib';
-import { openMediaAt, openRoute } from '@ein/ui/signals';
+import { PERSON_FILES_DIR } from '@archive/people/files';
+import { canWrite, mediaItemFrom, shq, subjectArg } from '@ein/ui/lib';
+import { execCommand, openMediaAt, openRoute } from '@ein/ui/signals';
 import { usePersonGraph } from '../hooks/usePersonGraph.ts';
 import { type CSSProperties, useMemo, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
-const TABS = ['timeline', 'info', 'media', 'faces', 'voices', 'family', 'homes'] as const;
+const TABS = ['timeline', 'info', 'media', 'faces', 'voices', 'family', 'homes', 'files'] as const;
 type PersonTab = typeof TABS[number];
 
 const isTab = (value: string | null): value is PersonTab => value !== null && (TABS as readonly string[]).includes(value);
@@ -39,7 +41,7 @@ export default function PersonDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { person, loading, refetch } = usePerson(id);
+  const { person, loading, refetch, refresh } = usePerson(id);
   const access = useAccessIds();
   const isAdmin = access?.admin === true;
   // Their profile, events, the cover and sharing hang off the person node, so they are for whoever
@@ -52,6 +54,8 @@ export default function PersonDetailPage() {
   const [editing, setEditing] = useState(false);
   const [addingEvent, setAddingEvent] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
+  // The folder the Files tab was last taken to: this person's, or one of somebody shown before them.
+  const [openedFolder, setOpenedFolder] = useState('');
 
   const tab: PersonTab = isTab(searchParams.get('tab')) ? searchParams.get('tab') as PersonTab : 'timeline';
 
@@ -94,6 +98,13 @@ export default function PersonDetailPage() {
     );
   }
 
+  // Files go into the folder on screen on the Files tab, and from the other tabs into the person's
+  // own, which is made with the first of them.
+  const filesRoot = `${person.path}/${PERSON_FILES_DIR}`;
+  const folder = openedFolder.startsWith(`${filesRoot}/`) ? openedFolder : filesRoot;
+  const uploadInto = tab === 'files' ? folder : filesRoot;
+  const showTab = (value: string | null) => setSearchParams(value && value !== 'timeline' ? { tab: value } : {}, { replace: true });
+
   // The tab lives in the URL so a person's family or photos can be
   // linked to directly. `keepMounted={false}` because the media tab is
   // the expensive one and its rail is fixed to the viewport — mounted
@@ -101,10 +112,16 @@ export default function PersonDetailPage() {
   return (
     <Tabs
       value={tab}
-      onChange={(value) => setSearchParams(value && value !== 'timeline' ? { tab: value } : {}, { replace: true })}
+      onChange={(value) => {
+        // Deleting the last file there takes the Files tab away.
+        if (tab === 'files') refresh();
+        showTab(value);
+      }}
       keepMounted={false}
     >
       <PersonHeader
+        // Another person's page is not told of files sent to this one.
+        key={person.path}
         person={person}
         tabs={
           <Tabs.List>
@@ -115,12 +132,24 @@ export default function PersonDetailPage() {
             <Tabs.Tab value='voices' leftSection={<TablerIcon name='microphone' size={16} />}>Heard in</Tabs.Tab>
             <Tabs.Tab value='family' leftSection={<TablerIcon name='users' size={16} />}>Family</Tabs.Tab>
             <Tabs.Tab value='homes' leftSection={<TablerIcon name='home' size={16} />}>Homes</Tabs.Tab>
+            {(Boolean(person.files) || tab === 'files') && <Tabs.Tab value='files' leftSection={<TablerIcon name='folder' size={16} />}>Files</Tabs.Tab>}
           </Tabs.List>
         }
         media={facets ? { total: facets.total, range: facets.range } : undefined}
         // The person node and what hangs off it. The photos they appear in are not below them — a
         // face links the other way — so Share shares the person, not their media.
         actions={{
+          upload: editable
+            ? {
+              path: () => execCommand(`mkdir -p ${shq(uploadInto)}`).then(() => uploadInto),
+              name: uploadInto === filesRoot ? person.name : uploadInto.slice(uploadInto.lastIndexOf('/') + 1),
+              keepFolders: true,
+              onUploaded: () => {
+                refresh();
+                showTab('files');
+              },
+            }
+            : undefined,
           edit: editable ? () => setEditing(true) : undefined,
           items: [
             ...(editable ? [{ label: 'Add event', icon: 'calendar-event', onClick: () => setAddingEvent(true) }] : []),
@@ -249,6 +278,10 @@ export default function PersonDetailPage() {
           }}
         />
       </Container>
+
+      <Tabs.Panel value='files'>
+        <PersonFilesTab person={person} root={filesRoot} folder={folder} onFolder={setOpenedFolder} editable={editable} />
+      </Tabs.Panel>
 
       {/* The tree takes the window below the header, edge to edge, outside the body's padding, as a map does. */}
       <Tabs.Panel value='family'>

@@ -37,7 +37,11 @@ type Props = {
   named: PersonEntry[];
   /** Shown as faces below the name box: whoever was named last and whoever is in the album. */
   suggested?: PersonEntry[];
+  /** The face's box was just drawn: closed without an answer, the dialog takes it back (`onCancel`). */
+  drawn?: boolean;
   onClose: () => void;
+  /** Closed without an answer: Cancel, ×, Escape or a click outside. */
+  onCancel: () => void;
   /** After the face, or its person, has moved, before the dialog closes. */
   onChanged: (change: FacePersonChange) => Promise<void> | void;
   /** The whole unidentified person: name them, fold them into someone, or say they are not a person. */
@@ -64,9 +68,12 @@ const TILE_SIZE = 64;
  * `person-detach`'s answers for one face — someone new to name later, recognition's choice for a
  * detected face (which has a vector), or not a person — or, for the whole person, not a person and
  * the review of every face and recording they hold.
+ *
+ * A box just drawn (`drawn`) goes again when the dialog is cancelled, so "Someone new" is what keeps
+ * it unnamed: it already has an unidentified person of its own.
  */
 export function FacePersonDialog(
-  { face, scope: openScope, named, suggested = [], onClose, onChanged, onNamePerson, onMergePerson, onDiscardPerson, onReview }: Props,
+  { face, scope: openScope, named, suggested = [], drawn = false, onClose, onCancel, onChanged, onNamePerson, onMergePerson, onDiscardPerson, onReview }: Props,
 ) {
   const [busy, setBusy] = useState<'name' | 'new-person' | 'rematch' | 'not-a-person' | null>(null);
   /** The name box asks whether to make a new person, and owns Escape meanwhile. */
@@ -106,8 +113,12 @@ export function FacePersonDialog(
     setAskingNew(false);
     setDiscarding(false);
   }, [opened]);
+  // An answer being saved is not taken back half way.
+  const cancel = () => {
+    if (busy === null) onCancel();
+  };
   // Escape closes this dialog alone; the question over it closes first.
-  useEscapeCloses(opened && !askingNew && !discarding, onClose);
+  useEscapeCloses(opened && !askingNew && !discarding, cancel);
   useEscapeCloses(discarding, () => setDiscarding(false));
 
   /** One of the buttons' answers, its error shown here; the box's are its own. */
@@ -128,6 +139,8 @@ export function FacePersonDialog(
         if (face.hasFace) await detachFromPerson(execCommand, [face.facePath], { kind: 'unassign' });
         else await execCommand(`face-remove ${shq(face.facePath)}`);
         await onChanged({ kind: 'not-a-person', removed: !face.hasFace });
+      } else if (drawn && face.personId) {
+        await onChanged({ kind: 'new-person', personId: face.personId });
       } else {
         const created = await detachFromPerson(execCommand, [face.facePath], { kind: 'new-person' });
         if (!created?.id) throw new Error('person-detach did not report the person it created');
@@ -201,7 +214,7 @@ export function FacePersonDialog(
   return (
     <Dialog
       opened={opened}
-      onClose={onClose}
+      onClose={cancel}
       closeOnEscape={false}
       title='Who is this?'
       subtitle={subtitle}
@@ -281,7 +294,7 @@ export function FacePersonDialog(
           )}
           <Divider />
           <Group gap='xs'>
-            {!all && (
+            {(!all || drawn) && (
               <Button
                 variant='light'
                 leftSection={<TablerIcon name='user-plus' size={16} />}
@@ -307,21 +320,23 @@ export function FacePersonDialog(
                 Let recognition decide
               </Button>
             )}
-            <Button
-              variant='light'
-              color='orange'
-              leftSection={<TablerIcon name='user-x' size={16} />}
-              title={allButtons
-                ? 'Every face and recording of theirs loses its identity, and the person is removed'
-                : face.hasFace
-                ? 'A hand, a statue, a pattern: the face is hidden here, and recognition leaves it alone'
-                : 'The box is deleted from the photo'}
-              loading={busy === 'not-a-person'}
-              disabled={busy !== null && busy !== 'not-a-person'}
-              onClick={() => allButtons ? setDiscarding(true) : void answer('not-a-person')}
-            >
-              {allButtons || face.hasFace ? 'Not a person' : 'Remove the tag'}
-            </Button>
+            {!drawn && (
+              <Button
+                variant='light'
+                color='orange'
+                leftSection={<TablerIcon name='user-x' size={16} />}
+                title={allButtons
+                  ? 'Every face and recording of theirs loses its identity, and the person is removed'
+                  : face.hasFace
+                  ? 'A hand, a statue, a pattern: the face is hidden here, and recognition leaves it alone'
+                  : 'The box is deleted from the photo'}
+                loading={busy === 'not-a-person'}
+                disabled={busy !== null && busy !== 'not-a-person'}
+                onClick={() => allButtons ? setDiscarding(true) : void answer('not-a-person')}
+              >
+                {allButtons || face.hasFace ? 'Not a person' : 'Remove the tag'}
+              </Button>
+            )}
           </Group>
           {error && <Text size='sm' c='red'>{error}</Text>}
         </Stack>
@@ -342,7 +357,7 @@ export function FacePersonDialog(
             {faceCount > 1 ? `See all ${faceCount} faces` : 'See all of them'}
           </Button>
         )}
-        <Button variant='default' onClick={onClose} disabled={busy !== null}>Cancel</Button>
+        <Button variant='default' title={drawn ? 'The box is removed again' : undefined} onClick={cancel} disabled={busy !== null}>Cancel</Button>
       </DialogActions>
       <Dialog
         opened={discarding}

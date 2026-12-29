@@ -1,4 +1,4 @@
-import { Box } from '@mantine/core';
+import { Box, Text } from '@mantine/core';
 import { useElementSize } from '@mantine/hooks';
 import { defaultMapStyle, MARKER_COLOR } from '@ein/ui/components';
 import { mapStyles } from '@ein/ui/signals';
@@ -13,7 +13,22 @@ type StaticMapProps = {
   lat: number;
   lng: number;
   zoom?: number;
+  /** Where many small maps stand together, the page says once whose they are (`MapCredit`) and each of them does not. */
+  credit?: boolean;
 };
+
+/** The style the reader's maps open in, and whose maps it shows. */
+const shownStyle = () => {
+  const layer = mapStyles().find((style) => style.id === defaultMapStyle());
+  const credit = layer?.tiles.map((tile) => tile.options?.attribution).filter((text) => typeof text === 'string').join(' · ');
+  return { layer, credit };
+};
+
+/** Whose the small maps on a page are: the tile providers' terms want it said where they are shown. */
+export function MapCredit() {
+  const { credit } = shownStyle();
+  return credit ? <Text size='xs' c='dimmed' mt='xl'>Maps {credit}</Text> : null;
+}
 
 /** Web Mercator, in pixels at `zoom` — the same projection the tiles are cut in. */
 function worldPixel(lat: number, lng: number, zoom: number): { x: number; y: number } {
@@ -45,10 +60,9 @@ function tileUrl(template: string, z: number, x: number, y: number): string {
  * It fills its parent and draws nothing until that parent has a size, since
  * which tiles are needed depends on it.
  */
-export function StaticMap({ lat, lng, zoom = DEFAULT_ZOOM }: StaticMapProps) {
+export function StaticMap({ lat, lng, zoom = DEFAULT_ZOOM, credit = true }: StaticMapProps) {
   const { ref, width, height } = useElementSize();
-  /** The style the reader's maps open in. */
-  const layer = mapStyles().find((style) => style.id === defaultMapStyle());
+  const { layer, credit: attribution } = shownStyle();
 
   const tiles: { key: string; src: string; left: number; top: number }[] = [];
   if (layer && width > 0 && height > 0) {
@@ -71,11 +85,6 @@ export function StaticMap({ lat, lng, zoom = DEFAULT_ZOOM }: StaticMapProps) {
       }
     }
   }
-
-  const attribution = layer?.tiles
-    .map((tile) => tile.options?.attribution)
-    .filter((text) => typeof text === 'string')
-    .join(' · ');
 
   return (
     <Box ref={ref} pos='relative' w='100%' h='100%' style={{ overflow: 'hidden' }}>
@@ -106,7 +115,7 @@ export function StaticMap({ lat, lng, zoom = DEFAULT_ZOOM }: StaticMapProps) {
         </svg>
       )}
 
-      {attribution && (
+      {credit && attribution && (
         // The tile providers' terms want their credit on the map itself.
         <Box
           style={{

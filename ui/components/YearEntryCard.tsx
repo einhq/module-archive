@@ -1,5 +1,5 @@
 import { Badge } from '@mantine/core';
-import type { AlbumEntry } from '@ein/ui/hooks';
+import type { AlbumListItem } from '@archive/media/api';
 import type { TimelineEntry } from '@archive/timeline/api';
 import { CardTextParts, formatRange, plainMarkdown } from '@ein/ui/lib';
 import { AlbumCard, albumCardText } from '../media/components/AlbumCard.tsx';
@@ -11,18 +11,18 @@ const basename = (path: string): string => path.split('/').pop() ?? path;
 /**
  * The listing-shaped album a timeline entry describes.
  *
- * `hasFilesDir` is unknown here; the cover loader probes the other layout when
+ * `hasFilesDir` and its cover are unknown here; the cover loader probes the other layout when
  * the first comes up empty, as it does for a search hit.
  */
-const albumOf = (entry: TimelineEntry): AlbumEntry => ({
+const albumOf = (entry: TimelineEntry): AlbumListItem => ({
   name: basename(entry.path),
   title: entry.title,
   path: entry.path,
   hasFilesDir: false,
+  itemCount: entry.count ?? 0,
   origin: entry.kind === 'auto-album' ? 'auto' : undefined,
   timeStart: entry.exactDate ?? entry.date,
   timeEnd: entry.endDate,
-  memberCount: entry.count,
 });
 
 type YearEntryCardProps = {

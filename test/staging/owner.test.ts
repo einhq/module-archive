@@ -1,5 +1,6 @@
 /**
- * The decisions as the inbox's owner makes them, not an administrator: Anna Andersson promotes,
+ * The decisions as the inbox's owner makes them, not an administrator, with their entries as archive up to 0.22.23
+ * wrote them, so that a filing or a discard is undone by its plan (`undoOlder`): Anna Andersson promotes,
  * discards and files her own organizer-made groups, lists her journal and undoes each
  * decision. A promote of a photo she may not move changes nothing; one that fails part-way leaves a
  * `partial` entry that undoes what it did. A group promoted to the library's default owner comes back
@@ -25,6 +26,7 @@ import { assertEquals, assertStringIncludes } from '@std/assert';
 import { isHiddenMode, MODE_HIDDEN } from '@ein/client';
 import { ADMIN_ACCESS, createTestContext, type ShellClient, testCommands } from '@ein/testing';
 import { listing, makeGroup, readMembers, stagePhotos } from './decisions-fixture.ts';
+import { decideAsOlderRelease } from './older-release.ts';
 
 const testCtx = createTestContext({ modules: ['archive'] });
 
@@ -34,6 +36,7 @@ const GROUPS = `${STAGING}/albums/inbox`;
 
 Deno.test({ name: 'the inbox owner decides and undoes', sanitizeResources: false, sanitizeOps: false }, async (t) => {
   const { vfs } = await testCtx.setup();
+  decideAsOlderRelease(vfs);
   const admin: ShellClient = await testCtx.server.createShellClient();
   const clients: ShellClient[] = [admin];
   const cmd = testCommands(admin);
@@ -633,10 +636,10 @@ Deno.test({ name: 'the inbox owner decides and undoes', sanitizeResources: false
       assertEquals(await accessOf(bobs), inAlbum);
       await cmd.shouldSucceed(`rm -r ${BATCH}/his`);
 
-      // What was made under a photo its owner cannot enter, and what a filed link leads to.
+      // What was made under a photo its owner cannot enter, and what a link in a filed folder leads to.
       const [plain] = await stagePhotos(vfs, dir, 'plain', 1, owner);
-      await asAnna.shouldSucceed(`mkdir /home/anna/priv && chmod 0700 /home/anna/priv && ln -s /home/anna/priv ${BATCH}/lnk`);
-      const last = (await anna.execJson<AlbumAddResult>(`album add ${ALBUMS_ROOT}/Last ${dir} ${BATCH}/lnk --create`)).journal![0];
+      await asAnna.shouldSucceed(`mkdir /home/anna/priv && chmod 0700 /home/anna/priv && ln -s /home/anna/priv ${dir}/lnk`);
+      const last = (await anna.execJson<AlbumAddResult>(`album add ${ALBUMS_ROOT}/Last ${dir} --create`)).journal![0];
       const faces = `${ALBUMS_ROOT}/Last/dunes/plain-0.jpg`;
       await asAnna.shouldSucceed(`mkdir -p ${faces}/thumbnails/one && access-set ${faces} --reference ${ALBUMS_ROOT}/Last/dunes`);
       assertEquals((await undo(last)).failed, []);
@@ -1117,7 +1120,61 @@ Deno.test({ name: 'the inbox owner decides and undoes', sanitizeResources: false
       await cmd.shouldSucceed(`rm -r ${BATCH}/taken.jpg ${BATCH}/mine`);
     });
 
-    await t.step('a staged softlink is filed and undone as itself: what it leads to keeps its sharing and its owner', async () => {
+    await t.step('a staged softlink, or a path through one, is not filed; it is discarded, and goes along in a folder', async () => {
+      const away = '/home/anna/away';
+      const [toFolder, toFile, nowhere] = ['to-away', 'to-away-photo', 'to-nowhere'].map((name) => `${BATCH}/${name}`);
+      const [photo] = await stagePhotos(vfs, BATCH, 'near', 1, owner);
+      await asAnna.shouldSucceed(`mkdir -p ${away}/deep`);
+      const [far] = await stagePhotos(vfs, away, 'far', 1, owner);
+      const [deep] = await stagePhotos(vfs, `${away}/deep`, 'deeper', 1, owner);
+      await asAnna.shouldSucceed(`ln -s ${away} ${toFolder} && ln -s ${far} ${toFile} && ln -s ${away}/gone ${nowhere}`);
+      await cmd.shouldSucceed(`mknode -t album ${ALBUMS_ROOT}/Refusing && chmod 0777 ${ALBUMS_ROOT}/Refusing`);
+      await makeGroup(vfs, `${GROUPS}/2019-08-01`, 'Whole', [photo], owner);
+      const all =
+        async () => [await listing(vfs, BATCH), await listing(vfs, away), await listing(vfs, `${away}/deep`), await listing(vfs, GROUPS), await listing(vfs, ALBUMS_ROOT)];
+      const entries = async () => (await vfs.children(ADMIN_ACCESS, `${STAGING}/journal`)).length;
+      const before = [await all(), await entries()];
+      const refused = async (command: string, says: string, leadsTo: string) => {
+        assertStringIncludes(
+          (await anna.exec(command)).error ?? '',
+          `nothing was filed: ${says}, which leads to ${leadsTo}; file what it leads to instead, or discard the link`,
+        );
+      };
+      const past = (path: string) => `${toFolder}/${path} is reached through the link ${toFolder}`;
+
+      for (const target of [`${ALBUMS_ROOT}/Refusing`, `${ALBUMS_ROOT}/New`]) {
+        const create = target.endsWith('New') ? ' --create' : '';
+        await refused(`album add ${target} ${photo} ${toFile}${create}`, `${toFile} is a link`, far);
+        await refused(`album add ${target} ${photo} ${toFolder}${create}`, `${toFolder} is a link`, away);
+        await refused(`album add ${target} ${photo} ${nowhere}${create}`, `${nowhere} is a link`, `${away}/gone`);
+        await refused(`album add ${target} ${photo} ${toFolder}/far-0.jpg${create}`, past('far-0.jpg'), away);
+        await refused(`album add ${target} ${toFolder}/deep/deeper-0.jpg${create}`, past('deep/deeper-0.jpg'), away);
+      }
+      assertEquals([await all(), await entries()], before);
+
+      // A group somebody put such a path in; accept refuses before the first group is filed.
+      await makeGroup(vfs, `${GROUPS}/2019-08-02`, 'Through', [`${toFolder}/far-0.jpg`], owner);
+      const grouped = [await all(), await entries()];
+      await refused(`staging promote 2019-08-02 --name Through`, past('far-0.jpg'), away);
+      await refused(`staging promote 2019-08-02 --into ${ALBUMS_ROOT}/Refusing`, past('far-0.jpg'), away);
+      await refused(`staging accept 2019-08-01 2019-08-02 --confidence low`, past('far-0.jpg'), away);
+      assertEquals([await all(), await entries()], grouped);
+
+      const gone = await anna.execJson<StagingDiscardResult>(`staging discard ${toFile} ${toFolder} ${nowhere}`);
+      assertEquals(gone.failed, []);
+      assertEquals((await listing(vfs, BATCH)).filter((each) => each.name.startsWith('to-')), []);
+      assertEquals([await vfs.exists(ADMIN_ACCESS, far), await vfs.exists(ADMIN_ACCESS, deep)], [true, true]);
+
+      const holding = `${BATCH}/holding`;
+      await asAnna.shouldSucceed(`mkdir ${holding} && ln -s ${far} ${holding}/far.jpg`);
+      const filed = (await anna.execJson<AlbumAddResult>(`album add ${ALBUMS_ROOT}/Refusing ${holding}`)).journal![0];
+      assertEquals((await vfs.get(ADMIN_ACCESS, `${ALBUMS_ROOT}/Refusing/holding/far.jpg`, { follow: false })).props.softlink, far);
+      assertEquals((await undo(filed)).failed, []);
+      assertEquals((await vfs.get(ADMIN_ACCESS, `${holding}/far.jpg`, { follow: false })).props.softlink, far);
+      await cmd.shouldSucceed(`rm -r ${holding} ${GROUPS}/2019-08-01 ${photo} ${away}`);
+    });
+
+    await t.step('a softlink an earlier release filed is undone as itself: what it leads to keeps its sharing and its owner', async () => {
       const accessOf = async (path: string) => {
         const { uid, gid, mode, acl } = (await vfs.get(ADMIN_ACCESS, path, { follow: false })).props;
         return [uid, gid, mode, acl ?? []];
@@ -1134,7 +1191,29 @@ Deno.test({ name: 'the inbox owner decides and undoes', sanitizeResources: false
 
       const album = `${ALBUMS_ROOT}/Linked`;
       await cmd.shouldSucceed(`mknode -t album ${album} && access-set ${album} --group users --mode 0777`);
-      const file = async (paths: string[]) => (await anna.execJson<AlbumAddResult>(`album add ${album} ${paths.join(' ')}`)).journal![0];
+      // As archive up to 0.22.23 filed them: the links as they are, in the entry and in the server's record of it.
+      const file = async (paths: string[]) => {
+        const [beside] = await stagePhotos(vfs, BATCH, 'filed-with', 1, owner);
+        const plain = paths.filter((path) => !links.some((link) => path === link || path.startsWith(`${link}/`)));
+        const id = (await anna.execJson<AlbumAddResult>(`album add ${album} ${[beside, ...plain].join(' ')}`)).journal![0];
+        const at = `${STAGING}/journal/${id}`;
+        const plan = await anna.execJson<{ moves: Record<string, unknown>[] }>(`cat ${at}`);
+        const own = plan.moves.find((move) => move.from === beside)!;
+        const moves = plan.moves.filter((move) => move !== own);
+        for (const from of paths.filter((path) => !plain.includes(path))) {
+          const to = `${album}/${from.split('/').pop()}`;
+          const { id, props } = await vfs.get(ADMIN_ACCESS, from, { readlink: true });
+          moves.push({ id, from, to, mode: props.mode, gid: props.gid, acl: props.acl });
+          if (props.softlink === undefined) await asAnna.shouldSucceed(`access-set -L --reference ${album} ${from}`);
+          const [moved] = await vfs.renameMany({ ...ADMIN_ACCESS, ...owner, admin: false, seesHidden: true }, [{ from, to }], { failIfExists: true });
+          if (moved.status === 'rejected') throw moved.reason;
+        }
+        await asAnna.shouldSucceed(`rm ${album}/filed-with-0.jpg && echo '${JSON.stringify({ ...plan, moves })}' > ${at}`);
+        const record = `/var/lib/archive/filed/${(await vfs.get(ADMIN_ACCESS, at)).id}`;
+        const known = await admin.execJson<Record<string, unknown>>(`cat ${record}`);
+        await cmd.shouldSucceed(`echo '${JSON.stringify({ ...known, files: moves.map((move) => move.id) })}' > ${record}`);
+        return id;
+      };
       const entry = await file([...links, photo]);
       const filed = links.map((link) => link.replace(BATCH, album));
       assertEquals(await all([...led, ...filed]), before.slice(0, -1));
@@ -1160,8 +1239,37 @@ Deno.test({ name: 'the inbox owner decides and undoes', sanitizeResources: false
       assertEquals((await seeing.execJson<StagingUndoResult>(`staging undo ${last}`)).failed, []);
       const isHidden = async (path: string) => isHiddenMode((await accessOf(path))[2] as number);
       assertEquals([await isHidden(`${priv}.txt`), await isHidden(links[1])], [true, true]);
-      await testCommands(seeing).shouldSucceed(`access-set ${priv}.txt --unhide && rm ${links.join(' ')} ${photo}`);
+      // Hidden when the link was filed, and shown since: the link is shown too (EIN-2553).
+      const shown = await file([links[1]]);
+      await testCommands(seeing).shouldSucceed(`access-set ${priv}.txt --unhide`);
+      assertEquals((await seeing.execJson<StagingUndoResult>(`staging undo ${shown}`)).failed, []);
+      assertEquals([await isHidden(`${priv}.txt`), await isHidden(links[1])], [false, false]);
       assertEquals(await accessOf(`${priv}.txt`), before[4]);
+
+      // The link and what it leads to filed together, and hidden in the album: shown again together.
+      const pair = `${BATCH}/to-beside`;
+      await asAnna.shouldSucceed(`ln -s ${photo} ${pair}`);
+      links.push(pair);
+      const both = await file([pair, photo]);
+      await testCommands(seeing).shouldSucceed(`access-set ${album}/beside-0.jpg --hide`);
+      assertEquals(await isHidden(`${album}/to-beside`), true);
+      assertEquals((await seeing.execJson<StagingUndoResult>(`staging undo ${both}`)).failed, []);
+      assertEquals([await isHidden(photo), await isHidden(pair)], [false, false]);
+
+      // Where a hidden link leads is not said to who does not see it.
+      await testCommands(seeing).shouldSucceed(`access-set ${priv}.txt --hide`);
+      const blind = (await anna.exec(`album add ${album} ${links[1]}`)).error ?? '';
+      assertStringIncludes(blind, `${links[1]} is a link; file`);
+      assertEquals(blind.includes(`${priv}.txt`), false);
+      await testCommands(seeing).shouldSucceed(`access-set ${priv}.txt --unhide`);
+
+      // Filed by a path through a link: back, but its sharing cannot be set there, which is said (EIN-2552).
+      const through = await file([`${links[0]}/a.txt`]);
+      const told = await undo(through);
+      assertEquals([told.restoredFiles, told.failed.map((each) => each.files)], [1, [[`${links[0]}/a.txt`]]]);
+      assertStringIncludes(told.failed[0].reason, 'who can see them');
+      assertEquals(await vfs.exists(ADMIN_ACCESS, `${priv}/a.txt`), true);
+      await asAnna.shouldSucceed(`rm ${links.join(' ')} ${photo}`);
     });
 
     await t.step('what a filed folder holds comes back hers when its album went to the default owner, but for what was not', async () => {

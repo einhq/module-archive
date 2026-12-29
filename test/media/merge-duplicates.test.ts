@@ -1,11 +1,11 @@
 /**
- * merge-duplicates: the kept file is filled in from the drops, never overwritten — fields, named
- * boxes, people tags, comments, a paired sidecar and the drops' library albums; the drops go to the trash as one
+ * merge-duplicates: the kept file is filled in from the drops, never overwritten — fields, links a person made,
+ * named boxes, people tags, comments, a paired sidecar, the files under it and the drops' library albums; the drops go to the trash as one
  * batch, leaving their suggested albums with the staged kept file in their place;
  * `trash restore <batch>` undoes it; and what cannot be done is refused before anything changes.
  */
 
-import { ALBUMS_ROOT, PEOPLE_ROOT } from '@archive/paths';
+import { ALBUMS_ROOT, CAMERAS_ROOT, LOCATIONS_ROOT, PEOPLE_ROOT } from '@archive/paths';
 import { assert, assertEquals } from '@std/assert';
 import { join } from '@std/path';
 import { ADMIN_ACCESS, createTestContext, testCommands } from '@ein/testing';
@@ -25,6 +25,8 @@ type Attrs = {
   takenAtNote?: string;
   positionManual?: { lat: number; lng: number };
   labels?: string[];
+  cameraPath?: string;
+  ocrLanguageManual?: string;
 };
 
 Deno.test({ name: 'merge-duplicates', sanitizeResources: false, sanitizeOps: false }, async (t) => {
@@ -91,6 +93,23 @@ Deno.test({ name: 'merge-duplicates', sanitizeResources: false, sanitizeOps: fal
       const own = await attrs(`${LAKE}/own.jpg`);
       assertEquals([own.description, own.whenManual, own.positionManual], ['Mine', '2001', { lat: 60, lng: 15 }]);
       assertEquals(own.labels, ['dawn']);
+    });
+
+    await t.step('a typed month gives way to the time the kept file has itself in it, and not to one outside it', async () => {
+      for (
+        const [name, takenAt, merged, kept] of [['in-june.jpg', '2019-06-14T10:12:33+02:00', [], undefined], [
+          'in-july.jpg',
+          '2019-07-14T10:12:33+02:00',
+          ['time'],
+          '2019-06',
+        ]] as const
+      ) {
+        for (const each of [name, `small-${name}`]) await file(`${LAKE}/${each}`);
+        await vfs.update(ADMIN_ACCESS, `${LAKE}/${name}`, { attrs: { takenAt, takenAtSource: 'camera' } });
+        await cmd.shouldSucceed(`file-set-time ${LAKE}/small-${name} 2019-06`);
+        const result = await client.execJson<MergeDuplicatesResult>(`merge-duplicates ${LAKE}/${name} ${LAKE}/small-${name}`);
+        assertEquals([result.merged, (await attrs(`${LAKE}/${name}`)).whenManual], [merged, kept]);
+      }
     });
 
     await t.step('a dry run says what it would do and changes nothing', async () => {
@@ -399,6 +418,71 @@ Deno.test({ name: 'merge-duplicates', sanitizeResources: false, sanitizeOps: fal
       assertEquals([keep.attrs.takenAt, keep.attrs.takenAtSource], ['2019-06-01T12:34:56Z', 'sidecar']);
       const shared = await vfs.get(ADMIN_ACCESS, `${STAGED}/sidecar-edited.jpg/sidecar`, { follow: false, readlink: true });
       assertEquals(shared.props.softlink, `${STAGED}/sidecar-keep.jpg/sidecar`);
+    });
+
+    await t.step('who took it and the place it was linked to by hand go over, but not a place its point gave it', async () => {
+      const [pier, mill] = [`${LOCATIONS_ROOT}/pier`, `${LOCATIONS_ROOT}/mill`];
+      await cmd.shouldSucceed(`mkdir -p ${LOCATIONS_ROOT} && mknode -t location ${pier} && mknode -t location ${mill}`);
+      const link = (path: string, softlink: string, attrs: Record<string, unknown> = {}) =>
+        vfs.create(ADMIN_ACCESS, 'softlink', path, 'location', { props: { mode: 0o777, softlink }, attrs });
+      const leadsTo = async (path: string) => (await vfs.get(ADMIN_ACCESS, path, { follow: false })).props.softlink;
+      for (const name of ['took-keep.jpg', 'took-drop.jpg', 'own-keep.jpg', 'own-drop.jpg', 'shape-drop.jpg']) await file(`${LAKE}/${name}`);
+      for (const drop of ['took-drop.jpg', 'own-drop.jpg']) {
+        await cmd.shouldSucceed(`file-set-photographer ${LAKE}/${drop} ${PEOPLE_ROOT}/anna`);
+        await link(`${LAKE}/${drop}`, pier);
+      }
+      await link(`${LAKE}/took-keep.jpg`, mill, { linkSource: 'shape' });
+      const taken = await client.execJson<MergeDuplicatesResult>(`merge-duplicates ${LAKE}/took-keep.jpg ${LAKE}/took-drop.jpg`);
+      assertEquals(taken.merged, ['place', 'photographer']);
+      assertEquals([await leadsTo(`${LAKE}/took-keep.jpg/photographer`), await leadsTo(`${LAKE}/took-keep.jpg/location`)], [`${PEOPLE_ROOT}/anna`, pier]);
+
+      await cmd.shouldSucceed(`file-set-photographer ${LAKE}/own-keep.jpg ${PEOPLE_ROOT}/bertil`);
+      await link(`${LAKE}/own-keep.jpg`, mill);
+      await link(`${LAKE}/shape-drop.jpg`, pier, { linkSource: 'shape' });
+      assertEquals((await client.execJson<MergeDuplicatesResult>(`merge-duplicates ${LAKE}/own-keep.jpg ${LAKE}/own-drop.jpg`)).merged, []);
+      assertEquals([await leadsTo(`${LAKE}/own-keep.jpg/photographer`), await leadsTo(`${LAKE}/own-keep.jpg/location`)], [`${PEOPLE_ROOT}/bertil`, mill]);
+      await file(`${LAKE}/unplaced.jpg`);
+      assertEquals((await client.execJson<MergeDuplicatesResult>(`merge-duplicates ${LAKE}/unplaced.jpg ${LAKE}/shape-drop.jpg`)).merged, []);
+    });
+
+    await t.step('the camera and the text language somebody said of a drop go over, and none of its own is overwritten', async () => {
+      const [box, folding] = [`${CAMERAS_ROOT}/box`, `${CAMERAS_ROOT}/folding`];
+      await cmd.shouldSucceed(`mkdir -p ${CAMERAS_ROOT} && mknode -t camera ${box} --as name=Box && mknode -t camera ${folding} --as name=Folding`);
+      for (const name of ['shot-keep.jpg', 'shot-drop.jpg', 'shot-own.jpg', 'shot-also.jpg']) await file(`${LAKE}/${name}`);
+      for (const drop of ['shot-drop.jpg', 'shot-also.jpg']) {
+        await cmd.shouldSucceed(`camera-link --camera ${box} ${LAKE}/${drop} && file-set-text-language ${LAKE}/${drop} sv`);
+      }
+      await cmd.shouldSucceed(`camera-link --camera ${folding} ${LAKE}/shot-own.jpg && file-set-text-language ${LAKE}/shot-own.jpg de`);
+      const said = async (name: string) => {
+        const { cameraPath, ocrLanguageManual } = await attrs(`${LAKE}/${name}`);
+        return [cameraPath, ocrLanguageManual];
+      };
+      assertEquals((await client.execJson<MergeDuplicatesResult>(`merge-duplicates ${LAKE}/shot-keep.jpg ${LAKE}/shot-drop.jpg`)).merged, ['camera', 'language']);
+      assertEquals(await said('shot-keep.jpg'), [box, 'sv']);
+      assertEquals((await client.execJson<MergeDuplicatesResult>(`merge-duplicates ${LAKE}/shot-own.jpg ${LAKE}/shot-also.jpg`)).merged, []);
+      assertEquals(await said('shot-own.jpg'), [folding, 'de']);
+    });
+
+    await t.step('the files kept under a drop go over, but for those the kept file has, shared as it is', async () => {
+      const raw = (path: string, name: string, sha256: string) =>
+        vfs.createTree(ADMIN_ACCESS, path, [{
+          type: 'directory',
+          name: 'versions',
+          children: [{ type: 'file', name, props: { mode: 0o600 }, attrs: { mimetype: 'image/x-canon-cr2', sourceId: 'before', frozen: true, sha256 } }],
+        }]);
+      for (const name of ['raw-keep.jpg', 'raw-one.jpg', 'raw-two.jpg', 'raw-three.jpg']) await file(`${LAKE}/${name}`);
+      await vfs.update(ADMIN_ACCESS, `${LAKE}/raw-keep.jpg`, { props: { mode: 0o640 } });
+      await raw(`${LAKE}/raw-one.jpg`, 'IMG_0001.CR2', 'aa');
+      await raw(`${LAKE}/raw-two.jpg`, 'IMG_0001.CR2', 'bb');
+      await raw(`${LAKE}/raw-three.jpg`, 'copy.CR2', 'aa');
+      const result = await client.execJson<MergeDuplicatesResult>(`merge-duplicates ${LAKE}/raw-keep.jpg ${LAKE}/raw-one.jpg ${LAKE}/raw-two.jpg ${LAKE}/raw-three.jpg`);
+      assertEquals(result.merged, ['versions']);
+      const { id } = await vfs.get(ADMIN_ACCESS, `${LAKE}/raw-keep.jpg`);
+      const under = await vfs.children<{ sha256?: string; sourceId?: string }>(ADMIN_ACCESS, `${LAKE}/raw-keep.jpg/versions`);
+      assertEquals(
+        under.map(({ name, node }) => [name, node.attrs.sha256, node.attrs.sourceId, node.props.mode]).sort(),
+        [['IMG_0001 (2).CR2', 'bb', id, 0o640], ['IMG_0001.CR2', 'aa', id, 0o640]],
+      );
     });
   } finally {
     client.close();
