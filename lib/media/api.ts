@@ -633,6 +633,21 @@ export type DatedMedia = {
   album?: { path: string; name: string };
 };
 
+/** `highlights`: what was chosen of a period, and the album made of it. */
+export type HighlightsAnswer = {
+  /** The first and last day, `YYYY-MM-DD`. */
+  from: string;
+  to: string;
+  /** How many there were to choose from. */
+  candidates: number;
+  /** How many of the period were left out because another camera took them, or no known one. */
+  left: { otherCamera: number; noCamera: number };
+  /** What was chosen, oldest first. */
+  items: (DatedMedia & { starred?: true; staged?: true })[];
+  /** The album made of them, with `--album`. */
+  album?: string;
+};
+
 /** `dayinhistory`: one calendar day, in every year the archive has something on it. */
 export type DayInHistory = {
   /** `MM-DD` the years below are all a slice of. */

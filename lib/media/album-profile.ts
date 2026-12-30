@@ -20,7 +20,7 @@ import type { Command, Node, NodeChildEntry } from '@ein/client';
 import { isOriginalMedia, withoutHidden } from '@ein/client';
 import type { AlbumProfile } from '@archive/media/api';
 import { PICTURE_DIR } from '@media/pictures';
-import { NON_MEMBER_LINK_NAMES } from '@archive/media/types';
+import { HIGHLIGHTS_ORIGIN, NON_MEMBER_LINK_NAMES } from '@archive/media/types';
 import { AUTO_ORIGIN } from '@archive/staging/auto-album';
 import { idsAt, nodesAt } from '@archive/staging/nodes-at';
 import { readSignals } from '@archive/staging/signals';
@@ -615,6 +615,6 @@ export const markChecked = async (vfs: Vfs, access: Access, profiles: { path: st
   await vfs.updateEach(access, profiles.map(({ path, profile }) => ({ ref: path, attrs: { [PROFILE_ATTR]: { ...profile, checkedAt: now } } })));
 };
 
-/** Whether `node` at `path` is a library album a profile is kept for: an album within `root` that staging did not suggest. */
+/** Whether `node` at `path` is a library album a profile is kept for: an album within `root` that neither staging suggested nor `highlights` made. */
 export const isProfiled = (node: { type: string; attrs: Record<string, unknown> }, path: string, root: string): boolean =>
-  node.type === NODE_TYPE_ALBUM && node.attrs.origin !== AUTO_ORIGIN && path.startsWith(`${root}/`);
+  node.type === NODE_TYPE_ALBUM && node.attrs.origin !== AUTO_ORIGIN && node.attrs.origin !== HIGHLIGHTS_ORIGIN && path.startsWith(`${root}/`);

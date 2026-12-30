@@ -1,0 +1,140 @@
+#!ts
+/**
+ * highlights — choose a period's highlights, and make an album of them.
+ *
+ *   highlights [<period>] [--owner=<person>]… [--camera=<camera>]… [--not-camera=<camera>]… [--count=<n>]
+ *   highlights [<period>] … --album [--name=<name>] [--access=<who>]
+ *
+ * `<period>` is a year, a month or a day, the current year by default. Without `--owner` and
+ * `--camera`, every picture of the library may be chosen; with `--staging`, of the caller's staging area too. `--album` makes a new album of softlinks
+ * to what was chosen; it is an album like any other from then on. How they are
+ * chosen is `@archive/media/highlights`.
+ */
+
+import { basename } from '@std/path';
+import { type CmdReturn, collectUnknownFlags, type Command, parseArgs, reportUnknownFlags, systemDay } from '@ein/client';
+import type { StarEntry } from '@ein/api';
+import type { HighlightsAnswer } from '@archive/media/api';
+import { albumOfLinks, highlightCandidates, pickHighlights } from '@archive/media/highlights';
+import { ACCESS_CHOICES } from '@archive/media/new-album';
+import { stagingRoots } from '@archive/staging/paths';
+import { resolveSubject } from '@archive/subjects';
+
+const DEFAULT_COUNT = 150;
+const MAX_COUNT = 1000;
+
+/** The first and last day of a year, a month or a day; undefined for anything else. */
+const daysOf = (period: string): { from: string; to: string } | undefined => {
+  if (!/^\d{4}(-\d{2}(-\d{2})?)?$/.test(period)) return undefined;
+  const [year, month, day] = period.split('-').map(Number);
+  const first = new Date(Date.UTC(year, (month ?? 1) - 1, day ?? 1));
+  const last = day ? first : new Date(Date.UTC(year, month ?? 12, 0));
+  const from = first.toISOString().slice(0, 10);
+  return from.startsWith(period) ? { from, to: last.toISOString().slice(0, 10) } : undefined;
+};
+
+const answerOf = async <T>(cmd: Command, command: string): Promise<T> => {
+  const ran = await cmd.execute(`JSON_OUTPUT=1 ${command}`);
+  if (ran.code !== 0) throw new Error(ran.stderr.trim() || `${command.split(' ')[0]} failed`);
+  return JSON.parse(ran.stdout) as T;
+};
+
+const highlights = async (cmd: Command): CmdReturn => {
+  const unknown: string[] = [];
+  const flags = parseArgs(cmd.args, {
+    boolean: ['album', 'staging'],
+    string: ['owner', 'camera', 'not-camera', 'count', 'name', 'access'],
+    collect: ['owner', 'camera', 'not-camera'],
+    unknown: collectUnknownFlags(unknown),
+  });
+  if (await reportUnknownFlags(cmd, unknown)) return 1;
+
+  try {
+    const period = String(flags._[0] ?? systemDay().slice(0, 4));
+    const days = daysOf(period);
+    if (!days || flags._.length > 1) throw new Error('expected one period, as YYYY, YYYY-MM or YYYY-MM-DD');
+    const count = Number(flags.count ?? DEFAULT_COUNT);
+    if (!Number.isInteger(count) || count < 1 || count > MAX_COUNT) throw new Error(`--count must be a whole number from 1 to ${MAX_COUNT}`);
+    if (!flags.album && (flags.name !== undefined || flags.access !== undefined)) throw new Error('--name and --access are for --album');
+
+    const subjects = (kind: 'person' | 'camera', refs: unknown) => Promise.all((refs as string[] ?? []).map((ref) => resolveSubject(cmd, kind, ref)));
+    const [owners, cameras, notCameras] = await Promise.all([subjects('person', flags.owner), subjects('camera', flags.camera), subjects('camera', flags['not-camera'])]);
+    const { HOME: home } = cmd.env;
+    if (flags.staging && (!home || home === '/')) throw new Error('--staging: no home directory (log in first)');
+    const staging = flags.staging ? stagingRoots(basename(home!)).stagingPath : undefined;
+    // Someone not signed in has no home, and no stars.
+    const stars = await answerOf<StarEntry[]>(cmd, 'star list').catch(() => []);
+    const { candidates, left } = await highlightCandidates(cmd, {
+      ...days,
+      owners,
+      cameras: cameras.map((camera) => camera.path),
+      notCameras: notCameras.map((camera) => camera.path),
+      ...(staging ? { staging } : {}),
+      stars: new Set(stars.map((star) => star.target)),
+    });
+    const picked = pickHighlights(candidates, count);
+
+    let album: string | undefined;
+    if (flags.album) {
+      if (picked.length === 0) {
+        throw new Error(
+          `nothing to choose from in ${period}${left.noCamera + left.otherCamera > 0 ? ` (${left.otherCamera} by other cameras, ${left.noCamera} with no known camera)` : ''}`,
+        );
+      }
+      const name = String(flags.name ?? '').trim() || `Highlights ${period}`;
+      album = await albumOfLinks(cmd, name, picked.map((item) => item.media.path), flags.access === undefined ? undefined : String(flags.access));
+    }
+
+    if (cmd.json) {
+      const items = picked.map((item) => ({ ...item.media, ...(item.starred ? { starred: true as const } : {}), ...(item.staged ? { staged: true as const } : {}) }));
+      await cmd.writeJSON({ ...days, candidates: candidates.length, left, items, ...(album ? { album } : {}) } satisfies HighlightsAnswer);
+      return 0;
+    }
+    if (album) await cmd.writeLn(`Made ${album} of ${picked.length} highlights, chosen from ${candidates.length}`);
+    else for (const item of picked) await cmd.writeLn(item.media.path);
+    const staged = picked.filter((item) => item.staged).length;
+    if (album && staged > 0) await cmd.writeLn(`${staged} of them are still in your staging: only you see those in the album until they are filed`);
+    if (left.otherCamera + left.noCamera > 0) await cmd.writeError(`highlights: left out ${left.otherCamera} by other cameras and ${left.noCamera} with no known camera\n`);
+    return 0;
+  } catch (error) {
+    await cmd.writeError(`highlights: ${error instanceof Error ? error.message : String(error)}\n`);
+    return 1;
+  }
+};
+
+highlights.spec = {
+  name: 'highlights',
+  effect: 'read' as const,
+  description: "Choose a period's highlights, spread over its albums and days, and make an album of them",
+  args: [
+    { name: 'period', type: 'string' as const, description: 'a year, a month or a day, as YYYY, YYYY-MM or YYYY-MM-DD (default: this year)', optional: true },
+  ],
+  flags: [
+    {
+      name: 'owner',
+      type: 'string' as const,
+      description: 'only what the cameras of this person took while they were theirs, favouring pictures the person is in; a path or a slug (repeatable)',
+    },
+    { name: 'camera', type: 'string' as const, description: 'only what this camera took, beside those of each --owner; a path or a slug (repeatable)' },
+    { name: 'not-camera', type: 'string' as const, description: 'nothing this camera took, starred or not; a path or a slug (repeatable)' },
+    {
+      name: 'staging',
+      type: 'bool' as const,
+      description: 'choose from your own staging area too; what is chosen stays there, and others see it in the album once it is filed',
+    },
+    { name: 'count', type: 'number' as const, description: `how many to choose at most (default ${DEFAULT_COUNT}, at most ${MAX_COUNT})` },
+    { name: 'album', writes: true, type: 'bool' as const, description: 'make a new album that links what was chosen' },
+    { name: 'name', type: 'string' as const, description: "the album's name (default: Highlights and the period)" },
+    { name: 'access', type: 'string' as const, description: `who has access to the album (${ACCESS_CHOICES.join(', ')}; default: as your new albums are)` },
+  ],
+  examples: [
+    'highlights 2025',
+    'highlights 2025 --owner Anna_Andersson --owner Bo_Andersson --album',
+    'highlights --staging --album',
+    "highlights 2025-07 --camera Sailboat_Camera --count 40 --album --name 'Juli'",
+  ],
+  returns:
+    'HighlightsAnswer: the first and last day, how many there were to choose from, how many were left out for their camera, what was chosen, oldest first, and the album made of it.',
+};
+
+export default highlights;

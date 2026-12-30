@@ -16,6 +16,7 @@ import type { AlbumProfile, AlbumProfileResult } from '@archive/media/api';
 import { isProfiled, markChecked, PROFILE_ATTR, PROFILE_NAME, PROFILE_TYPE, profileAlbums, type ProfiledAlbum } from '@archive/media/album-profile';
 import { ALBUMS_ROOT } from '@archive/paths';
 import { AUTO_ORIGIN } from '@archive/staging/auto-album';
+import { HIGHLIGHTS_ORIGIN } from '@archive/media/types';
 
 /** Albums one `--all` page reads. */
 const PAGE = 200;
@@ -39,13 +40,13 @@ const checkedAtByAlbum = async (cmd: Command): Promise<Map<string, string>> => {
   }
 };
 
-/** Every library album, a page of album nodes at a time: those under the albums root that staging did not suggest. */
+/** Every library album, a page of album nodes at a time: those under the albums root that neither staging suggested nor `highlights` made. */
 async function* libraryAlbums(cmd: Command): AsyncGenerator<ProfiledAlbum[]> {
   let after: { value: string | null; id: string } | undefined;
   while (true) {
     const rows = await cmd.sys.vfs.query(cmd.access, {
       types: ['album'],
-      where: [{ ref: 'origin', op: 'ne', value: AUTO_ORIGIN }],
+      where: [AUTO_ORIGIN, HIGHLIGHTS_ORIGIN].map((origin) => ({ ref: 'origin', op: 'ne' as const, value: origin })),
       ...(after ? { after } : {}),
       limit: PAGE,
     });

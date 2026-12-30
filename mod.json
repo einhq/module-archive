@@ -1,6 +1,6 @@
 {
   "name": "archive",
-  "version": "0.22.25",
+  "version": "0.22.26",
   "description": "The archive: people and their family tree, locations and the trips devices make, cameras, photos, videos and documents, and finding things among them",
   "license": "MIT",
   "coreApi": "^0.16.79",
@@ -82,6 +82,7 @@
     "@archive/media/face-redetect": "./lib/media/face-redetect.ts",
     "@archive/media/face-subcluster": "./lib/media/face-subcluster.ts",
     "@archive/media/free-name": "./lib/media/free-name.ts",
+    "@archive/media/highlights": "./lib/media/highlights.ts",
     "@archive/media/media-stacks": "./lib/media/media-stacks.ts",
     "@archive/media/merge-duplicates": "./lib/media/merge-duplicates.ts",
     "@archive/media/name-quality": "./lib/media/name-quality.ts",
