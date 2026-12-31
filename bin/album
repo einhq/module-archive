@@ -526,7 +526,9 @@ const albumSet = async (cmd: Command, path: string, key: string, value: string):
  * Put files in an album, where it keeps its members (the album itself, or an imported album's
  * `files/`). A file is linked there, except a staged one going to an album outside staging, which
  * is filed there and shared as the album is (`fileStagedMany`, all of them in one go, journaled so
- * `staging undo` puts them back); a staged link is refused (`assertNoLinks`). A file the album already holds or links is left alone. With
+ * `staging undo` puts them back); a staged link is refused (`assertNoLinks`). With `link`, a staged
+ * file is linked like any other and stays staged: whoever may not enter that staging area does not
+ * see it in the album until it is filed, when the link follows it. A file the album already holds or links is left alone. With
  * `create`, an album that is not there is made first (`albumFor`), titled `name`, with the
  * access `access` asks for, and handed to its default owner once the files are in; what was filed there
  * stays its uploader's. The span is refreshed at once, since a member arriving in `files/` raises no membership
@@ -538,15 +540,16 @@ const albumAdd = async (cmd: Command, wanted: string, files: string[], flags: Re
     return 1;
   }
   const targets = [...new Set(files.map((file) => resolve(cmd.cwd, file)))];
+  const link = Boolean(flags.link);
   // Before the album is made, and before a link that leads nowhere is said to be missing.
-  await assertNoLinks(cmd.sys.vfs, cmd.access, targets.filter((target) => leavesStaging(target, resolve(cmd.cwd, wanted))));
+  if (!link) await assertNoLinks(cmd.sys.vfs, cmd.access, targets.filter((target) => leavesStaging(target, resolve(cmd.cwd, wanted))));
   const ids = new Set<string>();
   for (const target of targets) ids.add((await cmd.sys.vfs.get(cmd.access, target)).id);
   const linked = new Set(targets);
   const journal: AlbumStep['journal'] = [];
 
   const { path, made } = await albumFor(cmd, wanted, flags);
-  const fill = () => addTo(cmd, path, targets, made !== undefined, journal);
+  const fill = () => addTo(cmd, path, targets, { created: made !== undefined, link }, journal);
   // What the caller put in the new album is what lets them undo it.
   const record = (album: string) => recordMade(cmd, { id: album, path }, { ids, linked, journal });
   const result = made ? await filling(cmd, made, fill, record) : await fill();
@@ -564,8 +567,14 @@ const albumAdd = async (cmd: Command, wanted: string, files: string[], flags: Re
   return 0;
 };
 
-/** Link the files `targets` in the album at `path`, or file the staged ones there, with their entries put in `journal`, and refresh its span. */
-const addTo = async (cmd: Command, path: string, targets: string[], created: boolean, journal: AlbumStep['journal']): Promise<AlbumAddResult> => {
+/** Link the files `targets` in the album at `path`, or file the staged ones there unless `link`, with their entries put in `journal`, and refresh its span. */
+const addTo = async (
+  cmd: Command,
+  path: string,
+  targets: string[],
+  { created, link }: { created: boolean; link: boolean },
+  journal: AlbumStep['journal'],
+): Promise<AlbumAddResult> => {
   const { album, containerPath } = await albumMembers(cmd, path);
   const entries = await cmd.sys.vfs.children(cmd.access, containerPath);
   const used = await takenNames(cmd.sys.vfs, cmd.access, containerPath);
@@ -579,7 +588,7 @@ const addTo = async (cmd: Command, path: string, targets: string[], created: boo
       result.already.push(target);
       continue;
     }
-    if (leavesStaging(target, path)) {
+    if (!link && leavesStaging(target, path)) {
       staged.push(target);
       continue;
     }
@@ -748,7 +757,7 @@ const album = async (cmd: Command): CmdReturn => {
   const unknown: string[] = [];
   const flags = parseArgs(cmd.args, {
     string: ['name', 'description', 'cover', 'limit', 'cursor', 'access'],
-    boolean: ['create', 'uncounted'],
+    boolean: ['create', 'link', 'uncounted'],
     unknown: collectUnknownFlags(unknown),
   });
 
@@ -765,6 +774,7 @@ const album = async (cmd: Command): CmdReturn => {
   const path = resolve(cmd.cwd, pathArg ?? '');
 
   try {
+    if (flags.link && sub !== 'add') throw new Error('--link is for add');
     switch (sub) {
       case 'create':
         return await albumCreate(cmd, pathArg ? path : undefined, flags);
@@ -809,7 +819,7 @@ album.spec = {
       type: 'path' as const,
       variadic: true,
       description:
-        'add: the files to put in the album: linked, or moved there out of staging; move: the files or links to move into the album; info: more albums, up to 50 in all',
+        'add: the files to put in the album: linked, or moved there out of staging (without --link); move: the files or links to move into the album; info: more albums, up to 50 in all',
     },
   ],
   flags: [
@@ -823,6 +833,11 @@ album.spec = {
       name: 'create',
       type: 'bool' as const,
       description: 'add, move: make the album first when it is not there, or at the next free number when an album of another name than --name is',
+    },
+    {
+      name: 'link',
+      type: 'bool' as const,
+      description: 'add: link staged files too, which stay in staging; others see them in the album once they are filed',
     },
     { name: 'description', type: 'string' as const, description: 'album description (create)' },
     { name: 'cover', type: 'string' as const, description: 'cover media path (create)' },
@@ -838,6 +853,7 @@ album.spec = {
     'album set /archive/albums/Exempelalbum_2019 next /archive/albums/Exempelalbum_2020',
     "album create /archive/albums/Stugan --name 'Stugan' --access private",
     "album add /archive/albums/Sommar_2020 /home/anna/staging/files/inbox/upload-2026-10-01/IMG_0001.jpg --create --name 'Sommar 2020'",
+    'album add /archive/albums/Sommar_2020 /home/anna/staging/files/inbox/upload-2026-10-01/IMG_0002.jpg --link',
     'album move /archive/albums/Sommar_2020 /archive/albums/Exempelalbum_2019/IMG_0412.jpg /archive/albums/Exempelalbum_2019/IMG_0413.jpg',
     'album undo /archive/albums/Sommar_2020',
   ],

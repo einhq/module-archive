@@ -18,6 +18,8 @@ type Props = {
   subtitle?: string;
   /** The dialog's icon, for what is done with the album picked. */
   icon?: string;
+  /** What will happen to the files, said above the search. */
+  note?: string;
   /** Offer a new album under the name typed. */
   allowNew?: boolean;
   /** A few albums to offer before anything is typed: the recent ones. */
@@ -34,7 +36,7 @@ type Props = {
  * is listed even when it is not, as view only, so the reader sees why no new album of that name is
  * offered.
  */
-export function AlbumPickerDialog({ opened, title, subtitle, icon = 'library-plus', allowNew = true, suggested = [], busy = false, error, onClose, onPick }: Props) {
+export function AlbumPickerDialog({ opened, title, subtitle, icon = 'library-plus', note, allowNew = true, suggested = [], busy = false, error, onClose, onPick }: Props) {
   const access = useAccessIds();
   const [query, setQuery] = useState('');
   useEffect(() => {
@@ -59,6 +61,7 @@ export function AlbumPickerDialog({ opened, title, subtitle, icon = 'library-plu
       size='md'
     >
       <Stack gap='sm'>
+        {note && <Text size='sm'>{note}</Text>}
         <TextInput
           data-autofocus
           placeholder={allowNew ? 'Find an album, or name a new one' : 'Find an album'}

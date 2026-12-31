@@ -15,6 +15,7 @@ import { RESTORABLE, RestoreDialog } from './RestoreDialog.tsx';
 import { RestoredCompare } from './RestoredCompare.tsx';
 import { RestoreVideosDialog } from './RestoreVideosDialog.tsx';
 import { BlemishDialog } from './BlemishDialog.tsx';
+import { ALBUM_PUTS, albumPutsFor } from '../lib/album-put.ts';
 import { useAddToAlbum } from './AddToAlbumAction.tsx';
 import { CameraDialog } from './SetCameraAction.tsx';
 
@@ -131,7 +132,10 @@ export function useFileActions(options: FileActionsOptions): FileActions {
   const [choosingCamera, setChoosingCamera] = useState(false);
   const [removing, setRemoving] = useState(false);
   const { restored, dialog: compareDialog, open: comparing } = useRestoredCompare({ media, result, canEdit });
-  const album = useAddToAlbum(addToAlbumPath ? [addToAlbumPath] : [], reportError);
+  const albumPaths = addToAlbumPath ? [addToAlbumPath] : [];
+  const [albumPut, albumLink] = albumPutsFor(albumPaths);
+  const album = useAddToAlbum(albumPut, albumPaths, reportError);
+  const linking = useAddToAlbum('link', albumPaths, reportError);
   const [shownPath, setShownPath] = useState(media.path);
   if (shownPath !== media.path) {
     setShownPath(media.path);
@@ -159,7 +163,8 @@ export function useFileActions(options: FileActionsOptions): FileActions {
       });
     }
   }
-  if (addToAlbumPath) actions.push({ key: 'album', icon: 'library-plus', label: 'Add to album', onClick: album.open });
+  if (addToAlbumPath) actions.push({ key: 'album', icon: ALBUM_PUTS[albumPut].icon, label: ALBUM_PUTS[albumPut].label, onClick: album.open });
+  if (albumLink) actions.push({ key: 'album-link', icon: ALBUM_PUTS.link.icon, label: ALBUM_PUTS.link.label, onClick: linking.open });
   if (canEdit && (media.type === 'photo' || media.type === 'video')) {
     actions.push({ key: 'camera', icon: 'camera', label: 'Camera…', disabled: !details, onClick: () => setChoosingCamera(true) });
   }
@@ -202,6 +207,7 @@ export function useFileActions(options: FileActionsOptions): FileActions {
   const dialogs = (
     <>
       {addToAlbumPath && album.dialog}
+      {albumLink && linking.dialog}
       <RestoreVideosDialog opened={restoring && restorableVideo} onClose={() => setRestoring(false)} paths={[media.path]} onQueued={() => void result.refetch()} />
       <RestoreDialog
         opened={restoring && restorable}

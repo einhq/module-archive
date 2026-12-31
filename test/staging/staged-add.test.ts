@@ -105,6 +105,33 @@ Deno.test({
       assertEquals(result.added.map((entry) => entry.path), [`${files}/rock.jpg`]);
       assertEquals(await vfs.exists(ADMIN_ACCESS, `${files}/rock.jpg`), true);
     });
+
+    await t.step('with --link it is linked in a library album and stays staged, for its uploader alone until it is filed', async () => {
+      const staged = `${files}/rock.jpg`;
+      const before = (await vfs.get(ADMIN_ACCESS, staged)).props;
+      const result = await anna.execJson<AlbumAddResult>(`album add ${album} ${staged} --link`);
+      const link = `${album}/files/rock.jpg`;
+      assertEquals([result.added, result.moved, result.journal], [[{ path: staged, link }], [], undefined]);
+      const after = (await vfs.get(ADMIN_ACCESS, staged)).props;
+      assertEquals([after.mode, after.uid, after.gid], [before.mode, before.uid, before.gid]);
+      await asAnna.shouldSucceed(`cat ${link}`);
+      await testCommands(bob).shouldFail(`cat ${link}`);
+      assertEquals((await anna.execJson<AlbumAddResult>(`album add ${album} ${staged} --link`)).already, [staged]);
+
+      const { moved } = await anna.execJson<AlbumAddResult>(`album add ${ALBUMS_ROOT}/Rocks ${staged} --create`);
+      assertEquals((await vfs.get(ADMIN_ACCESS, link, { follow: false })).props.softlink, moved[0].to);
+    });
+
+    await t.step('album undo takes back a new album of links, and the staged file stays', async () => {
+      await asAnna.shouldSucceed(`echo fourth > ${files}/moss.jpg`);
+      const { album: made } = await anna.execJson<AlbumAddResult>(`album add ${ALBUMS_ROOT}/Moss ${files}/moss.jpg --create --link`);
+      await asAnna.shouldSucceed(`album undo ${made}`);
+      assertEquals([await vfs.exists(ADMIN_ACCESS, made), await vfs.exists(ADMIN_ACCESS, `${files}/moss.jpg`)], [false, true]);
+    });
+
+    await t.step('--link is refused for anything but add', async () => {
+      await asAnna.shouldFailWith(`album move ${album} ${files}/dune.jpg --link`, '--link is for add');
+    });
   } finally {
     for (const client of clients) client.close();
     await testCtx.teardown();

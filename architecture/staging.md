@@ -88,7 +88,7 @@ category's groups holding its in-process category lock
 Promotion is an identity-preserving move, not an import. Every way out of staging is a
 decision in [`lib/staging/decide.ts`](../lib/staging/decide.ts) —
 `staging promote <group>... (--into <album> | --name <title>)`, `staging accept`,
-`staging discard`, and `album add` of staged files — and is journaled by
+`staging discard`, and `album add` of staged files (without `--link`) — and is journaled by
 [`lib/staging/journal.ts`](../lib/staging/journal.ts), the one writer
 of `journal/`: the entry (`stagingJournal`: inbox, category, time, action, files, summary,
 albums, groups, trash batches, state) is made `planned` before

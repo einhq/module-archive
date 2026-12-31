@@ -8,6 +8,7 @@ import { useSubjectFacets } from '../hooks/useSubjectFacets.ts';
 import { canWrite, canWriteEach, lightboxPathFromSearch, SearchFilters, SearchKind, shq, subjectArg, TO_TOP_EVENT, withLightboxSearch } from '@ein/ui/lib';
 import { execCommand, type MediaItem, mediaRestored, navigatePage, offerLightboxList, openMediaAt, pageLocation } from '@ein/ui/signals';
 import { TimelineScrubber } from './TimelineScrubber.tsx';
+import { parseStagedPath } from '@archive/staging/paths';
 import { AddToAlbumAction } from '../media/components/AddToAlbumAction.tsx';
 import { LabelAction } from '../media/components/LabelAction.tsx';
 import { SetCameraAction } from '../media/components/SetCameraAction.tsx';
@@ -726,7 +727,8 @@ export function MediaTimeline(
         onRemoved={removeItems}
         actions={
           <>
-            <AddToAlbumAction paths={selection.paths} onDone={selection.clear} />
+            {/* A library album's page moves pictures out of it with an action of its own. */}
+            <AddToAlbumAction paths={selection.paths} linkOnly={album !== undefined && parseStagedPath(album) === undefined} onDone={selection.clear} />
             {selectionActions?.({ selection, items, reload, refresh })}
             {changeable && <SetLocationAction paths={selection.paths} onDone={selection.clear} />}
             {changeable && (
