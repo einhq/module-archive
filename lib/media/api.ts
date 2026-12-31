@@ -633,6 +633,32 @@ export type DatedMedia = {
   album?: { path: string; name: string };
 };
 
+/** What an event of a period is: days away from home, a named or special occasion, a day trip, or a day at home. */
+export type HighlightEventKind = 'trip' | 'occasion' | 'outing' | 'everyday';
+
+/** What an event's score is made of, each from 0 to 1. */
+export type HighlightScores = { people: number; significance: number; rarity: number; joy: number; variety: number; coverage: number; place: number };
+
+/** An event `highlights` chose pictures of. */
+export type HighlightEvent = {
+  title: string;
+  kind: HighlightEventKind;
+  from: string;
+  to: string;
+  /** The album it is, when it is one. */
+  album?: string;
+  /** From 0 to 100. */
+  score: number;
+  scores: HighlightScores;
+  /** How many pictures and videos it has. */
+  of: number;
+  /** Those chosen, oldest first. */
+  paths: string[];
+};
+
+/** An event `highlights` left out: asked to, or a funeral or the like by its title, a label, its pictures, or its day. */
+export type LeftOccasion = { title: string; from: string; to: string; count: number; why: 'asked' | 'title' | 'label' | 'pictures' | 'same-day' };
+
 /** `highlights`: what was chosen of a period, and the album made of it. */
 export type HighlightsAnswer = {
   /** The first and last day, `YYYY-MM-DD`. */
@@ -642,6 +668,12 @@ export type HighlightsAnswer = {
   candidates: number;
   /** How many of the period were left out because another camera took them, or no known one. */
   left: { otherCamera: number; noCamera: number };
+  /** The events left out. */
+  leftOccasions: LeftOccasion[];
+  /** Whether what the pictures show was weighed; not when the media service is away. */
+  looked: boolean;
+  /** The events shown, oldest first. */
+  events: HighlightEvent[];
   /** What was chosen, oldest first. */
   items: (DatedMedia & { starred?: true; staged?: true })[];
   /** The album made of them, with `--album`. */

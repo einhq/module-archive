@@ -10,51 +10,7 @@ import { assert, assertEquals } from '@std/assert';
 import { ADMIN_ACCESS, captureTime, createTestContext, testCommands } from '@ein/testing';
 import type { AlbumAddResult, HighlightsAnswer } from '@archive/media/api';
 import { PROFILE_NAME } from '@archive/media/album-profile';
-import { type Candidate, pickHighlights } from '@archive/media/highlights';
 import { REGION_TYPE } from '@archive/media/regions';
-
-const candidate = (event: string, takenAtUtc: string, extra: Partial<Candidate> = {}): Candidate => ({
-  media: { path: `/${event}/${takenAtUtc}`, takenAtUtc, mimetype: 'image/jpeg' },
-  at: Date.parse(takenAtUtc),
-  day: takenAtUtc.slice(0, 10),
-  event,
-  faces: 0,
-  starred: false,
-  staged: false,
-  ...extra,
-});
-
-/** `count` pictures of one event, `minutes` apart, from 08:00 on `day`. */
-const series = (event: string, day: string, count: number, minutes: number) =>
-  Array.from({ length: count }, (_, i) => candidate(event, new Date(Date.parse(`${day}T08:00:00Z`) + i * minutes * 60_000).toISOString()));
-
-Deno.test('pickHighlights', async (t) => {
-  await t.step('a burst gives one, the one with most of the people in it', () => {
-    const burst = ['00', '05', '10'].map((s, i) => candidate('a', `2025-06-01T10:00:${s}Z`, { faces: i === 1 ? 2 : 0 }));
-    assertEquals(pickHighlights(burst, 10).map((item) => item.at), [burst[1].at]);
-  });
-
-  await t.step('a large event does not crowd out the small ones, and every day of it is seen', () => {
-    const trip = ['2025-07-01', '2025-07-02', '2025-07-03', '2025-07-04'].flatMap((day) => series('trip', day, 100, 1));
-    const small = ['2025-08-01', '2025-09-01', '2025-10-01'].flatMap((day) => series(day, day, 4, 1));
-    const picked = pickHighlights([...trip, ...small], 20);
-    assertEquals(picked.length, 20);
-    assertEquals(new Set(picked.map((item) => item.day)).size, 7);
-    assertEquals(picked, picked.toSorted((a, b) => a.at - b.at));
-  });
-
-  await t.step('the pictures of a day are not all from one moment of it', () => {
-    const day = [...series('a', '2025-06-01', 9, 1), candidate('a', '2025-06-01T18:00:00Z')];
-    assertEquals(pickHighlights(day, 2).map((item) => item.at), [day[0].at, day[9].at]);
-  });
-
-  await t.step('starred ones come first, all of a burst, which then gives no other', () => {
-    const burst = ['00', '05', '10'].map((s, i) => candidate('a', `2025-06-01T10:00:${s}Z`, { starred: i > 0 }));
-    const others = series('b', '2025-06-02', 5, 60);
-    assertEquals(pickHighlights([...burst, ...others], 2), burst.slice(1));
-    assertEquals(pickHighlights([...burst, ...others], 10).length, 7);
-  });
-});
 
 const testCtx = createTestContext({ modules: ['archive'] });
 

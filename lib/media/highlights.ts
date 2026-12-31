@@ -1,56 +1,39 @@
 /**
- * A period's highlights: a few of its photos and videos that together show all of it.
+ * A period's highlights: a few of its photos and videos that together show what was memorable in it.
  *
  * What there is to choose from (`highlightCandidates`) is the library's dated originals of the
  * period, narrowed to chosen cameras: the ones named, and those the named people owned on the day.
- * Choosing (`pickHighlights`) goes by when a picture was taken, the album it lies in, whose faces
- * are in it and what the caller starred; nothing judges how good a picture is.
+ * Choosing among them is `@archive/media/highlight-events`; here is what it reads, and the album.
  */
 
 import { basename } from '@std/path';
-import { type Command, isRawMimetype, matchLinkAccess, type NodeId, shq, unlistedRoots, withoutHidden } from '@ein/client';
+import { type Command, matchLinkAccess, type NodeId, shq, unlistedRoots, withoutHidden } from '@ein/client';
+import { TAGS_ROOT } from '@ein/paths';
 import { ALBUMS_ROOT } from '@archive/paths';
 import { listCameras, OWNERS_DIR } from '@archive/camera/camera';
-import type { DatedMedia, HighlightsAnswer } from '@archive/media/api';
+import type { HighlightsAnswer } from '@archive/media/api';
+import type { Candidate, Person } from '@archive/media/highlight-events';
 import { takeName } from '@archive/media/free-name';
 import { createAlbum, settleAlbum } from '@archive/media/new-album';
 import { datedMediaOf, NOT_A_DERIVATIVE } from '@archive/media/on-this-day';
-import { REGION_TYPE } from '@archive/media/regions';
 import { HIGHLIGHTS_ORIGIN } from '@archive/media/types';
 import { datePart, readRelationDir } from '@archive/people/genealogy';
-import { trashRoots } from '@archive/people/person';
+import { isUnnamed, trashRoots } from '@archive/people/person';
+import type { PersonNodeAttrs } from '@archive/people/person';
 import { freePathFor } from '@archive/rename';
 import { recordMade } from '@archive/staging/ownership';
+import { nodesAt } from '@archive/staging/nodes-at';
 import { isStagedPath } from '@archive/staging/paths';
+import { readSignals } from '@archive/staging/signals';
 import { classifyItem } from '@archive/staging/strategy';
 
 /** Rows per query page. */
 const PAGE = 2000;
 const DAY_MS = 86_400_000;
-/** Pictures no further apart than this are one moment, which gives one highlight. */
-const BURST_MS = 10_000;
-/** Within a day, a picture this near one already chosen waits for the others. */
-const NEAR_MS = 10 * 60_000;
 /** A longer video is no highlight unless it is starred. */
 const VIDEO_SECONDS = 60;
-/** Faces beyond this many make a picture no better. */
-const FACES_COUNTED = 3;
-
-export type Candidate = {
-  media: DatedMedia;
-  /** When it was taken, in milliseconds. */
-  at: number;
-  /** The day it was taken, by its wall clock. */
-  day: string;
-  /** What it belongs with: the album it lies in, or its day. */
-  event: string;
-  /** How many of the people looked for are in it. */
-  faces: number;
-  starred: boolean;
-  /** Whether it is still in staging. */
-  staged: boolean;
-};
-
+/** How much someone who is none of the owners counts beside them. */
+const OTHERS_WEIGHT = 0.4;
 type HighlightsScope = {
   /** The first and last day, `YYYY-MM-DD`, by the wall clock. */
   from: string;
@@ -86,24 +69,9 @@ const cameraSpans = async (cmd: Command, scope: HighlightsScope): Promise<Map<st
   return spans;
 };
 
-/** How many of the people `owners` are in each file, or of anybody known when there are none, by the file's id. */
-const facesByFile = async (cmd: Command, owners: HighlightsScope['owners']): Promise<Map<string, number>> => {
-  const buckets = await cmd.sys.vfs.aggregate(cmd.access, {
-    types: [REGION_TYPE],
-    where: [
-      owners.length > 0 ? { ref: 'personId', op: 'in', value: owners.map((owner) => owner.id) } : { ref: 'personId', op: 'exists' },
-      { ref: 'fileId', op: 'exists' },
-    ],
-    group: [{ ref: 'fileId' }, { ref: 'personId' }],
-  });
-  const faces = new Map<string, number>();
-  for (const { key: [file] } of buckets) faces.set(file, (faces.get(file) ?? 0) + 1);
-  return faces;
-};
-
-const eventOf = (path: string, day: string): string => {
+const albumOf = (path: string): string | undefined => {
   const [album, ...below] = path.startsWith(`${ALBUMS_ROOT}/`) ? path.slice(ALBUMS_ROOT.length + 1).split('/') : [];
-  return below.length > 0 ? `${ALBUMS_ROOT}/${album}` : day;
+  return below.length > 0 ? `${ALBUMS_ROOT}/${album}` : undefined;
 };
 
 /**
@@ -114,7 +82,7 @@ const eventOf = (path: string, day: string): string => {
 export const highlightCandidates = async (cmd: Command, scope: HighlightsScope): Promise<{ candidates: Candidate[]; left: HighlightsAnswer['left'] }> => {
   const { vfs } = cmd.sys;
   const access = withoutHidden(cmd.access);
-  const [spans, faces, unlisted, trashes] = await Promise.all([cameraSpans(cmd, scope), facesByFile(cmd, scope.owners), unlistedRoots(vfs), trashRoots(vfs)]);
+  const [spans, unlisted, trashes] = await Promise.all([cameraSpans(cmd, scope), unlistedRoots(vfs), trashRoots(vfs)]);
   const candidates: Candidate[] = [];
   const left = { otherCamera: 0, noCamera: 0 };
   // The index is by instant and the period by wall clock, which are at most a day apart.
@@ -158,66 +126,87 @@ export const highlightCandidates = async (cmd: Command, scope: HighlightsScope):
           continue;
         }
       }
+      const album = albumOf(row.absPath);
       candidates.push({
+        id: row.id,
         media,
         at: Date.parse(media.takenAtUtc),
         day,
-        event: eventOf(row.absPath, day),
-        faces: faces.get(row.id) ?? 0,
+        ...(camera ? { camera } : {}),
+        ...(album ? { album } : {}),
+        persons: [],
         starred,
         staged: isStagedPath(row.absPath),
       });
     }
-    if (rows.length < PAGE) return { candidates, left };
+    if (rows.length < PAGE) {
+      await addSignals(cmd, candidates);
+      return { candidates, left };
+    }
     const last = rows[rows.length - 1];
     after = { value: last.sortValue, id: last.id };
   }
 };
 
-/** How much a picture is preferred to another of its day: by the faces in it, a developed picture before its RAW, and one in the library before its staged copy. */
-const worth = ({ media, faces, staged }: Candidate): number => Math.min(faces, FACES_COUNTED) - (isRawMimetype(media.mimetype ?? '') ? 0.5 : 0) - (staged ? 0.25 : 0);
-
-const grouped = (items: Candidate[], keyOf: (item: Candidate) => string): Candidate[][] => [...Map.groupBy(items, keyOf).values()];
-
-/**
- * One list of `groups`, each an ordered list, any start of which is shared among them by the square
- * root of their sizes: a group four times as large gets twice as many, and a small one is not lost.
- */
-const interleave = (groups: Candidate[][]): Candidate[] =>
-  groups
-    .flatMap((group) => group.map((item, index) => ({ item, turn: (index + 1) / Math.sqrt(group.length) })))
-    .sort((a, b) => a.turn - b.turn || a.item.at - b.item.at)
-    .map(({ item }) => item);
-
-/** A day's pictures, best first, those near in time to a better one after the rest. */
-const spreadDay = (day: Candidate[]): Candidate[] => {
-  const ahead: Candidate[] = [];
-  const near: Candidate[] = [];
-  for (const item of day.toSorted((a, b) => worth(b) - worth(a) || a.at - b.at)) {
-    (ahead.some((other) => Math.abs(other.at - item.at) < NEAR_MS) ? near : ahead).push(item);
+/** Say of each candidate who is in it and where it was taken. */
+const addSignals = async (cmd: Command, candidates: Candidate[]): Promise<void> => {
+  const { vfs } = cmd.sys;
+  const signals = await readSignals(vfs, cmd.access, candidates.map((item) => item.id));
+  const places = new Map<NodeId, string>();
+  const positions = [...signals.values()].flatMap((signal) => signal.positionId ?? []);
+  for (let i = 0; i < positions.length; i += PAGE) {
+    for (const [id, node] of await vfs.getNodesByIds<{ poi?: string; city?: string }>(cmd.access, positions.slice(i, i + PAGE))) {
+      const place = node.attrs.city ?? node.attrs.poi;
+      if (place) places.set(id, place);
+    }
   }
-  return [...ahead, ...near];
+  for (const item of candidates) {
+    const signal = signals.get(item.id);
+    if (!signal) continue;
+    item.persons = signal.persons;
+    if (signal.point) [item.lat, item.lng] = [signal.point.lat, signal.point.lng];
+    const place = places.get(signal.positionId ?? '');
+    if (place) item.place = place;
+  }
 };
 
-const spread = (items: Candidate[]): Candidate[] =>
-  interleave(grouped(items, (item) => item.event).map((event) => interleave(grouped(event, (item) => item.day).map(spreadDay))));
-
 /**
- * At most `count` of `candidates`, which come oldest first, in that order: every starred one while
- * there is room, then one of each burst, spread over the albums and days they are from.
+ * The named people in the candidates and how much each counts: `owners` in full and others less, or
+ * without owners each by the share of the days they are seen on.
  */
-export const pickHighlights = (candidates: Candidate[], count: number): Candidate[] => {
-  const moments: Candidate[][] = [];
-  for (const item of candidates) {
-    const moment = moments.at(-1);
-    if (moment && item.at - moment.at(-1)!.at <= BURST_MS) moment.push(item);
-    else moments.push([item]);
+export const highlightPeople = async (cmd: Command, candidates: Candidate[], owners: NodeId[]): Promise<Map<NodeId, Person>> => {
+  const days = new Map<NodeId, Set<string>>();
+  for (const { persons, day } of candidates) for (const id of persons) days.set(id, (days.get(id) ?? new Set()).add(day));
+  const most = Math.max(1, ...[...days.values()].map((seen) => seen.size));
+  const people = new Map<NodeId, Person>();
+  const ids = [...days.keys()];
+  for (let i = 0; i < ids.length; i += PAGE) {
+    for (const [id, { attrs }] of await cmd.sys.vfs.getNodesByIds<PersonNodeAttrs>(cmd.access, ids.slice(i, i + PAGE))) {
+      if (typeof attrs.name !== 'string' || isUnnamed(attrs)) continue;
+      const weight = owners.length === 0 ? Math.sqrt(days.get(id)!.size / most) : owners.includes(id) ? 1 : OTHERS_WEIGHT;
+      people.set(id, { name: attrs.name, weight, ...(typeof attrs.born === 'string' && !attrs.bornQualifier ? { born: attrs.born } : {}) });
+    }
   }
-  const starred = spread(candidates.filter((item) => item.starred));
-  const rest = moments
-    .filter((moment) => !moment.some((item) => item.starred))
-    .map((moment) => moment.reduce((best, item) => worth(item) > worth(best) ? item : best));
-  return [...starred, ...spread(rest)].slice(0, count).sort((a, b) => a.at - b.at || a.media.path.localeCompare(b.media.path));
+  return people;
+};
+
+/** The titles of the albums the candidates lie in, by path. */
+export const albumTitles = async (cmd: Command, candidates: Candidate[]): Promise<Map<string, string>> => {
+  const albums = [...new Set(candidates.flatMap((item) => item.album ?? []))];
+  const nodes = await nodesAt(cmd.sys.vfs, cmd.access, albums);
+  return new Map([...nodes].flatMap(([path, { attrs }]) => typeof attrs.name === 'string' && attrs.name ? [[path, attrs.name] as const] : []));
+};
+
+/** The paths each label that `wanted` accepts is on, by its name. */
+export const pathsLabelled = async (cmd: Command, wanted: (label: string) => boolean): Promise<Map<string, Set<string>>> => {
+  const { vfs } = cmd.sys;
+  const labels = (await vfs.children(cmd.access, TAGS_ROOT).catch(() => [])).map((entry) => entry.name).filter(wanted);
+  return new Map(
+    await Promise.all(labels.map(async (label) => {
+      const links = await vfs.children(cmd.access, `${TAGS_ROOT}/${label}`, { follow: false }).catch(() => []);
+      return [label, new Set(links.flatMap((link) => link.node.props.softlink ?? []))] as const;
+    })),
+  );
 };
 
 /**

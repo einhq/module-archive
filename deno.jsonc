@@ -55,6 +55,8 @@
     "@archive/media/face-redetect": "./lib/media/face-redetect.ts",
     "@archive/media/face-subcluster": "./lib/media/face-subcluster.ts",
     "@archive/media/free-name": "./lib/media/free-name.ts",
+    "@archive/media/highlight-events": "./lib/media/highlight-events.ts",
+    "@archive/media/highlight-look": "./lib/media/highlight-look.ts",
     "@archive/media/highlights": "./lib/media/highlights.ts",
     "@archive/media/media-stacks": "./lib/media/media-stacks.ts",
     "@archive/media/merge-duplicates": "./lib/media/merge-duplicates.ts",

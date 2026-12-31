@@ -151,7 +151,7 @@ const signatureOf = (targets: string[], rejected: string[], prompt?: string): st
   fingerprint([`recipe ${RECIPE}`, ...targets, '|', ...rejected.toSorted(), '|', prompt ?? '']);
 
 /** Each file's picture vector ids (`<file>/metadata/picture/*`), by file id: three levels of batched child lookups. */
-const pictureVectorIds = async (cmd: Command, fileIds: string[]): Promise<Map<string, string[]>> => {
+export const pictureVectorIds = async (cmd: Command, fileIds: string[]): Promise<Map<string, string[]>> => {
   const step = async (parents: Map<string, string>, name?: string): Promise<Map<string, string>> => {
     const next = new Map<string, string>();
     for (const batch of chunks([...parents.keys()])) {
@@ -170,7 +170,7 @@ const pictureVectorIds = async (cmd: Command, fileIds: string[]): Promise<Map<st
 };
 
 /** The vectors behind ids, unit length, in one embedding type; ids without one are absent. */
-const readVectors = async (cmd: Command, type: string, ids: string[]): Promise<Map<string, Float32Array>> => {
+export const readVectors = async (cmd: Command, type: string, ids: string[]): Promise<Map<string, Float32Array>> => {
   const out = new Map<string, Float32Array>();
   const decoder = new TextDecoder();
   for (const batch of chunks(ids)) {
