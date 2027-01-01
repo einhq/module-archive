@@ -163,6 +163,8 @@ export type StackMemberRef = {
   sar?: number;
   angle?: number;
   duration?: number;
+  /** The picture moves: an animated GIF, PNG or WebP. */
+  animated?: true;
   size?: number;
 };
 
@@ -313,6 +315,8 @@ export type MediaDetails = {
    * that have it, and the lightbox shows the reason in place of a player that cannot work.
    */
   undecodable?: string;
+  /** The picture moves: an animated GIF, PNG or WebP, which the lightbox shows from its original. */
+  animated?: true;
   /** Whatever content hashes the node carries. */
   hashes: MediaHashes;
   exif: MediaExif | null;
@@ -627,6 +631,8 @@ export type DatedMedia = {
   angle?: number;
   /** Pixel aspect ratio of that raster; only an anamorphic video carries one. */
   sar?: number;
+  /** The picture moves: an animated GIF, PNG or WebP. */
+  animated?: true;
   /** What somebody wrote about it (`dayinhistory --captions`). */
   description?: string;
   /** The album it is in: the one it lies in, or else one that links it (`dayinhistory --captions`). */
@@ -1040,6 +1046,8 @@ export type DuplicateMember = {
   width?: number;
   height?: number;
   duration?: number;
+  /** The picture moves: an animated GIF, PNG or WebP. */
+  animated?: true;
   takenAt?: string;
   /** What `takenAt` was read from: `manual`, `gps`, `camera`, `sidecar` or `name`. */
   takenAtSource?: string;

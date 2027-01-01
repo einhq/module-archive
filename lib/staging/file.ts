@@ -266,7 +266,7 @@ export const fileStagedMany = async (
     journal.push({ user, id: entry.id });
     let state: 'done' | 'partial' = 'partial';
     try {
-      await recordLeft(cmd.sys.vfs, entry.node, plan.groups, { into, ...(album.created ? { made: album.id } : {}) });
+      await recordLeft(cmd.sys.vfs, cmd.access, entry.node, plan.groups, { into, ...(album.created ? { made: album.id } : {}) });
       const result = await applyFiling(deciding, plan, album);
       filed.push(...result.filed);
       failed.push(...result.failed);
@@ -368,7 +368,7 @@ export const discardStagedMany = async (cmd: Command, user: string, category: st
   let state: 'done' | 'partial' = 'partial';
   let marked: Awaited<ReturnType<typeof markTrashed>> | undefined;
   try {
-    await recordLeft(vfs, entry.node, snapshots, {});
+    await recordLeft(vfs, cmd.access, entry.node, snapshots, {});
     await options.before?.();
     marked = await markTrashed(cmd, user, targets.files, targets.dirs);
     if (albumsPath) {

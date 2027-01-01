@@ -112,6 +112,7 @@
     "@archive/sources": "./lib/sources/sources.ts",
     "@archive/sources/api": "./lib/sources/api.ts",
     "@archive/staging": "./lib/staging/staging.ts",
+    "@archive/staging/administrators": "./lib/staging/administrators.ts",
     "@archive/staging/api": "./lib/staging/api.ts",
     "@archive/staging/auto-album": "./lib/staging/auto-album.ts",
     "@archive/staging/category": "./lib/staging/category.ts",

@@ -55,7 +55,14 @@ export type Decision = { made: AuditRecord; trails: Map<string, Trail> };
 /** The record that made the node `id`. */
 export const recordOfMaking = async (vfs: Vfs, id: string): Promise<AuditRecord | undefined> => (await vfs.audit(ADMIN_ACCESS, { nodeId: id, op: 'create', limit: 1 }))[0];
 
-/** What the decision whose journal entry was made by the record `made` did, the entry itself left out. */
+/**
+ * Whether `record` is a write of the decision whose journal entry was made by the record `made`: with its id, by who made the entry or
+ * by the server for them. A command it ran may have been a function of theirs, but nobody else's writes are its.
+ */
+export const isOfDecision = (made: AuditRecord, record: AuditRecord): boolean =>
+  record.decision === made.decision && (record.uid === made.uid || record.uid === ADMIN_ACCESS.uid);
+
+/** What the decision whose journal entry was made by the record `made` did (`isOfDecision`), the entry itself left out. */
 export const readDecision = async (vfs: Vfs, made: AuditRecord): Promise<Decision> => {
   const trails = new Map<string, Trail>();
   const add = (record: AuditRecord, list: 'done' | 'undone') => {
@@ -64,7 +71,7 @@ export const readDecision = async (vfs: Vfs, made: AuditRecord): Promise<Decisio
     trail[list].push(record);
     trails.set(record.nodeId, trail);
   };
-  for (const record of await readTrail(vfs, { decision: made.decision })) add(record, 'done');
+  for (const record of await readTrail(vfs, { decision: made.decision })) if (isOfDecision(made, record)) add(record, 'done');
   // What a pipeline did because of the entry has the same cause, and no decision.
   for (const record of await readTrail(vfs, { cause: made.id }, made.id)) if (record.decision !== undefined) add(record, 'undone');
   return { made, trails };

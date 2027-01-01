@@ -16,6 +16,7 @@ const itemOf = (member: DuplicateMember): MediaItem =>
     width: member.width,
     height: member.height,
     duration: member.duration,
+    animated: member.animated,
     hasDerivatives: member.thumbnails,
   });
 

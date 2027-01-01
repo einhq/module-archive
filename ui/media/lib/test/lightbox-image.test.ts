@@ -38,6 +38,11 @@ Deno.test('an animation is shown from its original, which plays; one turned by h
   const animation = { path, fullUrl: `/file${path}/thumbnails/1600x1600.avif`, srcSet: `/file${path}/thumbnails/800x800.avif 800w`, mimetype: 'image/gif' };
   assertEquals(lightboxPhotoSources(animation, 2), { primary: { src: `/file${path}?v=2` } });
   assertEquals(lightboxPhotoSources({ ...animation, angle: 90 }, 2).primary.src, `/file${path}/thumbnails/1600x1600.avif?v=2`);
+
+  // Most WebP pictures are stills, so one plays only when it is said to move.
+  const webp = { ...animation, mimetype: 'image/webp' };
+  assertEquals(lightboxPhotoSources({ ...webp, animated: true }, 2), { primary: { src: `/file${path}?v=2` } });
+  assertEquals(lightboxPhotoSources(webp, 2).primary.src, `/file${path}/thumbnails/1600x1600.avif?v=2`);
 });
 
 Deno.test('lightbox photo sources do not retry an original as its own fallback', () => {

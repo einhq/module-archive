@@ -20,7 +20,7 @@ import { decodeTime } from '@std/ulid';
 import { DUPLICATE_ATTR } from '@archive/staging/duplicates';
 import { MATCHES_ATTR } from '@archive/staging/match';
 import { modeUnder, PINNED_ATTR } from '@archive/staging/ownership';
-import { type Change, changesIn, type Decision, type Due, isTooLarge, type Part, putBack, READER, same, type Trail, trailsOf } from '@archive/staging/trail';
+import { type Change, changesIn, type Decision, type Due, isOfDecision, isTooLarge, type Part, putBack, READER, same, type Trail, trailsOf } from '@archive/staging/trail';
 
 type Vfs = Command['sys']['vfs'];
 type Access = Command['access'];
@@ -226,7 +226,7 @@ export const putBackUnder = async (
 ): Promise<string[]> => {
   const { made, trails } = decision;
   const is: Whose = {
-    done: (record) => record.decision === made.decision,
+    done: (record) => isOfDecision(made, record),
     undone: (record) => record.cause === made.id && record.decision !== undefined,
     library: () => isReplaced,
   };

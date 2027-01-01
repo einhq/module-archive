@@ -6,13 +6,14 @@
  * decision finds it (`recordLeft`), for `undoByTrail`, `undoDiscard` and `undoReplace`.
  */
 import type { GroupSnapshot } from '@archive/staging/api';
-import type { Command } from '@ein/client';
+import { type Command, isAdmin } from '@ein/client';
 import { type AutoAlbumMeta, COVER_LINK_NAME, isMemberKey, memberKeyOf, toggleMembers } from '@archive/staging/auto-album';
 import { idsAt } from '@archive/staging/nodes-at';
 import { READER } from '@archive/staging/trail';
 import { dropServerRecord, readServerRecord, sweepServerRecords, writeServerRecord } from '@archive/staging/server-records';
 
 type Vfs = Command['sys']['vfs'];
+type Access = Command['access'];
 
 const KIND = 'left-groups';
 
@@ -28,12 +29,12 @@ export type Replaced = { photo: { id: string; path: string }; file: { id: string
 /**
  * What the record of a decision holds: the groups and, of a filing, which of them (its id) becomes the album, the album
  * (its id) when it was made for this filing just before it, and the folder filed into (its id) when that is there already.
- * Of a replacement, the folder and what takes whose place there.
+ * Of a replacement, the folder and what takes whose place there. Of any, whether an administrator decided it, who may be none by the time it is undone.
  */
-type LeftGroups = { groups: LeftGroup[]; becomes?: string; made?: string; into?: string; replaced?: Replaced };
+type LeftGroups = { groups: LeftGroup[]; becomes?: string; made?: string; into?: string; replaced?: Replaced; byAdministrator?: boolean };
 
-/** Write down for the journal entry whose node is `entry` the `groups` its decision is about to take files from, before it does. */
-export const recordLeft = async (vfs: Vfs, entry: string, groups: GroupSnapshot[], more: Omit<LeftGroups, 'groups'>): Promise<void> => {
+/** Write down for the journal entry whose node is `entry` the `groups` its decision, made with the access `by`, is about to take files from, before it does. */
+export const recordLeft = async (vfs: Vfs, by: Access, entry: string, groups: GroupSnapshot[], more: Omit<LeftGroups, 'groups' | 'byAdministrator'>): Promise<void> => {
   const left: LeftGroup[] = [];
   for (const group of groups) {
     const targets = (await vfs.children(READER, group.path, { all: true })).flatMap(({ name, node }) =>
@@ -41,7 +42,7 @@ export const recordLeft = async (vfs: Vfs, entry: string, groups: GroupSnapshot[
     );
     left.push({ ...group, members: [...new Set((await idsAt(vfs, READER, targets)).values())] });
   }
-  await writeServerRecord(vfs, KIND, entry, { groups: left, ...more } satisfies LeftGroups);
+  await writeServerRecord(vfs, KIND, entry, { groups: left, ...more, ...(isAdmin(by) ? { byAdministrator: true } : {}) } satisfies LeftGroups);
 };
 
 /** What `recordLeft` wrote for the entry whose node is `entry`. */

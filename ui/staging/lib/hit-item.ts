@@ -14,6 +14,7 @@ export const itemOf = (hit: SearchResponse['results'][number]): MediaItem =>
     ...(hit.height ? { height: hit.height } : {}),
     ...(hit.angle ? { angle: hit.angle } : {}),
     ...(hit.duration ? { duration: hit.duration } : {}),
+    ...(hit.animated ? { animated: true } : {}),
     ...(hit.stackCount ? { stackCount: hit.stackCount } : {}),
     ownership: hit.ownership,
   });

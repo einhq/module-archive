@@ -125,7 +125,7 @@ export const fileTakeoutAlbum = async (cmd: Command, folder: string, to: Destina
       made = await createAlbum(deciding, path, title, access === 'unshared' ? 'private' : access, description ?? album.description);
       target = { id: made.id, path, dir: path };
     }
-    await recordLeft(vfs, entry.node, plan.groups, made ? { made: made.id } : { into: (await vfs.get(cmd.access, target.dir)).id });
+    await recordLeft(vfs, cmd.access, entry.node, plan.groups, made ? { made: made.id } : { into: (await vfs.get(cmd.access, target.dir)).id });
 
     if (staged.length > 0) {
       const filed = await applyFiling(deciding, plan, target);

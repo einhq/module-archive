@@ -25,6 +25,7 @@
  * worth having are already in hand when the cap is reached.
  */
 
+import { isMoving } from '@ein/api';
 import type { AttrCondition, NodeQueryEntry, NodeType } from '@ein/client';
 import type { Command } from '@ein/client';
 import { unlistedRoots } from '@ein/client';
@@ -120,6 +121,7 @@ export const datedMediaOf = (row: NodeQueryEntry, fallback: string): DatedMedia 
     height: attrNumber(attrs, 'height'),
     angle: attrNumber(attrs, 'angle'),
     sar: attrNumber(attrs, 'sar'),
+    ...(isMoving(attrs) ? { animated: true as const } : {}),
   };
 };
 

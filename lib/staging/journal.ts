@@ -31,8 +31,9 @@ import type { AuditRecord } from '@ein/api';
 import { accessOfUser, type Command, isAdmin, NodeAccessDeniedError, shq, withoutHidden } from '@ein/client';
 import { monotonicUlid } from '@std/ulid';
 import { basename } from '@std/path';
+import { isAdministrator } from '@archive/staging/administrators';
 import { stagingRoots } from '@archive/staging/paths';
-import { forgetLeft } from '@archive/staging/left-groups';
+import { forgetLeft, leftGroupsOf } from '@archive/staging/left-groups';
 import { recordOfMaking } from '@archive/staging/trail';
 import { undoByTrail } from '@archive/staging/trail-undo';
 import { undoDiscard } from '@archive/staging/trail-undo-discard';
@@ -347,7 +348,7 @@ const undoAsOwner = async (cmd: Command, user: string, entry: ReadEntry, result:
  *
  * An entry is a file `user` may write, so an administrator undoes someone else's edit or rejection with that person's
  * authority (`undoAsOwner`). By the trail too, a discard or a replacement `user` made is undone as them: what
- * lies in their trash is theirs to change.
+ * lies in their trash is theirs to change. What somebody else decided there, who is no administrator, an administrator does not undo.
  */
 export const undoJournalEntries = async (cmd: Command, user: string, ids: string[]): Promise<StagingUndoResult> => {
   if (ids.length > UNDO_MAX) throw new Error(`undo takes at most ${UNDO_MAX} entries`);
@@ -380,6 +381,11 @@ export const undoJournalEntries = async (cmd: Command, user: string, ids: string
     const undoIt = isDiscard ? undoDiscard : action === 'replace' ? undoReplace : undoByTrail;
     // A link in a journal leads to someone else's entry, and what was decided under another account name was staged where nothing is now.
     if (made.path !== entry.path) throw new Error('it was made in the staging area of another account, or before this one was renamed, and cannot be undone');
+    // An administrator's authority goes only by what the owner of the area or an administrator decided: whoever may write the journal can make an entry in it.
+    const isTrusted = async () => (await leftGroupsOf(vfs, entry.node))?.byAdministrator === true || await isAdministrator(vfs, made.uid);
+    if (isAdmin(cmd.access) && ![cmd.access.uid, owner?.uid].includes(made.uid) && !(await isTrusted())) {
+      throw new Error(`it was made by neither ${user} nor an administrator, so no administrator's rights undo it${owner ? `: ${user} can, as far as their own go` : ''}`);
+    }
     if (undoIt !== undoByTrail && owner && made.uid === owner.uid) return await undoAsOwner(cmd, user, entry, result);
     await finish(entry, await undoIt(cmd, user, made));
     await forgetLeft(vfs, entry.node);

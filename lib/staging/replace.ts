@@ -214,7 +214,10 @@ export const replacePhoto = async (cmd: Command, user: string, photoPath: string
   });
   try {
     const { id, path } = photo;
-    await recordLeft(vfs, entry.node, plan.groups, { into: plan.folder, replaced: { photo: { id, path }, file: { id: file.id, path: file.path }, links: plan.links } });
+    await recordLeft(vfs, cmd.access, entry.node, plan.groups, {
+      into: plan.folder,
+      replaced: { photo: { id, path }, file: { id: file.id, path: file.path }, links: plan.links },
+    });
     await carryOut(deciding, user, plan, batch, `${name} from ${title}: replaced`);
   } catch (error) {
     await finishJournalEntry(vfs, deciding.access, entry, { state: 'partial' });

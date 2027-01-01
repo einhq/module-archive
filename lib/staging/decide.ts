@@ -243,7 +243,7 @@ export const promoteGroups = async (cmd: Command, paths: string[], options: Prom
   const created: string[] = [];
   try {
     const into = options.into === undefined ? undefined : (await vfs.get(cmd.access, albumDir)).id;
-    await recordLeft(vfs, entry.node, plan.groups, { ...(asGroup ? { becomes: first.node.id } : {}), ...(into !== undefined ? { into } : {}) });
+    await recordLeft(vfs, cmd.access, entry.node, plan.groups, { ...(asGroup ? { becomes: first.node.id } : {}), ...(into !== undefined ? { into } : {}) });
     if (asGroup) {
       await vfs.rename(cmd.access, dirname(first.path), first.slug, dirname(albumPath), basename(albumPath), { failIfExists: true });
       // The album holds its files in `files/` instead of its member links, which go before their

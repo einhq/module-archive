@@ -27,6 +27,8 @@ type HitFacts = {
   sar?: number;
   /** Display rotation in degrees; 90 and 270 swap width and height. */
   angle?: number;
+  /** The picture moves. */
+  animated?: true;
 };
 
 /** One row from `find-within`: a point, and every path that resolves to it. */
@@ -101,6 +103,7 @@ export function classifyHits(hits: MapHit[]): { media: MediaHit[]; locations: Lo
       height: hit.height,
       sar: hit.sar,
       angle: hit.angle,
+      ...(hit.animated ? { animated: hit.animated } : {}),
     });
   }
 
@@ -131,5 +134,6 @@ export function hitToMediaItem(hit: MediaHit): MediaItem {
     height: hit.height,
     sar: hit.sar,
     angle: hit.angle,
+    ...(hit.animated ? { animated: true } : {}),
   };
 }

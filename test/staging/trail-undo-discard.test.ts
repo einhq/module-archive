@@ -134,7 +134,7 @@ Deno.test({ name: 'what the undo of a discard believes, and what it says', sanit
       ];
       await berta.exec(`trash() { ${steps.join('; ')}; }; staging discard ${bait}`);
       assertEquals([await vfs.exists(ADMIN_ACCESS, `${trash}/${one}/${two}/evil-0.jpg`), await vfs.exists(ADMIN_ACCESS, `${STAGING}/journal/${forged}`)], [true, true]);
-      assertStringIncludes((await admin.exec(`staging undo ${forged} --user anna`)).error ?? '', 'no administrator put them there');
+      assertStringIncludes((await admin.exec(`staging undo ${forged} --user anna`)).error ?? '', 'made by neither anna nor an administrator');
       assertEquals([await listing(vfs, vault), await isUndone(vfs, forged)], [[], false]);
       await cmd.shouldSucceed(
         `rm -r ${open} ${vault} ${STAGING}/journal/${forged} && chmod 0700 /home/anna ${STAGING} ${STAGING}/journal ${STAGING}/files ${STAGING}/files/inbox`,

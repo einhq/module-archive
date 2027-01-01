@@ -844,6 +844,16 @@ export function MediaLightbox() {
     else albumMediaList.value = albumMediaList.peek().map((item) => item === media ? turned : item);
   }, [detailsAngle, media, stackPreview]);
 
+  // Whether the picture moves, as its details say: a list may leave it out, and a version shown in
+  // its place since, or no longer, changes it.
+  const detailsAnimated = currentDetails ? currentDetails.animated === true : undefined;
+  useEffect(() => {
+    if (!media || detailsAnimated === undefined || detailsAnimated === (media.animated === true)) return;
+    const moving = { ...media, animated: detailsAnimated };
+    if (media === stackPreview) setStackPreview(moving);
+    else albumMediaList.value = albumMediaList.peek().map((item) => item === media ? moving : item);
+  }, [detailsAnimated, media, stackPreview]);
+
   useEffect(() => {
     setStackPreview(null);
     // Edit mode goes on from photo to photo; a video's is of the frame it stopped on.

@@ -14,6 +14,7 @@ import { basename, dirname, resolve } from '@std/path';
 import { monotonicUlid } from '@std/ulid';
 import { recordPaths } from '@archive/staging/duplicates';
 import { type LeftGroup, leftGroupsOf } from '@archive/staging/left-groups';
+import { isAdministrator } from '@archive/staging/administrators';
 import { withCategoryLocks } from '@archive/staging/lock';
 import { idsAt, nodesAt } from '@archive/staging/nodes-at';
 import { groupsDirOf, parseStagedPath, stagingRoots } from '@archive/staging/paths';
@@ -38,12 +39,9 @@ const IN_TRASH = /^(.+)\/\.trash\/[0-9A-Z]{26}(?:\/[0-9A-Z]{26})?$/;
  */
 export type Trashed = { id: string; from: string; to: string; home: string; batch: string; entry: string; folder?: string; restored: string[] };
 
-/**
- * What `decision` put in a trash from where `isOurs` says, by the writes of who made its entry: a command it ran may have
- * been a function of theirs, but nobody else's writes are its.
- */
+/** What `decision` put in a trash from where `isOurs` says. */
 export const trashedBy = (decision: Decision, isOurs: (from: string) => boolean): Trashed[] => {
-  const trails = [...decision.trails.values()].map((trail) => ({ ...trail, done: trail.done.filter((record) => record.uid === decision.made.uid) }));
+  const trails = [...decision.trails.values()];
   /** What each entry of a trash was made with, by its path. */
   const entries = new Map(trails.flatMap(({ done }) => done.filter((record) => record.op === 'create').map((record) => [record.path, record.attrs ?? {}] as const)));
   const removed = new Set(trails.flatMap(({ done }) => done.filter((record) => record.op === 'delete').map((record) => record.path)));
@@ -101,7 +99,7 @@ const mayRestoreFrom = async (cmd: Command, made: AuditRecord, home: string): Pr
   const name = basename(home);
   if (stagingRoots(name).homePath !== home) return false;
   const holder = await accessOfUser(cmd.sys.vfs, cmd.access, name).catch(() => undefined);
-  return holder !== undefined && holder.uid === made.uid && isAdmin(holder);
+  return holder !== undefined && holder.uid === made.uid && await isAdministrator(cmd.sys.vfs, made.uid);
 };
 
 /**
@@ -178,9 +176,7 @@ export const tidyTrash = async (cmd: Command, decision: Decision): Promise<void>
   const { made } = decision;
   const ids = new Map(
     [...decision.trails.values()].flatMap(({ id, type, done }) =>
-      type === 'directory'
-        ? done.filter((record) => record.op === 'create' && record.uid === made.uid && IN_TRASH.test(record.path)).map((record) => [record.path, id] as const)
-        : []
+      type === 'directory' ? done.filter((record) => record.op === 'create' && IN_TRASH.test(record.path)).map((record) => [record.path, id] as const) : []
     ),
   );
   const paths = [...ids.keys()];

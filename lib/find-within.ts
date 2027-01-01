@@ -1,3 +1,4 @@
+import { isMoving } from '@ein/api';
 import { LOCATIONS_ROOT } from '@archive/paths';
 import { parseArgs } from '@ein/client';
 import { shq } from '@ein/client';
@@ -125,6 +126,8 @@ type MediaFacts = {
   angle?: number;
   /** Pixel aspect ratio of that raster; only an anamorphic video carries one. */
   sar?: number;
+  /** The picture moves. */
+  animated?: true;
 };
 
 /** A row of the flat (unclustered) answer. */
@@ -159,6 +162,7 @@ async function readMediaFacts(cmd: Command, parentIds: Iterable<NodeId>): Promis
       ...(num(attrs.height) !== undefined ? { height: num(attrs.height) } : {}),
       ...(num(attrs.angle) !== undefined ? { angle: num(attrs.angle) } : {}),
       ...(num(attrs.sar) !== undefined ? { sar: num(attrs.sar) } : {}),
+      ...(isMoving(attrs) ? { animated: true as const } : {}),
     });
   }
 
@@ -516,6 +520,7 @@ async function writeFlat(
       ...(row.height !== undefined ? { height: row.height } : {}),
       ...(row.angle !== undefined ? { angle: row.angle } : {}),
       ...(row.sar !== undefined ? { sar: row.sar } : {}),
+      ...(row.animated ? { animated: row.animated } : {}),
     });
   }
 

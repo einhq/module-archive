@@ -17,6 +17,7 @@
  * `GROUP_SETS_MAX`; so are staged files named one by one, at most `FILE_SETS_MAX`. What each set keeps, drops and would merge is
  * `@archive/staging/duplicate-rules`'.
  */
+import { isMoving } from '@ein/api';
 import type { DuplicateCounts, DuplicateKind, DuplicateLesser, DuplicateMember, DuplicatePage, DuplicateSet, DuplicateWhere } from '@archive/media/api';
 import { isLibraryPath } from '@archive/paths';
 import { POSITION_CHILD } from '@archive/location/location-link';
@@ -400,6 +401,8 @@ type MemberAttrs = {
   height?: number;
   angle?: number;
   duration?: number;
+  animated?: boolean;
+  shown?: string;
   takenAt?: string;
   takenAtUtc?: string;
   takenAtSource?: string;
@@ -537,6 +540,7 @@ const buildSets = async (cmd: Command, scope: DuplicateScope, found: FoundSet[],
         ...(typeof attrs.mimetype === 'string' ? { mimetype: attrs.mimetype } : {}),
         ...size,
         ...(typeof picture.duration === 'number' ? { duration: picture.duration } : {}),
+        ...(isMoving(picture) ? { animated: true as const } : {}),
         ...(typeof attrs.takenAt === 'string' ? { takenAt: attrs.takenAt } : {}),
         ...(typeof attrs.takenAtSource === 'string' ? { takenAtSource: attrs.takenAtSource } : {}),
         ...(typeof attrs.size === 'number' ? { size: attrs.size } : {}),

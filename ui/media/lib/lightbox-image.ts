@@ -2,9 +2,12 @@ import type { MediaItem } from '@ein/ui/signals';
 import { bust, bustSrcSet, displayDims, displayUrl, fileUrl, imageSrcSet } from '@ein/ui/lib';
 import type { MediaVersion } from '@archive/media/api';
 
-type LightboxPhoto = Pick<MediaItem, 'path' | 'fullUrl' | 'srcSet'> & Partial<Pick<MediaItem, 'mimetype' | 'angle'>>;
+type LightboxPhoto = Pick<MediaItem, 'path' | 'fullUrl' | 'srcSet'> & Partial<Pick<MediaItem, 'mimetype' | 'angle' | 'animated'>>;
 
-/** The formats of an animation, which a rendition of it, a still, does not show moving. */
+/**
+ * The formats whose pictures are taken to move without the item saying so (`animated`): a list may
+ * lack it, and archives read by media 0.5.9 and before have it only once `animated-repair` has run.
+ */
 const MOVING = new Set(['image/gif', 'image/apng']);
 
 type LightboxPhotoSource = {
@@ -19,14 +22,14 @@ type LightboxPhotoSource = {
  * the display ladder. If any candidate in that ladder 404s, the browser does not retry the
  * `<img>`'s `src`; the caller must remove the whole `srcset` and explicitly load the original.
  *
- * A picture in an animation's format is shown from its original, so it plays. One turned
+ * An animation is shown from its original, so it plays: its renditions are stills. One turned
  * by hand is not: only its renditions are turned.
  */
 export function lightboxPhotoSources(
   media: LightboxPhoto,
   version: number,
 ): { primary: LightboxPhotoSource; fallback?: LightboxPhotoSource } {
-  if (MOVING.has(media.mimetype ?? '') && !media.angle) return { primary: { src: bust(fileUrl(media.path), version) } };
+  if ((media.animated || MOVING.has(media.mimetype ?? '')) && !media.angle) return { primary: { src: bust(fileUrl(media.path), version) } };
   const srcSet = bustSrcSet(media.srcSet, version);
   const primary: LightboxPhotoSource = {
     src: bust(media.fullUrl, version),

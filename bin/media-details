@@ -15,6 +15,7 @@
  * best-effort — a missing or unreadable child yields null/[] instead of an
  * error, so a half-indexed file still renders.
  */
+import { isMoving } from '@ein/api';
 import { type CmdReturn, collectUnknownFlags, type Command, parseArgs, readComments, reportUnknownFlags } from '@ein/client';
 import { type AlbumMediaStacks, MEDIA_STACKS_ATTR, parseAlbumMediaStacks } from '@archive/media/media-stacks';
 import { FACE_TRACK_NAME, faceEmbeddingsOfRegions, isMarkedDoubt, liveDoubt, type RegionAttrs, regionsPathOf } from '@archive/media/regions';
@@ -760,6 +761,7 @@ type FileAttrs = {
   height?: number;
   sar?: number;
   duration?: number;
+  animated?: boolean;
   cameraPath?: string;
   /** The version shown in the file's place, by its path under it. */
   shown?: string;
@@ -779,6 +781,7 @@ const stackMember = (id: string, path: string, node: Awaited<ReturnType<Vfs['get
     ...(typeof attrs.sar === 'number' ? { sar: attrs.sar } : {}),
     ...(typeof attrs.angle === 'number' ? { angle: attrs.angle } : {}),
     ...(typeof attrs.duration === 'number' ? { duration: attrs.duration } : {}),
+    ...(isMoving(attrs) ? { animated: true as const } : {}),
     ...(typeof attrs.size === 'number' ? { size: attrs.size } : {}),
   };
 };
@@ -937,6 +940,7 @@ const mediaDetails = async (cmd: Command): CmdReturn => {
     size: node.attrs.size,
     // Null is how a re-index clears the mark, so only a non-empty reason is a reason.
     ...(node.attrs.undecodable ? { undecodable: node.attrs.undecodable } : {}),
+    ...(isMoving(node.attrs) ? { animated: true as const } : {}),
     hashes: {
       ...(node.attrs.sha256 ? { sha256: node.attrs.sha256 } : {}),
       ...(node.attrs.sha1 ? { sha1: node.attrs.sha1 } : {}),
