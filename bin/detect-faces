@@ -7,19 +7,23 @@ import { FACE_CROP_MIMETYPE, FACE_CROP_NAME } from '@archive/media/face-crop';
 import { type FaceCropRequest, writeFaceCrops } from '@archive/media/face-crop-rebuild';
 import { storedPose } from '@archive/media/face-pose';
 import { qualityLimitsFrom, type QualityReason, recognizable } from '@archive/media/face-quality';
-import { planRedetection } from '@archive/media/face-redetect';
+import { alreadyBoxed, planAddition, planRedetection } from '@archive/media/face-redetect';
 import { clampBox, displayDims, type FracBox, normalizeAngle, normalizeMirror, roundBox } from '@media/orientation';
 import {
   detectedRegions,
   FACE_EMBEDDING_NAME,
   FACE_EMBEDDING_TYPE,
   FACE_MODEL,
+  FACE_PROFILE_EMBEDDING_TYPE,
   FACE_TRACK_MIMETYPE,
   FACE_TRACK_NAME,
   faceEmbeddingPathOf,
   FACES_AGAIN_ATTR,
   FACES_EMS_ATTR,
+  FACES_PROFILES_ATTR,
+  MANUAL_PREFIX,
   REGION_TYPE,
+  type RegionAttrs,
   REGIONS_DIR,
   regionsPathOf,
 } from '@archive/media/regions';
@@ -66,7 +70,7 @@ const writeText = async (cmd: Command, path: string, text: string): Promise<void
 const detectFaces = async (cmd: Command): CmdReturn => {
   const unknown: string[] = [];
   const flags = parseArgs(cmd.args, {
-    boolean: ['verbose', 'force'],
+    boolean: ['verbose', 'force', 'profiles'],
     string: ['confidence'],
     alias: { v: 'verbose', f: 'force', c: 'confidence' },
     unknown: collectUnknownFlags(unknown),
@@ -119,6 +123,14 @@ const detectFaces = async (cmd: Command): CmdReturn => {
     return 0;
   }
 
+  // Only what an earlier detection left out: a photo that has been looked at with profiles kept is
+  // done, and one never looked at, or by other models, gets its profiles from that detection.
+  const profilesOnly = Boolean(flags.profiles);
+  if (profilesOnly && (video || fileAttrs[FACES_PROFILES_ATTR] === true || fileAttrs.facesBy !== FACE_MODEL)) {
+    if (verbose) await cmd.writeLn(`${inputPath}: no profiles to look for`);
+    return 0;
+  }
+
   const nodeId = nodeInfo.id;
   // The file node's rotation is the only orientation authority (it may be a manual override,
   // and an EXIF tag can simply be wrong), so it decides both what the model sees and what the
@@ -129,7 +141,7 @@ const detectFaces = async (cmd: Command): CmdReturn => {
   // Re-detecting finds every face again, and each continues the region it is the same face as
   // (@archive/media/face-redetect). Only *our* regions, `face-<n>`: `regions/` also holds
   // `manual-<n>` boxes a human drew or an import carried, which no detector reproduces.
-  const previous = force ? await detectedRegions(cmd.sys.vfs, cmd.access, inputPath) : [];
+  const previous = force || profilesOnly ? await detectedRegions(cmd.sys.vfs, cmd.access, inputPath) : [];
 
   if (verbose) await cmd.writeLn('Running face detection...');
 
@@ -182,11 +194,11 @@ const detectFaces = async (cmd: Command): CmdReturn => {
   // Detection ran on the display frame; EMS reports every box and landmark as fractions of
   // it, which is exactly what is stored. Only a usable face is kept (@media/face-quality): a
   // weak detection that went on to vote in recognition pulled strangers toward its person.
-  // One the gate drops is gone — a person in it is tagged by hand. A video's face is judged by
-  // its clearest look, the one that is stored.
+  // One the gate drops is gone — a person in it is tagged by hand. A profile is kept and never
+  // votes. A video's face is judged by its clearest look, the one that is stored.
   const dims = detection.frame.width > 0 && detection.frame.height > 0 ? detection.frame : undefined;
   const rejected: Partial<Record<QualityReason, number>> = {};
-  const faces: (Found & { faceBox: FracBox })[] = [];
+  let faces: (Found & { faceBox: FracBox; profile: boolean })[] = [];
   for (const face of detection.faces) {
     const quality = recognizable({ confidence: face.confidence, faceBox: face.box, landmarks: face.landmarks }, dims, limits);
     if (!quality.ok) {
@@ -194,7 +206,7 @@ const detectFaces = async (cmd: Command): CmdReturn => {
       continue;
     }
     const faceBox = clampBox(face.box);
-    if (faceBox) faces.push({ ...face, faceBox: roundBox(faceBox) });
+    if (faceBox) faces.push({ ...face, faceBox: roundBox(faceBox), profile: quality.profile });
   }
 
   log('faces detected', { total: detection.faces.length, kept: faces.length, rejected, angle, mirror, limits });
@@ -203,7 +215,17 @@ const detectFaces = async (cmd: Command): CmdReturn => {
   const vfs = cmd.sys.vfs;
   const access = cmd.access;
   const regionsPath = regionsPathOf(inputPath);
-  const plan = planRedetection(
+
+  // Somebody who found no face on a clear profile drew a box there, and it stays the one.
+  if (!video && faces.some((face) => face.profile)) {
+    const regions = await vfs.children<RegionAttrs>(access, regionsPath, { follow: false }).catch(() => []);
+    const boxes = regions.filter((region) => profilesOnly || region.name.startsWith(MANUAL_PREFIX)).flatMap((region) => region.node.attrs.faceBox ?? []);
+    const boxed = alreadyBoxed(boxes, faces.map((face) => face.faceBox));
+    faces = faces.filter((face, index) => !face.profile || !boxed.has(index));
+  }
+  if (profilesOnly) faces = faces.filter((face) => face.profile);
+
+  const plan = profilesOnly ? planAddition(previous, faces.length) : planRedetection(
     previous,
     faces.map((face) => ({ box: face.faceBox, ...(face.at !== undefined ? { at: face.at, track: face.track } : {}) })),
     (detection.interval ?? 0) / 2,
@@ -236,23 +258,32 @@ const detectFaces = async (cmd: Command): CmdReturn => {
   // `facesBy` says which models found them, so faces from other ones are found again;
   // `facesEms`, on a video, which EMS release read it (`video-faces-repair`); `facesAgain` whether
   // a detection had run on it before, which puts deciding who they are behind new files' faces.
-  const markDetected = (count: number) =>
-    vfs.update(access, inputPath, {
+  // Profiles added leave `facesAt` as it was: a new one has every face of the photo decided again,
+  // and would start a person for each that was left without one.
+  const markDetected = async (count: number): Promise<void> => {
+    if (profilesOnly) {
+      const attrs = { faceCount: (Number(fileAttrs.faceCount) || 0) + count, [FACES_PROFILES_ATTR]: true };
+      await vfs.update(access, inputPath, { attrs });
+      return;
+    }
+    await vfs.update(access, inputPath, {
       attrs: {
         facesAt: detectedAt,
         faceCount: count,
         facesBy: FACE_MODEL,
+        [FACES_PROFILES_ATTR]: true,
         [FACES_AGAIN_ATTR]: typeof fileAttrs.facesAt === 'string' ? true : null,
         ...(video ? { [FACES_EMS_ATTR]: detection.api || null } : {}),
       },
     });
+  };
 
   if (faces.length === 0) {
     await markDetected(0);
     if (cmd.json) {
       await cmd.writeLn('{"count":0,"faces":[]}');
     } else {
-      await cmd.writeLn(`No usable faces detected (${detection.faces.length} below the quality limits)`);
+      await cmd.writeLn(profilesOnly ? 'No profiles to add' : `No usable faces detected (${detection.faces.length} below the quality limits)`);
     }
     return 0;
   }
@@ -290,13 +321,13 @@ const detectFaces = async (cmd: Command): CmdReturn => {
         await vfs.create(access, REGION_TYPE, regionsPath, regionName, { attrs: { fileId: nodeId, ...attrs } });
       }
       await vfs.create(access, 'embedding', regionPath, FACE_EMBEDDING_NAME, {
-        attrs: { embeddingType: FACE_EMBEDDING_TYPE, capacity: 512 },
+        attrs: { embeddingType: face.profile ? FACE_PROFILE_EMBEDDING_TYPE : FACE_EMBEDDING_TYPE, capacity: 512 },
       });
       // Written through the VFS rather than the shell, which would truncate it.
       await writeText(cmd, faceEmbeddingPathOf(regionPath), JSON.stringify(face.embedding));
       if (face.track && face.track.length > 0) {
         // Where the face was along its path, a line a sighting, for a box that follows it.
-        await vfs.create(access, 'file', regionPath, FACE_TRACK_NAME, { attrs: { mimetype: FACE_TRACK_MIMETYPE } });
+        await vfs.create(access, 'file', regionPath, FACE_TRACK_NAME, { props: { tier: 'db' }, attrs: { mimetype: FACE_TRACK_MIMETYPE } });
         await writeText(cmd, `${regionPath}/${FACE_TRACK_NAME}`, face.track.map((line) => JSON.stringify(line)).join('\n') + '\n');
       }
     } catch (error) {
@@ -347,7 +378,8 @@ const detectFaces = async (cmd: Command): CmdReturn => {
   await markDetected(writtenFaces.length);
 
   // Who each face is gets decided by a pipeline of its own, which the bridge starts on `facesAt`:
-  // it is pure database work (a kNN over every known face) and would hold a model slot here.
+  // it is pure database work (a kNN over every known face) and would hold a model slot here. Of
+  // profiles added, a step of `media-faces-profiles` decides it.
 
   // Output results
   if (cmd.json) {
@@ -374,6 +406,11 @@ detectFaces.spec = {
   flags: [
     { name: 'c', type: 'string' as const, description: 'Minimum confidence (default: CFG_FACE_MIN_CONFIDENCE, 0.7)' },
     { name: 'f', type: 'bool' as const, description: 'Re-detect: each face found continues the face-* region it is the same face as; manual-* boxes are kept' },
+    {
+      name: 'profiles',
+      type: 'bool' as const,
+      description: 'Only add the faces turned to a profile that an earlier detection of the photo left out; every box there stays as it is',
+    },
     { name: 'v', type: 'bool' as const, description: 'Verbose output' },
   ],
   examples: [

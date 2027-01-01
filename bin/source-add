@@ -4,8 +4,10 @@
  * genealogy site or a letter, as one of the files that describe a person. The file is moved to
  * `/archive/sources/documents/` (copied with `--copy`, and kept once when the same bytes are
  * there already, under its own name or `--name`) and linked from the node's `sources/`, where
- * `source-list` and the person's Info tab list it. Adding the same file to another person links
- * the kept one.
+ * `source-list` and the person's Info tab list it. Adding the same file to another person, by its
+ * path or by the link in someone's `sources/`, links the kept one, and so does a link to any other
+ * file under `/archive/sources/`, such as a GEDCOM file. Any other file named by a softlink is
+ * copied, the link and the file it leads to left as they are.
  *
  *   source-add <node> <file> [--copy] [--name <name>]
  */
@@ -13,7 +15,7 @@ import type { CmdReturn, Command } from '@ein/client';
 import { collectUnknownFlags, parseArgs, reportUnknownFlags, verifyAccess } from '@ein/client';
 import { basename, resolve } from '@std/path';
 import { toArrayBuffer } from '@std/streams/to-array-buffer';
-import { DOCUMENT_SOURCES } from '@archive/paths';
+import { DOCUMENT_SOURCES, SOURCES_ROOT } from '@archive/paths';
 import { fileSource, linkSource, sha256Hex } from '@archive/sources';
 import type { SourceAddAnswer } from '@archive/sources/api';
 
@@ -46,7 +48,12 @@ const sourceAdd = async (cmd: Command): CmdReturn => {
     } finally {
       await handle.close();
     }
-    const kept = await fileSource(vfs, cmd.access, from, DOCUMENT_SOURCES, { sha256: await sha256Hex(bytes), copy: Boolean(flags.copy), ...(name ? { name } : {}) });
+    const linked = Boolean((await vfs.get(cmd.access, from, { readlink: true })).props.softlink);
+    const { absPath } = await vfs.resolveEntry(cmd.access, from);
+    const held = linked && !flags.copy && absPath.startsWith(`${SOURCES_ROOT}/`);
+    const kept = held
+      ? { path: absPath, reused: true }
+      : await fileSource(vfs, cmd.access, from, DOCUMENT_SOURCES, { sha256: await sha256Hex(bytes), copy: Boolean(flags.copy), ...(name ? { name } : {}) });
     const link = await linkSource(vfs, cmd.access, node, kept.path);
 
     if (cmd.json) {
@@ -70,7 +77,7 @@ sourceAdd.spec = {
     { name: 'file', type: 'path' as const, description: 'the file to keep' },
   ],
   flags: [
-    { name: 'copy', type: 'bool' as const, description: 'copy the file and leave it where it is, instead of moving it' },
+    { name: 'copy', type: 'bool' as const, description: 'copy the file and leave it where it is, instead of moving it, as is always done for a softlink' },
     { name: 'name', type: 'string' as const, description: 'the name to keep it under, instead of its own' },
   ],
   examples: [

@@ -9,6 +9,7 @@ import { canWrite, canWriteEach, lightboxPathFromSearch, SearchFilters, SearchKi
 import { execCommand, type MediaItem, mediaRestored, navigatePage, offerLightboxList, openMediaAt, pageLocation } from '@ein/ui/signals';
 import { TimelineScrubber } from './TimelineScrubber.tsx';
 import { parseStagedPath } from '@archive/staging/paths';
+import { daysOf } from '../media/lib/album-details.ts';
 import { AddToAlbumAction } from '../media/components/AddToAlbumAction.tsx';
 import { LabelAction } from '../media/components/LabelAction.tsx';
 import { SetCameraAction } from '../media/components/SetCameraAction.tsx';
@@ -728,7 +729,12 @@ export function MediaTimeline(
         actions={
           <>
             {/* A library album's page moves pictures out of it with an action of its own. */}
-            <AddToAlbumAction paths={selection.paths} linkOnly={album !== undefined && parseStagedPath(album) === undefined} onDone={selection.clear} />
+            <AddToAlbumAction
+              paths={selection.paths}
+              media={daysOf(items.filter((item) => selection.selected.has(item.path)).map((item) => item.takenAt))}
+              linkOnly={album !== undefined && parseStagedPath(album) === undefined}
+              onDone={selection.clear}
+            />
             {selectionActions?.({ selection, items, reload, refresh })}
             {changeable && <SetLocationAction paths={selection.paths} onDone={selection.clear} />}
             {changeable && (

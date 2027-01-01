@@ -26,6 +26,7 @@ import type {
   StagingInitAnswer,
   StagingJournalAction,
   StagingJournalPage,
+  StagingList,
   StagingMatchResult,
   StagingMoveResult,
   StagingOrganizeReport,
@@ -33,10 +34,11 @@ import type {
   StagingQueued,
   StagingQueueReport,
   StagingReplaceResult,
+  StagingResentAnswer,
   StagingStatus,
   StagingUndoResult,
 } from '@archive/staging/api';
-import { editCategory, readCategories } from '@archive/staging/category';
+import { editCategory, readCategories, RESENT_CHOICES } from '@archive/staging/category';
 import { stagingCheck } from '@archive/staging/check';
 import { ACCEPT_MAX, ACCEPT_PLAN_MAX, acceptGroups, discardTargets, moveStaged, promoteGroups } from '@archive/staging/decide';
 import { initStaging, stagingUsers } from '@archive/staging/init';
@@ -46,8 +48,9 @@ import { organizeCategory, queueRun, readOwner, recordFailure } from '@archive/s
 import { categoryAlbumsPath, categoryPath, DEFAULT_CATEGORY, isStagingGroup, parseStagedPath, stagedPlace, stagingRoots } from '@archive/staging/paths';
 import { groupsChangedSince, matchDue, matchGroups, profileIndex, readsEveryAlbum } from '@archive/staging/match';
 import { rejectAlbum } from '@archive/staging/reject';
+import { holdsResent, noteHistory, removeResent, sweepSent } from '@archive/staging/resent';
 import { replacePhoto } from '@archive/staging/replace';
-import { categoryStatuses, stagingStatus } from '@archive/staging/status';
+import { categoryStatuses, stagingList, stagingStatus } from '@archive/staging/status';
 import { DETECT_MAX, detectFolders } from '@archive/staging/detect';
 import { inboxOf, refreshScope, repairInbox, separate } from '@archive/staging/duplicates';
 import { nodesAt } from '@archive/staging/nodes-at';
@@ -237,7 +240,7 @@ const staging = async (cmd: Command): CmdReturn => {
   const subcommand = cmd.args[0];
   if (!subcommand) {
     await cmd.writeError(
-      'usage: staging <init|status|check|detect|category|organize|promote|discard|accept|undo|journal|move|split|regroup|merge|delete|rename|pin|reject|match|dedupe|duplicates|separate|replace> [options]\n',
+      'usage: staging <init|status|check|detect|category|organize|promote|discard|accept|undo|journal|move|split|regroup|merge|delete|rename|pin|reject|match|dedupe|duplicates|resent|separate|replace> [options]\n',
     );
     return 1;
   }
@@ -266,6 +269,7 @@ const staging = async (cmd: Command): CmdReturn => {
       'from',
       'at',
       'since',
+      'resent',
     ],
     collect: ['except', 'expect'],
     boolean: [
@@ -288,6 +292,7 @@ const staging = async (cmd: Command): CmdReturn => {
       'stale',
       'exact',
       'near',
+      'list',
     ],
     unknown: collectUnknownFlags(unknown),
   });
@@ -297,8 +302,8 @@ const staging = async (cmd: Command): CmdReturn => {
     await cmd.writeError(`staging ${subcommand}: --dry-run is only for ${DRY_RUNS.join(', ')}\n`);
     return 1;
   }
-  if (flags.all && subcommand !== 'init' && subcommand !== 'organize' && subcommand !== 'match' && !(subcommand === 'duplicates' && flags.repair)) {
-    await cmd.writeError(`staging ${subcommand}: --all is only for init, organize, match and duplicates --repair; name one user with --user\n`);
+  if (flags.all && subcommand !== 'init' && subcommand !== 'organize' && subcommand !== 'match' && subcommand !== 'resent' && !(subcommand === 'duplicates' && flags.repair)) {
+    await cmd.writeError(`staging ${subcommand}: --all is only for init, organize, match, resent and duplicates --repair; name one user with --user\n`);
     return 1;
   }
 
@@ -337,18 +342,30 @@ const staging = async (cmd: Command): CmdReturn => {
 
     if (subcommand === 'status') {
       const [user] = await selectedUsers(cmd, flags);
-      const status = await stagingStatus(cmd.sys.vfs, cmd.access, user);
+      const names = (flags._ as unknown[]).map(String);
+      if (flags.list) {
+        const list = await stagingList(cmd.sys.vfs, cmd.access, user, names);
+        if (cmd.json) await cmd.writeJSON(list satisfies StagingList);
+        else if (!list.initialized) await cmd.writeLn(`${user}: not initialized; run staging init`);
+        else for (const category of list.categories) await cmd.writeLn(`${category.name}: ${category.label}`);
+        return 0;
+      }
+      const status = await stagingStatus(cmd.sys.vfs, cmd.access, user, names);
       if (cmd.json) await cmd.writeJSON(status satisfies StagingStatus);
       else if (!status.initialized) await cmd.writeLn(`${user}: not initialized; run staging init`);
       else {
         for (const category of status.categories) {
-          const { files, other, indexing, undated } = category.counts;
+          const { files, other, indexing, interpreting, undated } = category.counts;
           const { routes, trees } = category.waiting;
           const waiting = [
             ...(routes.length ? [`${routes.length} route(s) waiting for a device`] : []),
             ...(trees.length ? [`${trees.length} family tree(s) waiting to be imported`] : []),
           ];
-          await cmd.writeLn(`${category.name}: ${files} media, ${other} other, ${indexing} indexing, ${undated} undated${waiting.map((each) => `, ${each}`).join('')}`);
+          await cmd.writeLn(
+            `${category.name}: ${files} media, ${other} other, ${indexing} indexing, ${interpreting} interpreting, ${undated} undated${
+              waiting.map((each) => `, ${each}`).join('')
+            }`,
+          );
         }
       }
       return 0;
@@ -390,7 +407,12 @@ const staging = async (cmd: Command): CmdReturn => {
       const [user] = await selectedUsers(cmd, flags);
       const name = flags._[0] as string | undefined;
       if (!name) throw new Error('staging category needs the category name');
+      const resent = flags.resent === undefined ? undefined : RESENT_CHOICES.find((choice) => choice === flags.resent);
+      if (flags.resent !== undefined && !resent) throw new Error(`--resent is ${RESENT_CHOICES.join(' or ')}`);
+      const own = resent === 'remove' && !flags.create ? (await readCategories(cmd.sys.vfs, cmd.access, user)).find((each) => each.name === name) : undefined;
+      if (own && own.settings.resent !== 'remove') await noteHistory(cmd.sys.vfs, user, own.path);
       const edit = await editCategory(cmd, user, String(name), {
+        ...(resent ? { resent } : {}),
         create: Boolean(flags.create),
         remove: Boolean(flags.remove),
         label: flags.label as string | undefined,
@@ -766,6 +788,43 @@ const staging = async (cmd: Command): CmdReturn => {
       return 0;
     }
 
+    // Photos sent again to a category that takes them away. They go to their owner's trash, so an
+    // administrator has each account do its own; one that is disabled waits until it is enabled.
+    if (subcommand === 'resent') {
+      const names = (flags._ as unknown[]).map(String);
+      const idleMinutes = Number(flags['idle-minutes'] ?? 0);
+      if (!(Number.isFinite(idleMinutes) && idleMinutes >= 0)) throw new Error('--idle-minutes is a number of minutes, such as 10');
+      const before = Date.now() - idleMinutes * 60_000;
+      const answer: StagingResentAnswer = { ok: true, results: [] };
+      for (const user of await selectedUsers(cmd, flags)) {
+        try {
+          for (const category of await readCategories(cmd.sys.vfs, cmd.access, user)) {
+            if ((names.length > 0 && !names.includes(category.name)) || !(await holdsResent(cmd, user, category, before))) continue;
+            if (user === currentUsername(cmd)) {
+              answer.results.push(await removeResent(cmd, user, category, before));
+              continue;
+            }
+            const ran = await cmd.execute(`runas ${shq(user)} ${shq(`JSON_OUTPUT=1 staging resent ${shq(category.name)} --idle-minutes ${idleMinutes}`)}`);
+            if (ran.stderr.trim().endsWith('no active account')) break;
+            if (ran.code !== 0) throw new Error(`${category.name}: ${ran.stderr.trim() || `exit ${ran.code}`}`);
+            answer.results.push(...(JSON.parse(ran.stdout) as StagingResentAnswer).results);
+          }
+        } catch (error) {
+          answer.ok = false;
+          await cmd.writeError(`staging resent: ${user}: ${error instanceof Error ? error.message : String(error)}\n`);
+        }
+      }
+      if (flags.all) await sweepSent(cmd.sys.vfs);
+      answer.results = answer.results.filter((result) => result.copies + result.sentBefore > 0);
+      if (cmd.json) await cmd.writeJSON(answer satisfies StagingResentAnswer);
+      else {
+        for (const { user, category, copies, sentBefore, journal } of answer.results) {
+          await cmd.writeLn(`${user}/${category}: ${copies} sent again that EiN has, ${sentBefore} discarded or deleted before, removed (journal ${journal.join(', ')})`);
+        }
+      }
+      return answer.ok ? 0 : 1;
+    }
+
     // The duplicate findings of staged media, kept by `@archive/staging/duplicates`: read as sets
     // a page at a time or by key, the copies told by folder (`--by folder`), counted (`--counts`),
     // announced again where they do not hold (`--refresh`), or checked against where their files
@@ -947,6 +1006,7 @@ staging.spec = {
         'reject',
         'match',
         'dedupe',
+        'resent',
         'separate',
         'replace',
       ],
@@ -974,6 +1034,7 @@ staging.spec = {
         'match',
         'dedupe',
         'duplicates',
+        'resent',
         'separate',
         'replace',
       ],
@@ -983,12 +1044,12 @@ staging.spec = {
       type: 'path' as const,
       variadic: true,
       description:
-        `a category's name, or suggested groups by path or slug in the default category of --user, as required; detect takes at most ${DETECT_MAX} folders, of staging or not (by default the folders newly arrived in the default category); organize takes the categories to organize (every one by default); discard also takes staged files and folders; accept takes at most ${ACCEPT_MAX} groups (${ACCEPT_PLAN_MAX} with --dry-run); undo takes at most ${UNDO_MAX} journal entries; move takes what to move, then the folder; regroup takes the group, then the staged files to move into it (at most ${REGROUP_MAX}), or with --new the files alone; merge takes the group to keep, then the groups to fold into it; rename takes the new name after it; reject takes the group, then the library album it does not go into; match takes groups (every group of the user's by default); duplicates takes a category, a folder of staged files (all of them by default), a suggested group, staged files (at most ${FILE_SETS_MAX}) for the sets they belong to, or sets by key (at most ${DUPLICATE_PAGE_MAX}); dedupe takes the sets to resolve (exact:<id> or near:<id>), with a category, a folder in one or a suggested group to drop their files from (the default category by default); separate takes a staged file, then the look-alikes that are not the same picture as it; replace takes a library photo, then the staged file to have in its place`,
+        `a category's name, or suggested groups by path or slug in the default category of --user, as required; status takes the categories to count (every one by default); detect takes at most ${DETECT_MAX} folders, of staging or not (by default the folders newly arrived in the default category); organize takes the categories to organize (every one by default); discard also takes staged files and folders; accept takes at most ${ACCEPT_MAX} groups (${ACCEPT_PLAN_MAX} with --dry-run); undo takes at most ${UNDO_MAX} journal entries; move takes what to move, then the folder; regroup takes the group, then the staged files to move into it (at most ${REGROUP_MAX}), or with --new the files alone; merge takes the group to keep, then the groups to fold into it; rename takes the new name after it; reject takes the group, then the library album it does not go into; match takes groups (every group of the user's by default); duplicates takes a category, a folder of staged files (all of them by default), a suggested group, staged files (at most ${FILE_SETS_MAX}) for the sets they belong to, or sets by key (at most ${DUPLICATE_PAGE_MAX}); dedupe takes the sets to resolve (exact:<id> or near:<id>), with a category, a folder in one or a suggested group to drop their files from (the default category by default); resent takes the categories to look in (every one by default); separate takes a staged file, then the look-alikes that are not the same picture as it; replace takes a library photo, then the staged file to have in its place`,
     },
   ],
   flags: [
     { name: 'user', type: 'string' as const, description: 'act on this user (defaults to the current user)' },
-    { name: 'all', type: 'bool' as const, description: 'init, organize, match, duplicates --repair: act on every user who has a staging area (administrator only)' },
+    { name: 'all', type: 'bool' as const, description: 'init, organize, match, resent, duplicates --repair: act on every user who has a staging area (administrator only)' },
     {
       name: 'stale',
       type: 'bool' as const,
@@ -1090,26 +1151,44 @@ staging.spec = {
       type: 'bool' as const,
       description: 'pin: unpin, so the organizer manages the group again; separate: no longer keep the files apart',
     },
+    { name: 'list', type: 'bool' as const, description: 'status: the categories alone, without counting what they hold' },
     { name: 'mutual', type: 'bool' as const, description: 'separate: no two of the files named are the same picture, not only the first and each other one' },
     { name: 'exact', type: 'bool' as const, description: 'duplicates, dedupe --apply: only byte copies' },
     { name: 'near', type: 'bool' as const, description: 'duplicates, dedupe --apply: only look-alikes: the same picture in other bytes' },
     { name: 'loose-batch', type: 'string' as const, description: "init: the default category's folder that loose entries of files/ move into (default unsorted)" },
     { name: 'layout-only', type: 'bool' as const, description: 'init: make the directories and categories only; move nothing' },
-    { name: 'idle-minutes', type: 'string' as const, description: 'init: leave the loose files of files/ changed within this many minutes, which may still be being copied' },
+    {
+      name: 'idle-minutes',
+      type: 'string' as const,
+      description:
+        'init: leave the loose files of files/ changed within this many minutes, which may still be being copied; resent: leave the photos that arrived within this many minutes, which the app that sent them may still ask for',
+    },
     { name: 'dry-run', dryRun: true, type: 'bool' as const, description: `${DRY_RUNS.join(', ')} --refresh: say what would be done, and do none of it` },
     { name: 'create', writes: true, type: 'bool' as const, description: 'category: make it, with its directory of groups' },
     { name: 'remove', writes: true, type: 'bool' as const, description: 'category: remove it, which only an empty one other than the default can be' },
     { name: 'label', writes: true, type: 'string' as const, description: 'category: what a page calls it' },
+    {
+      name: 'resent',
+      writes: true,
+      type: 'string' as const,
+      description:
+        "category: what becomes of a photo that is sent here again, as by a phone that was reset: `remove` has staging resent take away one EiN has or that was discarded or deleted since, `keep` leaves it. A phone's category removes, any other keeps",
+    },
   ],
   examples: [
     'staging init --all --loose-batch old-scans --dry-run',
     'staging status --user anna',
+    'staging status inbox',
+    'staging status --list',
     'staging check',
     'staging detect',
     'staging detect /home/anna/staging/files/inbox/upload-2026-10-18/Takeout',
     'staging category scans --create --label "Box 3"',
     "staging category scans --label 'Family prints'",
     'staging category scans --remove',
+    'staging category helens-phone --resent keep',
+    'staging resent helens-phone',
+    'staging resent --all --idle-minutes 10',
     'staging organize --all',
     'staging organize inbox --user anna --full --dry-run',
     'staging organize inbox --queue',
@@ -1155,7 +1234,7 @@ staging.spec = {
     'staging replace /archive/albums/Lake_Trip_2019/IMG_0001-small.jpg /home/anna/staging/files/inbox/IMG_0001.jpg',
   ],
   returns:
-    'promote: StagingPromoteResult; discard: StagingDiscardResult; accept: StagingAcceptResult; undo: StagingUndoResult; journal: StagingJournalPage; move: StagingMoveResult; split, regroup, merge, delete, rename, pin, reject: StagingEditResult; match: StagingMatchResult; organize: StagingOrganizeReport, with --queue StagingQueueReport; init: StagingInitAnswer; status: StagingStatus; check: StagingCheckAnswer; detect: StagingDetectAnswer; category: StagingCategoryAnswer; duplicates: DuplicatePage; duplicates --counts: DuplicateCounts; duplicates --by folder: DuplicateFolders; dedupe: DuplicateResolveResult; separate: DuplicateSeparateResult; replace: StagingReplaceResult; duplicates --refresh: DuplicateRefreshResult; duplicates --repair: DuplicateRepairResult',
+    'promote: StagingPromoteResult; discard: StagingDiscardResult; accept: StagingAcceptResult; undo: StagingUndoResult; journal: StagingJournalPage; move: StagingMoveResult; split, regroup, merge, delete, rename, pin, reject: StagingEditResult; match: StagingMatchResult; organize: StagingOrganizeReport, with --queue StagingQueueReport; init: StagingInitAnswer; status: StagingStatus, with --list StagingList; check: StagingCheckAnswer; detect: StagingDetectAnswer; category: StagingCategoryAnswer; duplicates: DuplicatePage; duplicates --counts: DuplicateCounts; duplicates --by folder: DuplicateFolders; dedupe: DuplicateResolveResult; resent: StagingResentAnswer; separate: DuplicateSeparateResult; replace: StagingReplaceResult; duplicates --refresh: DuplicateRefreshResult; duplicates --repair: DuplicateRepairResult',
 };
 
 export default staging;

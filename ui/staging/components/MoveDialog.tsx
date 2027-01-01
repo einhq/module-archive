@@ -1,4 +1,4 @@
-import type { StagingCategoryStatus, StagingMoveResult } from '@archive/staging/api';
+import type { StagingCategoryInfo, StagingMoveResult } from '@archive/staging/api';
 import type { FindEntry, MvAnswer } from '@ein/api';
 import { Dialog, DialogActions, TablerIcon } from '@ein/ui/components';
 import { useCommand } from '@ein/ui/hooks';
@@ -13,9 +13,9 @@ type Props = {
   paths: string[];
   /** What the dialog calls them: a folder's name, or "3 items". */
   what: string;
-  categories: StagingCategoryStatus[];
+  categories: StagingCategoryInfo[];
   /** The category they are in now. */
-  from: StagingCategoryStatus;
+  from: StagingCategoryInfo;
   /** Whether the move is to another category ("Move to category…") rather than to a folder of this one. */
   toCategory: boolean;
   onClose: () => void;

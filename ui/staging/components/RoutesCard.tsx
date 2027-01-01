@@ -1,14 +1,13 @@
 import type { GpxInfo, TrackEntry, TrackStageResult } from '@archive/location/api';
-import { parseStagedPath } from '@archive/staging/paths';
 import { formatRange, TablerIcon } from '@ein/ui/components';
 import { usePhone } from '@ein/ui/hooks';
-import { formatBytes, shq } from '@ein/ui/lib';
+import { formatBytes, parentPath, shq } from '@ein/ui/lib';
 import { execCommand, notify } from '@ein/ui/signals';
 import { ActionIcon, Alert, Box, Button, Checkbox, Group, Menu, SimpleGrid, Text, Tooltip } from '@mantine/core';
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTracks } from '../../location/hooks/useTracks.ts';
-import { NODES_VIEW } from '../lib/folders.ts';
+import { folderRoute } from '../lib/folders.ts';
 import { frameStyle, SECTION_METRICS } from './GroupSection.tsx';
 
 /** How many devices get a button of their own; the rest are in the menu beside them. */
@@ -49,16 +48,6 @@ type Props = {
 
 /** A file's name, the last segment of its path. */
 const nameOf = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
-
-/** The category page's Nodes view of the folder a staged file is in. */
-const folderRoute = (path: string): string => {
-  const place = parseStagedPath(path);
-  const params = new URLSearchParams({ c: place?.category ?? '' });
-  const dir = place?.rest.includes('/') ? place.rest.slice(0, place.rest.lastIndexOf('/')) : '';
-  if (dir) params.set('dir', dir);
-  params.set('view', NODES_VIEW);
-  return `/staging?${params}`;
-};
 
 /**
  * The GPX files waiting in a category (where `track-stage` leaves a staged one that names no
@@ -213,7 +202,7 @@ export function RoutesCard({ paths, onChanged }: Props) {
                     <Menu.Divider />
                   </>
                 )}
-                <Menu.Item leftSection={<TablerIcon name='list-tree' size={14} />} onClick={() => navigate(folderRoute(entries[0].path))}>
+                <Menu.Item leftSection={<TablerIcon name='list-tree' size={14} />} onClick={() => navigate(folderRoute(parentPath(entries[0].path), true) ?? '/staging')}>
                   Open the files
                 </Menu.Item>
               </Menu.Dropdown>

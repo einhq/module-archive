@@ -18,6 +18,7 @@ const FAMILIES: Record<string, string[]> = {
   'media-faces': ['archive'],
   'media-video-faces': ['archive'],
   'media-faces-stale': ['archive'],
+  'media-faces-profiles': ['archive'],
   'media-face-assign': ['archive'],
   'media-speaker-faces': ['archive'],
   'media-speaker-assign': ['archive'],

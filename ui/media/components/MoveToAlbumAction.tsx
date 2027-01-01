@@ -4,14 +4,16 @@ import { SelectionActionButton, TablerIcon } from '@ein/ui/components';
 import { type MediaSelection, usePersistedState } from '@ein/ui/hooks';
 import { baseName, countOf, parentPath, shq } from '@ein/ui/lib';
 import { closeLightboxWithoutReturn, currentMediaItem, execCommand, type MediaItem, mediaRestored, notify } from '@ein/ui/signals';
+import { createFlags, finishAlbum } from '../hooks/useAlbumDraft.ts';
+import { daysOf } from '../lib/album-details.ts';
 import { mediaMoved } from '../signals/album.ts';
 import { type AlbumTarget, parseRecent, withRecent } from '../../staging/lib/destinations.ts';
 import { type AlbumChoice, AlbumPickerDialog } from './AlbumPickerDialog.tsx';
 
 /**
  * Move the selected pictures out of `album` into another album (`AlbumPickerDialog`): one that is
- * there, one of the albums filed into lately, or a new one made with the name typed
- * (`album move --create`). A picture that lives here moves; one only added here takes its link
+ * there, one of the albums filed into lately, or a new one set up in the Create
+ * album dialog (`album move --create`). A picture that lives here moves, with the access it has; one only added here takes its link
  * along. Every link to a moved picture keeps working. A toast says where they went and offers
  * Undo, which moves them back and puts back the links the move removed, or for a new album undoes
  * the whole step (`album undo`), the album included.
@@ -38,14 +40,14 @@ export function MoveToAlbumAction({ selection, items, album }: { selection: Medi
 
   const selected = items.filter((item) => selection.selected.has(item.path));
 
-  const moveTo = async ({ path, title, create }: AlbumChoice) => {
+  const moveTo = async ({ path, title, setup }: AlbumChoice) => {
     setBusy(true);
     setError(null);
     try {
       // A picture only added here is moved as the link that files it here.
       const sources = new Map(selected.map((item) => [item.memberPath ?? item.path, item.path]));
       const result = await execCommand<AlbumMoveResult>(
-        `album move ${shq(path)} ${[...sources.keys()].map(shq).join(' ')}${create ? ` --create --name ${shq(title)}` : ''}`,
+        `album move ${shq(path)} ${[...sources.keys()].map(shq).join(' ')}${setup ? ` ${createFlags(setup)}` : ''}`,
       );
       setOpen(false);
       selection.clear();
@@ -57,6 +59,8 @@ export function MoveToAlbumAction({ selection, items, album }: { selection: Medi
         if (currentMediaItem.value && gone.includes(currentMediaItem.value.path)) closeLightboxWithoutReturn();
         mediaMoved.value = { paths: gone, at: Date.now() };
       }
+      // The album alone: a moved picture keeps its own access.
+      const { gone: hidden } = setup && result.created ? await finishAlbum(setup, result.album, []) : { gone: false };
       const undo = async () => {
         if (result.created) {
           const { failed } = await execCommand<AlbumUndoResult>(`album undo ${shq(result.album)}`);
@@ -85,7 +89,7 @@ export function MoveToAlbumAction({ selection, items, album }: { selection: Medi
       notify({
         message: `${gone.length} moved to ${title}${notes.length ? `, ${notes.join(', ')}` : ''}`,
         color: result.failed.length ? 'red' : 'green',
-        action: gone.length > 0
+        action: gone.length > 0 && !hidden
           ? { label: 'Undo', onClick: () => void undo().catch((err) => notify({ message: err instanceof Error ? err.message : String(err), color: 'red' })) }
           : undefined,
       });
@@ -107,6 +111,8 @@ export function MoveToAlbumAction({ selection, items, album }: { selection: Medi
         subtitle={countOf(selected.length, 'file', 'files')}
         icon='folder-share'
         suggested={recent}
+        newHint='The pictures leave this album for the new one, and keep the access they have.'
+        media={daysOf(selected.map((item) => item.takenAt))}
         busy={busy}
         error={error}
         onClose={() => setOpen(false)}

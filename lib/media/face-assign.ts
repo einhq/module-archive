@@ -18,6 +18,10 @@
  * and the person is read from and written to the region. Votes are keyed by
  * embedding id, since that is what the search returns.
  *
+ * **Profiles.** A face turned to a profile (`FACE_PROFILE_EMBEDDING_TYPE`) may join a person as any
+ * other, and that is all: no search finds it, so it never votes, and it starts nobody, since
+ * nothing could join a person only it is on.
+ *
  * **Hidden files.** Recognition runs for everyone, so a face on a file that is hidden, or in a
  * hidden album, decides nothing outside it: it never votes and never starts a person. It may still
  * join a person other files' faces make, since only who sees the file sees that. One that would
@@ -29,11 +33,14 @@ import { type Command, NodeAccessDeniedError, NodeNotFoundError, withoutHidden }
 import { toText } from '@std/streams/to-text';
 import { type FaceEdge, propagateLabels } from '@archive/media/face-cluster';
 import { type Dims, displayDims, toPixels } from '@media/orientation';
+import { MIN_TELLING_SIZE } from '@archive/media/face-quality';
 import { withAssignLock } from '@archive/people/assign-lock';
 import { createUnnamedPerson, isPersonLeft, isUnnamed, type PersonNodeAttrs, releasePerson } from '@archive/people/person';
-import { type TakenAttrs, unbornAt } from '@archive/people/before-birth';
+import { type BornAttrs, type TakenAttrs, takenBeforeBirth } from '@archive/people/before-birth';
+import { FAINT_LEAD, lowestVoteThreshold, takenYears, voteInTime } from '@archive/media/face-time';
 import {
   FACE_EMBEDDING_TYPE,
+  FACE_PROFILE_EMBEDDING_TYPE,
   faceEmbeddingPathOf,
   faceEmbeddingsOfRegions,
   MACHINE_SOURCES,
@@ -48,7 +55,7 @@ type Access = Command['access'];
 type FaceAttrs = RegionAttrs;
 
 export type AssignOptions = {
-  /** Min cosine similarity for a neighbour's vote to count. */
+  /** Min cosine similarity for a neighbour's vote to count; a face near in time may be a little less alike (@archive/media/face-time). */
   voteThreshold: number;
   /** Min summed similarity of the winner's voters to attach to an existing person. */
   attachThreshold: number;
@@ -105,7 +112,7 @@ export const DEFAULT_ASSIGN_OPTIONS: AssignOptions = {
   margin: 1.2,
   minShare: 0.7,
   autoVoteWeight: 0.25,
-  minAttachSize: 40,
+  minAttachSize: MIN_TELLING_SIZE,
   k: 24,
   create: true,
   minCreateConfidence: 0.95,
@@ -114,6 +121,24 @@ export const DEFAULT_ASSIGN_OPTIONS: AssignOptions = {
   namedOnly: false,
   allowDuplicatePerson: false,
   dryRun: false,
+};
+
+/** The options with the archive's face settings (`CFG_FACE_*`) in place of the defaults; one that is not a number is left out. */
+export const assignOptionsOf = (env: Record<string, string | undefined>): AssignOptions => {
+  const read = (key: string, fallback: number): number => {
+    const raw = env[key]?.trim();
+    return raw && Number.isFinite(Number(raw)) ? Number(raw) : fallback;
+  };
+  const base = DEFAULT_ASSIGN_OPTIONS;
+  return {
+    ...base,
+    voteThreshold: read('CFG_FACE_VOTE_THRESHOLD', base.voteThreshold),
+    attachThreshold: read('CFG_FACE_ATTACH_THRESHOLD', base.attachThreshold),
+    margin: read('CFG_FACE_MARGIN', base.margin),
+    k: read('CFG_FACE_K', base.k),
+    minCreateConfidence: read('CFG_FACE_MIN_CREATE_CONFIDENCE', base.minCreateConfidence),
+    minCreateSize: read('CFG_FACE_MIN_CREATE_SIZE', base.minCreateSize),
+  };
 };
 
 /**
@@ -165,13 +190,14 @@ const readVector = async (vfs: Vfs, access: Access, path: string): Promise<Uint8
 
 /**
  * The person a face's vector votes for: its `k` nearest stored faces that belong to someone, each
- * a vote as strong as their likeness, decided by the same rules as every assignment
- * (`propagateLabels`). A face that belongs to nobody takes none of the `k` places. `faceId` is the face's own embedding, never its own neighbour; `counts` says
+ * a vote as strong as their likeness and as near in time to `taken` as their photo
+ * (@archive/media/face-time), decided by the same rules as every assignment (`propagateLabels`). A face that belongs to nobody takes none of the `k` places. `faceId` is the face's own embedding, never its own neighbour; `counts` says
  * which neighbours may vote, `barred` who may not win though their votes count against whoever
  * does, and nobody born after `taken` gets a vote: a look-alike older
  * sibling's faces would otherwise put a child on photos from before the child was born
  * (ein/core#1587). A person with a name wins only when a face a person decided is theirs lies
- * within the vote threshold, among the voters or behind them. A face on a hidden file has no vote, whatever `access` sees. Undefined when no person
+ * within the vote threshold, among the voters or behind them; when that is only a faint likeness,
+ * allowed for being near in time, it must also be clearly nearer than anybody else's. A face on a hidden file has no vote, whatever `access` sees. Undefined when no person
  * wins clearly enough.
  */
 const voteForPerson = async (
@@ -185,37 +211,47 @@ const voteForPerson = async (
   taken: TakenAttrs = {},
   barred: ReadonlySet<string> = new Set(),
 ): Promise<{ personId: string; confidence: number } | undefined> => {
+  const takenAt = takenYears(taken);
+  const floor = takenAt === undefined ? opts.voteThreshold : lowestVoteThreshold(opts.voteThreshold);
   for (const width of SEARCH_WIDTHS) {
     const last = width === SEARCH_WIDTHS.at(-1);
-    const found = await vfs.findSimilar(withoutHidden(access), FACE_EMBEDDING_TYPE, vector, Math.max(opts.k, width), opts.voteThreshold);
+    const found = await vfs.findSimilar(withoutHidden(access), FACE_EMBEDDING_TYPE, vector, Math.max(opts.k, width), floor);
     const matches = found.filter((m) => m.id !== faceId);
     const regionOf = await regionsOfEmbeddings(vfs, access, matches.map((m) => m.id));
     const regionIds = [...new Set(regionOf.values())];
     const neighbours = regionIds.length > 0 ? await vfs.getNodesByIds<FaceAttrs>(access, regionIds) : new Map();
+    const voters = matches.flatMap((m) => {
+      const attrs = neighbours.get(regionOf.get(m.id) ?? '')?.attrs;
+      const personId = attrs?.personId;
+      return attrs && occ(personId) && counts({ ...attrs, personId }) ? [{ id: m.id, similarity: m.similarity, attrs, personId }] : [];
+    });
+    const people = await vfs.getNodesByIds<PersonNodeAttrs & BornAttrs>(access, [...new Set(voters.map((v) => v.personId))]);
+    const files = takenAt === undefined ? new Map() : await vfs.getNodesByIds<TakenAttrs>(access, [...new Set(voters.map((v) => v.attrs.fileId).filter(occ))]);
     const labeled = new Map<string, string>();
     const voterWeight = new Map<string, number>();
     const vouched = new Set<string>();
+    // Each person's nearest face that a person decided, those too faint to vote among them.
+    const nearest = new Map<string, number>();
     const edges: FaceEdge[] = [];
-    for (const m of matches) {
-      const regionId = regionOf.get(m.id);
-      const node = regionId ? neighbours.get(regionId) : undefined;
-      if (!node) continue;
-      const personId = node.attrs.personId;
-      if (!occ(personId) || !counts({ ...node.attrs, personId })) continue;
-      const byMachine = MACHINE_SOURCES.has(node.attrs.personSource ?? '');
+    for (const { id, similarity, attrs, personId } of voters) {
+      const byMachine = MACHINE_SOURCES.has(attrs.personSource ?? '');
+      if (!byMachine) nearest.set(personId, Math.max(similarity, nearest.get(personId) ?? 0));
+      const inTime = voteInTime(opts.voteThreshold, takenAt, takenYears(files.get(attrs.fileId ?? '')?.attrs ?? {}), people.get(personId)?.attrs);
+      if (similarity < inTime.threshold) continue;
       if (!byMachine) vouched.add(personId);
       if (labeled.size >= opts.k) continue;
-      labeled.set(m.id, personId);
-      if (byMachine) voterWeight.set(m.id, opts.autoVoteWeight);
-      edges.push({ a: m.id, b: faceId, sim: m.similarity });
+      labeled.set(id, personId);
+      voterWeight.set(id, inTime.weight * (byMachine ? opts.autoVoteWeight : 1));
+      edges.push({ a: id, b: faceId, sim: similarity });
     }
     // A short answer is no sign that there are no more: the index is approximate, and what `access`
     // does not see is left out of it. The wider search also walks more of the index.
     if (!last && labeled.size < opts.k) continue;
 
-    const refused = new Set([...(rejected ?? []), ...await unbornAt(vfs, access, taken, [...new Set(labeled.values())])]);
+    const unborn = [...new Set(labeled.values())].filter((id) => takenBeforeBirth(taken, people.get(id)?.attrs ?? {}));
+    const refused = new Set([...(rejected ?? []), ...unborn]);
     const { assignments } = propagateLabels(edges, labeled, {
-      threshold: opts.voteThreshold,
+      threshold: floor,
       minMargin: opts.margin,
       minVotes: opts.attachThreshold,
       minShare: opts.minShare,
@@ -229,7 +265,7 @@ const voteForPerson = async (
     // Someone with a name has faces a person decided, and a face that is theirs lies near one of
     // them: one only near faces recognition gave them, dark or blurred ones alike, is not (EIN-2108).
     if (opts.namedOnly || !vouched.has(winner.personId)) {
-      const person = (await vfs.getNodesByIds<PersonNodeAttrs>(access, [winner.personId])).get(winner.personId);
+      const person = people.get(winner.personId);
       if (isUnnamed(person?.attrs)) {
         if (opts.namedOnly) return undefined;
       } else if (person && !vouched.has(winner.personId)) {
@@ -237,17 +273,27 @@ const voteForPerson = async (
         continue;
       }
     }
+    const own = nearest.get(winner.personId);
+    if (own !== undefined && own < opts.voteThreshold) {
+      const rival = Math.max(0, ...[...nearest].filter(([id]) => id !== winner.personId && !refused.has(id)).map(([, similarity]) => similarity));
+      if (own < rival + FAINT_LEAD) return undefined;
+    }
     return { personId: winner.personId, confidence: winner.confidence };
   }
 };
 
 /**
  * The person a face seen elsewhere than in a stored file is, such as a camera's live picture: its
- * vector (TransFace's, unit length) voted on by the stored faces as a photo's would be. Undefined
- * when nobody wins.
+ * vector (TransFace's, unit length) voted on by the stored faces as those of a photo taken now
+ * would be, by the face settings in `env`. Undefined when nobody wins.
  */
-export const matchFace = async (vfs: Vfs, access: Access, vector: number[]): Promise<{ personId: string; confidence: number } | undefined> =>
-  await voteForPerson(vfs, access, new TextEncoder().encode(JSON.stringify(vector)), 'live', DEFAULT_ASSIGN_OPTIONS, () => true);
+export const matchFace = async (
+  vfs: Vfs,
+  access: Access,
+  vector: number[],
+  env: Record<string, string | undefined>,
+): Promise<{ personId: string; confidence: number } | undefined> =>
+  await voteForPerson(vfs, access, new TextEncoder().encode(JSON.stringify(vector)), 'live', assignOptionsOf(env), () => true, undefined, { takenAt: nowIso() });
 
 /**
  * Whether a face being decided is no longer the one read: a redo of the file's faces
@@ -302,6 +348,10 @@ const canSeedPerson = (attrs: FaceAttrs, opts: AssignOptions, dims?: Dims): bool
   if ((attrs.confidence ?? 0) < opts.minCreateConfidence) return false;
   return (sideOf(attrs, dims) ?? Infinity) >= opts.minCreateSize;
 };
+
+/** Whether the face at `facePath` is a profile, whose vector no search finds. */
+const isProfile = async (vfs: Vfs, access: Access, facePath: string): Promise<boolean> =>
+  (await vfs.get<{ embeddingType?: string }>(access, faceEmbeddingPathOf(facePath))).attrs.embeddingType === FACE_PROFILE_EMBEDDING_TYPE;
 
 /**
  * Decide a person for every unassigned face of one image.
@@ -453,8 +503,8 @@ export const assignFacesForFile = async (
       if (!opts.create || opts.reassign) {
         return { facePath, faceId, personId: null, created: false, confidence: 0, reason: 'skipped-no-match' };
       }
-      if (!canSeedPerson(attrs, opts, dims)) {
-        // A tiny or uncertain detection — a background face in a crowd shot —
+      if (!canSeedPerson(attrs, opts, dims) || await isProfile(vfs, access, facePath)) {
+        // A tiny or uncertain detection — a background face in a crowd shot — or a profile
         // may join someone later, but must not mint an identity of its own.
         return { facePath, faceId, personId: null, created: false, confidence: 0, reason: 'skipped-gate' };
       }

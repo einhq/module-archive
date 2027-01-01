@@ -32,6 +32,10 @@ export type Candidate = {
   starred: boolean;
   /** Whether it is still in staging. */
   staged: boolean;
+  /** In the album already and to stay there, which takes none of the room for what is chosen. */
+  held?: true;
+  /** Taken out of the album by a person: never chosen, starred or not. */
+  removed?: true;
 };
 
 /** What a picture shows, each from 0 to 1. */
@@ -58,7 +62,7 @@ type Event = {
   album?: string;
   days: string[];
   items: Candidate[];
-  /** One picture of each burst, and every starred one: what is looked at and chosen from. */
+  /** One picture of each burst, and every starred or held one: what is looked at and chosen from. */
   shown: Candidate[];
 };
 
@@ -117,7 +121,10 @@ const worth = (item: Candidate, looks: ReadonlyMap<NodeId, Look>, people: Readon
 
 const NO_LOOKS: ReadonlyMap<NodeId, Look> = new Map();
 
-/** One of each burst, the one with most of the people who count, or every starred one of it. */
+/**
+ * One of each burst, the one with most of the people who count, or every starred and held one of it. A
+ * burst a person removed a picture of has no other than those: the next one would be nearly the same picture.
+ */
 const momentsOf = (items: Candidate[], people: ReadonlyMap<NodeId, Person>): Candidate[] => {
   const moments: Candidate[][] = [];
   for (const item of items) {
@@ -126,8 +133,9 @@ const momentsOf = (items: Candidate[], people: ReadonlyMap<NodeId, Person>): Can
     else moments.push([item]);
   }
   return moments.flatMap((moment) => {
-    const starred = moment.filter((item) => item.starred);
-    if (starred.length > 0) return starred;
+    const settled = moment.filter((item) => item.held || (item.starred && !item.removed));
+    if (settled.length > 0) return settled;
+    if (moment.some((item) => item.removed)) return [];
     return [moment.reduce((best, item) => worth(item, NO_LOOKS, people) > worth(best, NO_LOOKS, people) ? item : best)];
   });
 };
@@ -203,12 +211,18 @@ export const eventsOf = (candidates: Candidate[], titles: ReadonlyMap<string, st
   ].sort((a, b) => byTime(a.items[0], b.items[0]));
 };
 
+/** What names the event whatever else is of its days: its album, or its first picture. */
+const pathOf = (event: Event): string => event.album ?? event.items[0].media.path;
+
 /**
- * Whether `asked` names the event: its album by path or slug, a day, month or year that all of it is in,
+ * Whether `asked` names the event: its album by path or slug, a picture of it by path, a day, month or year that all of it is in,
  * words of its title, or a label that is on it (`labelled`: the paths each label is on, by its name).
  */
 const isNamedBy = (event: Event, asked: string, labelled: ReadonlyMap<string, ReadonlySet<string>>): boolean => {
-  if (asked.startsWith('/')) return event.album === asked.replace(/\/+$/, '');
+  if (asked.startsWith('/')) {
+    const path = asked.replace(/\/+$/, '');
+    return event.album === path || event.items.some((item) => item.media.path === path);
+  }
   if (/^\d{4}(-\d{2}(-\d{2})?)?$/.test(asked)) return event.days.every((day) => day.startsWith(asked));
   const label = [...labelled].find(([name]) => fold(name) === fold(asked))?.[1];
   return fold(event.title).includes(fold(asked)) || (event.album !== undefined && (fold(event.album.split('/').pop()!) === fold(asked) || label?.has(event.album) === true));
@@ -216,8 +230,8 @@ const isNamedBy = (event: Event, asked: string, labelled: ReadonlyMap<string, Re
 
 /**
  * `events` without those left out, and which those are: named by `exclude`, or a sad occasion by its
- * title, a label or its pictures. A day at home on the day of a sad occasion goes with it. One named
- * by `include` stays.
+ * title, a label or its pictures. An event in no album, all of it on the days of sad occasions of at
+ * most two days, goes with them. One named by `include` stays.
  */
 export const withoutSad = (
   events: Event[],
@@ -225,16 +239,18 @@ export const withoutSad = (
   { exclude, include, labelled }: { exclude: string[]; include: string[]; labelled: ReadonlyMap<string, ReadonlySet<string>> },
 ): { events: Event[]; left: LeftOccasion[] } => {
   const sadLabels = new Map([...labelled].filter(([name]) => isSadName(name)));
-  const why = (event: Event): LeftOccasion['why'] | undefined => {
-    if (exclude.some((asked) => isNamedBy(event, asked, labelled))) return 'asked';
-    if (include.some((asked) => isNamedBy(event, asked, labelled))) return undefined;
+  const sadBy = (event: Event): 'title' | 'label' | 'pictures' | undefined => {
     if (isSadName(event.title)) return 'title';
     if (event.album && [...sadLabels.values()].some((paths) => paths.has(event.album!))) return 'label';
     const sad = event.shown.filter((item) => looks.get(item.id)?.sad).length;
     return sad >= SAD_PICTURES && sad >= SAD_SHARE * event.shown.filter((item) => looks.has(item.id)).length ? 'pictures' : undefined;
   };
+  const why = (event: Event): LeftOccasion['why'] | undefined => {
+    if (exclude.some((asked) => isNamedBy(event, asked, labelled))) return 'asked';
+    return include.some((asked) => isNamedBy(event, asked, labelled)) ? undefined : sadBy(event);
+  };
   const reasons = new Map(events.map((event) => [event, why(event)]));
-  const sadDays = new Set([...reasons].flatMap(([event, reason]) => reason && reason !== 'asked' && event.days.length <= 2 ? event.days : []));
+  const sadDays = new Set([...reasons].flatMap(([event, reason]) => reason && event.days.length <= 2 && sadBy(event) ? event.days : []));
   for (const event of events) {
     const asked = include.some((name) => isNamedBy(event, name, labelled));
     if (!reasons.get(event) && !event.album && !asked && event.days.every((day) => sadDays.has(day))) reasons.set(event, 'same-day');
@@ -243,7 +259,17 @@ export const withoutSad = (
     events: events.filter((event) => !reasons.get(event)),
     left: events.flatMap((event) => {
       const reason = reasons.get(event);
-      return reason ? [{ title: event.title, from: event.days[0], to: event.days.at(-1)!, count: event.items.length, why: reason }] : [];
+      if (!reason) return [];
+      const asked = exclude.filter((name) => isNamedBy(event, name, labelled));
+      return [{
+        title: event.title,
+        from: event.days[0],
+        to: event.days.at(-1)!,
+        count: event.items.length,
+        why: reason,
+        path: pathOf(event),
+        ...(asked.length > 0 ? { asked } : {}),
+      }];
     }),
   };
 };
@@ -315,8 +341,8 @@ const nextOf = (event: Event, taken: Candidate[], looks: ReadonlyMap<NodeId, Loo
 };
 
 /**
- * At most `count` pictures of `events`, oldest first, and the events they show. Every starred picture
- * is in while there is room, shared among the events. Then the event worth most, given the months,
+ * The held pictures of `events` and at most `count` more, oldest first, and the events they show. Every
+ * starred picture a person did not remove is in while there is room, shared among the events. Then the event worth most, given the months,
  * kinds and days chosen already, is shown by a few pictures, and so on until there is no more room;
  * room left when every event is shown goes to the events in the same order, a picture at a time.
  */
@@ -334,7 +360,8 @@ export const pickHighlights = (
     room--;
   };
 
-  const starred = events.flatMap((event) => event.items.filter((item) => item.starred).map((item, turn) => ({ event, item, turn })));
+  for (const event of events) taken.get(event)!.push(...event.items.filter((item) => item.held));
+  const starred = events.flatMap((event) => event.items.filter((item) => item.starred && !item.held && !item.removed).map((item, turn) => ({ event, item, turn })));
   for (const { event, item } of starred.sort((a, b) => a.turn - b.turn || byTime(a.item, b.item)).slice(0, count)) take(event, item);
 
   const months = new Map<string, number>();
@@ -367,7 +394,7 @@ export const pickHighlights = (
     kinds.set(event.kind, (kinds.get(event.kind) ?? 0) + 1);
     for (const day of event.days) covered.add(day);
   }
-  // Events shown by starred pictures alone, when those took all the room.
+  // Events shown by held and starred pictures alone, when there was no room for more.
   for (const index of waiting) {
     const scores = { ...parts[index], coverage: 0 };
     if (taken.get(events[index])!.length > 0) chosen.push({ event: events[index], scores, score: scoreOf(scores) });
@@ -386,6 +413,7 @@ export const pickHighlights = (
     kind: event.kind,
     from: event.days[0],
     to: event.days.at(-1)!,
+    path: pathOf(event),
     ...(event.album ? { album: event.album } : {}),
     score,
     scores,

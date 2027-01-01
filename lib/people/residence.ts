@@ -114,5 +114,12 @@ export const updateResidence = async (vfs: Vfs, access: Access, person: string, 
  */
 export const removeResidence = (vfs: Vfs, access: Access, person: string, location: string): Promise<void> => removeRelationPair(vfs, access, homeLink(person, location));
 
+/** When `home` was lived in, as a person reads it: `1990 – 1995`, either end left out when it is unknown. */
+export const spanText = (home: ResidenceSpan): string => home.from || home.to ? `${home.from ?? ''} – ${home.to ?? ''}`.trim() : 'undated';
+
+/** Whether `home` says nothing of when that `other`, at the same location, does not. */
+export const isSaidBy = (home: ResidenceSpan, other: ResidenceSpan): boolean =>
+  (home.from === undefined || home.from === other.from) && (home.to === undefined || home.to === other.to);
+
 /** Where somebody has lived. */
 export const readResidences = (vfs: Vfs, access: Access, person: string): Promise<RelationEntry[]> => readRelationDir(vfs, access, person, HOMES_DIR);

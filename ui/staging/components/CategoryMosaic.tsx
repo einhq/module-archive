@@ -52,8 +52,8 @@ function Tile({ hit, single }: { hit: Hit; single: boolean }) {
 type Props = {
   /** The category's directory. */
   path: string;
-  /** How many files it holds: the mosaic is read again when that changes. */
-  held: number;
+  /** How many files it holds, once counted: the mosaic is read again when that changes. */
+  held: number | undefined;
 };
 
 /**
@@ -65,9 +65,10 @@ export function CategoryMosaic({ path, held }: Props) {
   const { data, refetch } = useCommand<SearchResponse>(`search --within ${shq(path)} --missing duplicate.deferred -l 9`);
   const readAt = useRef(held);
   useEffect(() => {
-    if (readAt.current === held) return;
+    const before = readAt.current;
+    if (held === undefined || before === held) return;
     readAt.current = held;
-    refetch();
+    if (before !== undefined) refetch();
   }, [held, refetch]);
 
   const box = { aspectRatio: String(ASPECT), background: 'var(--mrx-surface-raised)' };

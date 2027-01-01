@@ -18,6 +18,7 @@ type Box = { x: number; y: number; width: number; height: number };
 type Details = {
   name: string;
   ownership: { uid: number; gid: number; mode: number };
+  reached?: { mode: number };
   description?: string;
   content?: string;
   contentTruncated?: boolean;
@@ -51,7 +52,17 @@ type Details = {
   camera: (NodeRef & { make?: string; model?: string; owners: (NodeRef & { from?: string; to?: string })[] }) | null;
   albums: (NodeRef & { memberPath?: string })[];
   people: { id: string; name: string; born?: string; age?: number; ageMonths?: number; ageApprox?: boolean; source: string; faceBox?: Box }[];
-  faces: { faceId: string; facePath: string; faceBox: Box; hasFace: boolean; personId?: string; personPath?: string; personName?: string; unnamed?: boolean }[];
+  faces: {
+    faceId: string;
+    facePath: string;
+    faceBox: Box;
+    hasFace: boolean;
+    unclear?: true;
+    personId?: string;
+    personPath?: string;
+    personName?: string;
+    unnamed?: boolean;
+  }[];
   speakers: { speakerPath: string; speaker: string; personId?: string; personName?: string; unnamed?: boolean }[];
   unknownFaces: { faceId: string; facePath: string; personId?: string; personPath?: string; personName?: string; faceBox?: Box }[];
   comments: { body: string; author: string }[];
@@ -112,6 +123,12 @@ Deno.test({
       assertEquals(details.versions, []);
       // `/albums/a` is a plain directory here, so there is no album above the file.
       assertEquals(details.albums, []);
+    });
+
+    await t.step("a file in a folder closed to others is its owner's alone, whatever its own mode", async () => {
+      await cmd.shouldSucceed('mkdir -p /shut && chmod 0700 /shut && mkfile /shut/q.jpg && chmod 0775 /shut/q.jpg');
+      const details = await client.execJson<Details>('media-details /shut/q.jpg');
+      assertEquals([details.ownership.mode & 0o777, (details.reached?.mode ?? 0) & 0o777], [0o775, 0o700]);
     });
 
     await t.step('reports description, capture time, location and location', async () => {
@@ -264,6 +281,25 @@ Deno.test({
       const faces = details.faces.filter((face) => face.facePath.endsWith('face-5') || face.facePath.endsWith('face-6'));
       assertEquals(faces.map((face) => face.personId), [undefined, undefined]);
       assertEquals(details.faces.some((face) => face.facePath.endsWith('face-7')), false, 'not a person: kept, never shown');
+    });
+
+    await t.step('a detection nobody could be told by is marked and not listed, until somebody is on it', async () => {
+      const before = (await client.execJson<Details>(`media-details ${FILE}`)).unknownFaces.length;
+      const at = (name: string) => `${FILE}/regions/${name}`;
+      // The picture is 4000x3000, turned: 0.01 of it is 30 pixels wide.
+      await cmd.shouldSucceed(`mknode -t media-region ${at('face-20')} --aj 'faceBox={"x":0.1,"y":0.8,"width":0.01,"height":0.01}' --aj confidence=0.99`);
+      await cmd.shouldSucceed(`mknode -t media-region ${at('face-21')} --aj 'faceBox={"x":0.2,"y":0.8,"width":0.1,"height":0.1}' --aj confidence=0.75`);
+      await cmd.shouldSucceed(`mknode -t media-region ${at('manual-20')} --aj 'faceBox={"x":0.4,"y":0.8,"width":0.01,"height":0.01}'`);
+      const cidId = (await client.execJson<{ id: string }>(`info ${PEOPLE_ROOT}/cid`)).id;
+      await cmd.shouldSucceed(
+        `mknode -t media-region ${at('face-22')} --as personId=${cidId} --aj 'faceBox={"x":0.5,"y":0.8,"width":0.01,"height":0.01}' --aj confidence=0.75`,
+      );
+
+      const details = await client.execJson<Details>(`media-details ${FILE}`);
+      const unclear = (name: string) => details.faces.find((face) => face.facePath === at(name))?.unclear;
+      assertEquals([unclear('face-20'), unclear('face-21'), unclear('manual-20'), unclear('face-22')], [true, true, undefined, undefined]);
+      assertEquals(details.unknownFaces.slice(before).map((face) => face.facePath), [at('manual-20')]);
+      for (const name of ['face-20', 'face-21', 'manual-20', 'face-22']) await cmd.shouldSucceed(`rm -r ${at(name)}`);
     });
 
     await t.step('a location carries its own point, so a file without GPS still maps', async () => {

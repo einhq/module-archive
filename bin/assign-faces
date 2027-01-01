@@ -16,14 +16,10 @@
 import type { CmdReturn, Command } from '@ein/client';
 import { parseArgs } from '@ein/client';
 import { resolve } from '@std/path';
-import { assignFacesForFile, type AssignOptions, DEFAULT_ASSIGN_OPTIONS } from '@archive/media/face-assign';
+import { assignFacesForFile, type AssignOptions, assignOptionsOf } from '@archive/media/face-assign';
 
-/** Flag, else env, else the shared default. */
-const num = (flag: string | undefined, env: string | undefined, fallback: number): number => {
-  const raw = flag ?? env;
-  if (raw === undefined || raw === '') return fallback;
-  return Number(raw);
-};
+/** The flag's number, else the setting's or the default's. */
+const num = (flag: string | undefined, fallback: number): number => flag === undefined || flag === '' ? fallback : Number(flag);
 
 const assignFaces = async (cmd: Command): CmdReturn => {
   const flags = parseArgs(cmd.args, {
@@ -40,17 +36,18 @@ const assignFaces = async (cmd: Command): CmdReturn => {
   const path = resolve(cmd.cwd, target);
   const verbose = !!flags.verbose;
 
+  const set = assignOptionsOf(cmd.env);
   const opts: AssignOptions = {
-    voteThreshold: num(flags['vote-threshold'], cmd.env.CFG_FACE_VOTE_THRESHOLD, DEFAULT_ASSIGN_OPTIONS.voteThreshold),
-    attachThreshold: num(flags['attach-threshold'], cmd.env.CFG_FACE_ATTACH_THRESHOLD, DEFAULT_ASSIGN_OPTIONS.attachThreshold),
-    margin: num(flags.margin, cmd.env.CFG_FACE_MARGIN, DEFAULT_ASSIGN_OPTIONS.margin),
-    minShare: num(flags['min-share'], cmd.env.CFG_FACE_MIN_SHARE, DEFAULT_ASSIGN_OPTIONS.minShare),
-    autoVoteWeight: num(flags['auto-vote-weight'], cmd.env.CFG_FACE_AUTO_VOTE_WEIGHT, DEFAULT_ASSIGN_OPTIONS.autoVoteWeight),
-    minAttachSize: num(flags['min-attach-size'], cmd.env.CFG_FACE_MIN_ATTACH_SIZE, DEFAULT_ASSIGN_OPTIONS.minAttachSize),
-    k: num(flags.k, cmd.env.CFG_FACE_K, DEFAULT_ASSIGN_OPTIONS.k),
+    voteThreshold: num(flags['vote-threshold'], set.voteThreshold),
+    attachThreshold: num(flags['attach-threshold'], set.attachThreshold),
+    margin: num(flags.margin, set.margin),
+    minShare: num(flags['min-share'], set.minShare),
+    autoVoteWeight: num(flags['auto-vote-weight'], set.autoVoteWeight),
+    minAttachSize: num(flags['min-attach-size'], set.minAttachSize),
+    k: num(flags.k, set.k),
     create: !flags['no-create'],
-    minCreateConfidence: num(flags['min-create-confidence'], cmd.env.CFG_FACE_MIN_CREATE_CONFIDENCE, DEFAULT_ASSIGN_OPTIONS.minCreateConfidence),
-    minCreateSize: num(flags['min-create-size'], cmd.env.CFG_FACE_MIN_CREATE_SIZE, DEFAULT_ASSIGN_OPTIONS.minCreateSize),
+    minCreateConfidence: num(flags['min-create-confidence'], set.minCreateConfidence),
+    minCreateSize: num(flags['min-create-size'], set.minCreateSize),
     reassign: !!flags.reassign,
     namedOnly: false,
     allowDuplicatePerson: !!flags['allow-duplicate-person'],
@@ -101,7 +98,11 @@ assignFaces.spec = {
     { name: 'file', type: 'path' as const, description: 'VFS path to the image file' },
   ],
   flags: [
-    { name: 'vote-threshold', type: 'string' as const, description: 'min cosine similarity for a neighbour vote (default 0.51)' },
+    {
+      name: 'vote-threshold',
+      type: 'string' as const,
+      description: 'min cosine similarity for a neighbour vote (default 0.51); 0.06 less for a face in a photo at most two years apart',
+    },
     { name: 'attach-threshold', type: 'string' as const, description: "min summed similarity of the winner's voters to attach to a person (default 0.56)" },
     { name: 'margin', type: 'string' as const, description: 'winner must beat runner-up by this factor (default 1.2)' },
     { name: 'min-share', type: 'string' as const, description: 'min share of the whole weighted vote the winner must hold (default 0.7)' },

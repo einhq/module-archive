@@ -11,7 +11,7 @@ import { GedcomChoicePanel } from '../../people/components/GedcomChoicePanel.tsx
 import { GedcomMergeCard, MERGE_KINDS } from '../../people/components/GedcomMergeCard.tsx';
 import { buildMerge, choiceWords, type MergeKind, withChoice } from '../../people/lib/gedcom-merge.ts';
 import { BackLink } from '../components/BackLink.tsx';
-import { refreshStagingStatus, useStagingStatus } from '../hooks/useStagingStatus.ts';
+import { refreshStagingStatus, useCategoryStatus } from '../hooks/useStagingStatus.ts';
 
 export const handle = { fullBleed: true, signedIn: true };
 
@@ -71,15 +71,15 @@ export default function GenealogyPage() {
 
 function Genealogy({ user }: { user: string }) {
   const [params, setParams] = useSearchParams();
-  const status = useStagingStatus(user);
   const slug = params.get('c') ?? '';
-  const category = status.data?.categories.find((each) => each.name === slug);
+  const { status: category, error, refetch } = useCategoryStatus(user, slug);
   const waiting = category?.waiting.trees ?? [];
   const asked = params.get('file');
   const path = asked && waiting.includes(asked) ? asked : waiting[0];
   const back = category ? sortRoute(category.name) : '/staging';
 
-  if (status.loading && !status.data) return <PageLoader label='Reading your staging area…' />;
+  if (!category && error && slug) return <Alert color='red' m='lg'>{error.message}</Alert>;
+  if (!category && !error) return <PageLoader label='Reading your staging area…' />;
   if (!path) {
     return (
       <>
@@ -105,7 +105,7 @@ function Genealogy({ user }: { user: string }) {
       backLabel={category?.label ?? 'Staging'}
       onFile={(next) => {
         setParams({ c: slug, file: next }, { replace: true });
-        status.refetch();
+        refetch();
       }}
     />
   );

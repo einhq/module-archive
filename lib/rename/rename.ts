@@ -128,15 +128,15 @@ const KEEPERS: Record<NamedKind, Keeper[]> = {
   camera: [inAttr('file', 'cameraPath', 'cameraPath')],
 };
 
-/** The links a rename shows at most: more than one node has. */
-const LINK_LIMIT = 100_000;
+/** The links to a node that are read at most: more than one has. */
+export const LINK_LIMIT = 100_000;
 
 /**
- * The access a rename is made with: the caller's, for the record, that reaches all that names the
- * node, also what the caller may not see or change, since a link left behind would lead nowhere. The
- * caller has to be one who may write the node (`assertMayRename`).
+ * The access what names a node is re-pointed with: the caller's, for the record, that reaches all of
+ * it, also what the caller may not see or change, since a link left behind would lead nowhere. The
+ * caller has to be one who may write the node (`assertMayRename`), or remove it where it goes.
  */
-const reachingAll = (access: Access): Access => ({ ...access, admin: true, seesHidden: true });
+export const reachingAll = (access: Access): Access => ({ ...access, admin: true, seesHidden: true });
 
 /** Whether something has `path`, also what the caller may not see. */
 export const isTaken = (vfs: Vfs, access: Access, path: string): Promise<boolean> => vfs.exists(reachingAll(access), path, { follow: false });

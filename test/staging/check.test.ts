@@ -21,7 +21,7 @@ Deno.test({ name: 'staging check', sanitizeResources: false, sanitizeOps: false 
     await cmd.shouldSucceed('user-create anna --uid 3700');
 
     await t.step('it reads one user at a time', async () => {
-      await cmd.shouldFailWith('staging check --all', '--all is only for init, organize, match and duplicates --repair');
+      await cmd.shouldFailWith('staging check --all', '--all is only for init, organize, match, resent and duplicates --repair');
     });
 
     await t.step('a staging area not set up is missing', async () => {

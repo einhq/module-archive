@@ -20,7 +20,7 @@
  * base name or the same capture, and no other ties with it, is moved under that partner's
  * `versions/` directory as a frozen version with a sourceId (the same layout the
  * old-system importer produced): the pipeline skips it, search and albums leave
- * it out, and it stays on the durable disk tier. Softlinks to it follow it, but a
+ * it out, and it stays on the safe tier. Softlinks to it follow it, but a
  * cover that showed it shows the partner instead. Its
  * regions are deleted, and their people tidied, so a face on the RAW no longer
  * counts beside the same face on its partner. A version of the RAW's name already

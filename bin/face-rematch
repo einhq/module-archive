@@ -3,7 +3,7 @@
  * face-rematch — put faces without a named person back on the named people they match.
  *
  * Reads every face recognition left without a person or put on an unnamed one, and decides it
- * again by the rules a new face is decided by (@archive/media/face-assign). One that wins somebody
+ * again by the rules and face settings a new face is decided by (@archive/media/face-assign). One that wins somebody
  * with a name joins them, and an unnamed person left without faces goes. Every other face stays as
  * it is, nobody new is started, and what a person decided is never touched.
  *
@@ -12,7 +12,7 @@
  */
 import type { CmdReturn, Command } from '@ein/client';
 import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
-import { assignFacesForFile, type AssignOptions } from '@archive/media/face-assign';
+import { assignFacesForFile, assignOptionsOf } from '@archive/media/face-assign';
 import { allRegions } from '@archive/media/regions';
 
 const PROGRESS_EVERY = 1000;
@@ -48,7 +48,7 @@ const faceRematch = async (cmd: Command): CmdReturn => {
   const after = flags.after;
   const files = [...waiting].sort().filter((file) => !after || file > after).slice(0, limit === Infinity ? undefined : limit);
 
-  const options: Partial<AssignOptions> = { create: false, namedOnly: true, dryRun: !apply };
+  const options = { ...assignOptionsOf(cmd.env), create: false, namedOnly: true, dryRun: !apply };
   let faces = 0, joined = 0, failed = 0, done = 0;
   for (const file of files) {
     if (cmd.interrupted) break;

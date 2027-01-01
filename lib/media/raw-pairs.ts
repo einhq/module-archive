@@ -268,7 +268,7 @@ export async function sortRaw(cmd: Command, source: PartnerSource, target: FileM
 
   try {
     // Match the importer layout: versions/ dir, then the RAW moved in and marked
-    // frozen + sourceId. frozen keeps it on the durable disk tier despite sourceId,
+    // frozen + sourceId. frozen keeps it on the safe tier despite sourceId,
     // and both attrs are set in one update so it is never transiently 'volatile'.
     await cmd.sys.vfs.ensure(cmd.access, 'directory', best.path, VERSIONS_DIR, { props: { mode: 0o770 } });
     if (replace) {

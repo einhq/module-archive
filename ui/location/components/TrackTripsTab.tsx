@@ -8,6 +8,7 @@ import type { Trip, TripList, TripPlace } from '@archive/location/api';
 import { formatDistance, tripKindLabel } from '@archive/location/track-profile';
 import { albumRoute } from '../../media/lib/album-path.ts';
 import { useTrackTrips } from '../hooks/useTrackTrips.ts';
+import type { AlbumSetup } from '../../media/hooks/useAlbumDraft.ts';
 import { AlbumPickerDialog } from '../../media/components/AlbumPickerDialog.tsx';
 import { TripMoveDialog } from './TripMoveDialog.tsx';
 import { dateTimeFormat, formatDate } from '@ein/ui/lib';
@@ -40,8 +41,8 @@ function PlaceLabel({ list, place }: { list: TripList; place: Pick<TripPlace, 's
 /** The day, of the trip's legs, a trip joined to it by a merge began on. */
 const joinedDay = (trip: Trip, start: string): string | undefined => trip.legs.find((leg) => leg.start <= start && start <= leg.end)?.day;
 
-/** What a trip's album is to be: a new one named `name`, one that is there by its path, or none. */
-type OnAlbum = (trip: string, album: 'new' | 'detach' | string, name?: string) => void;
+/** What a trip's album is to be: a new one as set up, one that is there by its path, or none. */
+type OnAlbum = (trip: string, album: 'detach' | string | AlbumSetup) => void;
 
 /**
  * `/albums/new` for an album of the trip, starting with the name of the farthest place it stayed
@@ -96,12 +97,13 @@ function TripAlbum({ list, trip, editable, busy, onAlbum }: { list: TripList; tr
           opened={picking}
           title='Put the trip in an album'
           subtitle={span(trip)}
+          newHint={`An album of the trip ${span(trip)}`}
           suggested={trip.albums.map((album) => ({ path: album, title: nameOf(album) }))}
           busy={busy}
           onClose={() => setPicking(false)}
           onPick={(choice) => {
             setPicking(false);
-            onAlbum(trip.id, choice.create ? 'new' : choice.path, choice.create ? choice.title : undefined);
+            onAlbum(trip.id, choice.setup ?? choice.path);
           }}
         />
       </Group>
@@ -294,9 +296,9 @@ export function TrackTripsTab({ track, editable }: { track: string; editable: bo
                 editable={editable}
                 busy={busy}
                 onEdit={(name, how) => run(() => edit(name, how))}
-                onAlbum={(name, album, title) =>
+                onAlbum={(name, album) =>
                   run(async () => {
-                    await makeAlbum(name, album, title);
+                    await makeAlbum(name, album);
                   })}
                 onMove={(moved, to) => run(() => move(moved, to))}
               />

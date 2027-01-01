@@ -4,7 +4,8 @@ import { shq } from '@ein/ui/lib';
 import { currentUser } from '@ein/ui/signals';
 import { useSignals } from '@preact/signals-react/runtime';
 import { useSearchParams } from 'react-router-dom';
-import { useStagingStatus } from '../hooks/useStagingStatus.ts';
+import { categoryRoute } from '../lib/folders.ts';
+import { useStagingList } from '../hooks/useStagingStatus.ts';
 
 /** The shell's dialog takes its frame from here; as a page, this is its heading. */
 export const handle = { title: 'New category', icon: 'folder-plus', pattern: 'staging', dialogSize: 'md', signedIn: true };
@@ -22,21 +23,21 @@ const build = (taken: string[], move: string | undefined) => (values: FormValues
   const owner = move ? parseStagedPath(move)?.user : undefined;
   return {
     command: move && owner ? `${create} && staging move ${shq(move)} ${shq(categoryPath(owner, name))}` : create,
-    navigateTo: `/staging?c=${encodeURIComponent(name)}`,
+    navigateTo: categoryRoute(name),
   };
 };
 
 /**
  * `/staging/categories/new`: a staging category (`staging category <name> --create`), named what
- * `?label=` says to begin with, in a folder made from its name; its page opens on its files once it
+ * `?label=` says to begin with, in a folder made from its name; its page opens once it
  * is made. With `?move=`, a staged folder is then moved into it (`staging move`). Opened in a
  * dialog from the Staging page.
  */
 export default function NewCategoryPage() {
   useSignals();
   const [params] = useSearchParams();
-  const status = useStagingStatus(currentUser.value?.username ?? '');
-  const taken = status.data?.categories.map((category) => category.name) ?? [];
+  const list = useStagingList(currentUser.value?.username ?? '');
+  const taken = list.data?.categories.map((category) => category.name) ?? [];
   const move = params.get('move') ?? undefined;
   const initial = { label: params.get('label') ?? '' };
   return <CommandForm fields={FIELDS} initial={initial} build={build(taken, move)} submitLabel={move ? `Create and move “${move.split('/').pop()}”` : undefined} />;

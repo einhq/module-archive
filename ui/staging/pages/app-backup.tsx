@@ -5,7 +5,7 @@ import { currentUser, execCommand, notify } from '@ein/ui/signals';
 import { Select } from '@mantine/core';
 import { useSignals } from '@preact/signals-react/runtime';
 import { useEffect, useState } from 'react';
-import { refreshStagingStatus, useStagingStatus } from '../hooks/useStagingStatus.ts';
+import { refreshStagingStatus, useStagingList } from '../hooks/useStagingStatus.ts';
 
 /** The choice that makes a new category for the phone rather than naming one. */
 const NEW = '\u0000new';
@@ -25,8 +25,8 @@ export default function AppBackupPanel() {
 }
 
 function Chooser({ user }: { user: string }) {
-  const status = useStagingStatus(user);
-  const categories = status.data?.categories ?? [];
+  const list = useStagingList(user);
+  const categories = list.data?.categories ?? [];
   const [into, setInto] = useState<EinAppBackupInto>();
   const [phone, setPhone] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -73,9 +73,9 @@ function Chooser({ user }: { user: string }) {
       ]}
       value={chosen?.name ?? null}
       allowDeselect={false}
-      disabled={busy || status.loading}
+      disabled={busy || list.loading}
       onChange={(value) => void choose(value)}
-      error={status.error?.message}
+      error={list.error?.message}
       comboboxProps={{ withinPortal: true }}
     />
   );

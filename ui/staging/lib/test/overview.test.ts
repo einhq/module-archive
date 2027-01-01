@@ -2,11 +2,22 @@ import { assertEquals } from '@std/assert';
 import { NO_UPLOADS } from '@ein/ui/lib';
 import { categorySegments, categoryStages, heldFiles, preparingBaseline, preparingEta, stagesUnderWay } from '../overview.ts';
 
-const counts = { files: 120, other: 7, indexing: 30, indexed: 90, undated: 10, noCamera: 0, bytes: 9_000, copies: { library: 0, inbox: 0 }, near: { library: 0, inbox: 0 } };
+const counts = {
+  files: 120,
+  other: 7,
+  indexing: 30,
+  indexed: 90,
+  interpreting: 0,
+  undated: 10,
+  noCamera: 0,
+  bytes: 9_000,
+  copies: { library: 0, inbox: 0 },
+  near: { library: 0, inbox: 0 },
+};
 
 Deno.test('a category bar splits its media into prepared, ready and undated, and counts the other files apart', () => {
   assertEquals(categorySegments(counts), [
-    { key: 'preparing', label: 'Being prepared', value: 30 },
+    { key: 'preparing', label: 'Waiting to be prepared', value: 30 },
     { key: 'ready', label: 'To sort', value: 80 },
     { key: 'undated', label: 'Needs a date', value: 10 },
     { key: 'other', label: 'Other files', value: 7 },
@@ -20,6 +31,7 @@ Deno.test('an empty category has every segment at nothing', () => {
     other: 0,
     indexing: 0,
     indexed: 0,
+    interpreting: 0,
     undated: 0,
     noCamera: 0,
     bytes: 0,
@@ -35,6 +47,7 @@ Deno.test('a deferred exact copy, never read, is not counted as ready to sort', 
     other: 0,
     indexing: 2,
     indexed: 5,
+    interpreting: 0,
     undated: 1,
     noCamera: 0,
     bytes: 0,
@@ -50,6 +63,7 @@ Deno.test('ready never goes below nothing when the counts disagree', () => {
     other: 0,
     indexing: 0,
     indexed: 1,
+    interpreting: 0,
     undated: 2,
     noCamera: 0,
     bytes: 0,
@@ -88,4 +102,13 @@ Deno.test('files on their way in are arriving, then being prepared, then being g
   const settled = categoryStages({ counts: { ...counts, indexing: 0, indexed: 60 }, organizer }, undefined);
   assertEquals(settled, { preparing: 0, grouping: 0 });
   assertEquals(stagesUnderWay(settled), false);
+});
+
+Deno.test('media read but not interpreted waits to be prepared, and is neither ready, undated nor being grouped', () => {
+  const crawling = { ...counts, files: 200, indexing: 5, indexed: 190, interpreting: 100, undated: 10 };
+  assertEquals(categorySegments(crawling).map((segment) => segment.value), [105, 80, 10, 7]);
+  assertEquals(categoryStages({ counts: crawling, organizer: null }, undefined), { preparing: 105, grouping: 90 });
+  // The organizer may have grouped some of them already, so none is sure to be waiting for it.
+  const organizer = { lastRunAt: '', lastFullAt: '', mode: 'full' as const, groups: 4, members: 170, pending: 0, byKind: {} };
+  assertEquals(categoryStages({ counts: crawling, organizer }, undefined), { preparing: 105, grouping: 0 });
 });

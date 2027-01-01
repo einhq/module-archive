@@ -22,6 +22,7 @@ import type { AlbumListItem } from '@archive/media/api';
 import { byDate, dateKeyOf, facetsFromItems, indexAtDate, sectionsForItems } from '../lib/album-facets.ts';
 import { albumShelves } from '../lib/album-shelves.ts';
 import { useCallback, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { TimelineScrubber } from '../../components/TimelineScrubber.tsx';
 import { buildScrubberModel, offsetAtPosition, scrollAnchorsForSections, scrollAnchorsWithBounds, type ScrubberSelection } from '../../lib/timeline-scrubber.ts';
 import { albumRoute } from '../lib/album-path.ts';
@@ -54,6 +55,7 @@ export default function AlbumsPage() {
   // Persisted: these belong to the reader, not to one visit.
   const [sortBy, setSortBy] = usePersistedState<AlbumSort>('albums.list.sort', 'newest');
   const { albums, loading, error } = useAlbums();
+  const navigate = useNavigate();
 
   const shown = useMemo(
     // Matching on the title, not the slug: "Sommar i Exempelstad" is what is on the card.
@@ -99,6 +101,7 @@ export default function AlbumsPage() {
       title='Albums'
       pattern='album'
       meta={<HeaderStats items={loading ? undefined : [countOf(albums.length, 'album', 'albums')]} />}
+      actions={mayWrite.value ? { items: [{ label: 'Highlights', icon: 'sparkles', button: true, onClick: () => navigate('/highlights') }] } : undefined}
       narrowed={Boolean(search)}
       startOnly={!loading && albums.length === 0}
       input={<ListFilterInput value={search} onChange={setSearch} what='albums' />}

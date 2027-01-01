@@ -16,11 +16,13 @@ type AlbumInfo = {
   type?: string;
   /** Who may change it, for the page to offer only what the reader may do. Absent until read. */
   ownership?: NodeAccessProps;
+  /** Who it is shared with, as far as the folders it is in let them get to it. */
+  reached?: NodeAccessProps;
   /** The trip of a track it was made (`trip-album`). */
   trip?: AlbumTrip;
 };
 
-type AlbumNode = { type: string; props: NodeAccessProps; attrs: { name?: string; description?: string; trip?: AlbumTrip } & DatedAlbumAttrs };
+type AlbumNode = { type: string; props: NodeAccessProps; reached?: NodeAccessProps; attrs: { name?: string; description?: string; trip?: AlbumTrip } & DatedAlbumAttrs };
 
 const basename = (path: string): string => path.split('/').filter(Boolean).pop() ?? path;
 
@@ -37,6 +39,7 @@ export function useAlbumInfo(path: string): { info: AlbumInfo; loading: boolean;
   const [dates, setDates] = useState<{ timeStart?: string; timeEnd?: string }>({});
   const [type, setType] = useState<string | undefined>(undefined);
   const [ownership, setOwnership] = useState<NodeAccessProps | undefined>(undefined);
+  const [reached, setReached] = useState<NodeAccessProps | undefined>(undefined);
   const [trip, setTrip] = useState<AlbumTrip | undefined>(undefined);
   const [loading, setLoading] = useState(true);
   const [version, setVersion] = useState(0);
@@ -50,18 +53,20 @@ export function useAlbumInfo(path: string): { info: AlbumInfo; loading: boolean;
     setDates({});
     setType(undefined);
     setOwnership(undefined);
+    setReached(undefined);
     setTrip(undefined);
     setLoading(true);
 
     if (!path) return;
 
-    execCommand<AlbumNode>(`stat ${shq(path)}`)
+    execCommand<AlbumNode>(`stat ${shq(path)} --reached`)
       .then((node) => {
         if (cancelled) return;
         if (node?.attrs?.name) setTitle(node.attrs.name);
         setDescription(node?.attrs?.description);
         setDates(albumDates(node?.attrs));
         setType(node?.type);
+        setReached(node?.reached);
         setTrip(node?.attrs?.trip ?? undefined);
         if (node?.props) setOwnership({ mode: node.props.mode, uid: node.props.uid, gid: node.props.gid, acl: node.props.acl ?? undefined });
       })
@@ -75,5 +80,5 @@ export function useAlbumInfo(path: string): { info: AlbumInfo; loading: boolean;
     };
   }, [path, version]);
 
-  return { info: { title, description, ...dates, type, ownership, trip }, loading, refetch: () => setVersion((value) => value + 1) };
+  return { info: { title, description, ...dates, type, ownership, reached, trip }, loading, refetch: () => setVersion((value) => value + 1) };
 }

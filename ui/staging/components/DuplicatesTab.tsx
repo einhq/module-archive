@@ -1,5 +1,5 @@
 import type { DuplicateFolders, DuplicatePage, DuplicateSet } from '@archive/media/api';
-import type { StagingCategoryStatus } from '@archive/staging/api';
+import type { StagingCategoryInfo } from '@archive/staging/api';
 import { EmptyState, PageLoader, TablerIcon } from '@ein/ui/components';
 import { usePhone, useShortcutHelp } from '@ein/ui/hooks';
 import { countOf, shq } from '@ein/ui/lib';
@@ -32,7 +32,7 @@ import './duplicates.css';
 
 type Props = {
   /** The category whose copies are listed and removed. */
-  category: StagingCategoryStatus;
+  category: StagingCategoryInfo;
   /** The page's decisions about them, which go on when the tab is left. */
   decisions: DuplicateDecisionsHandle;
 };

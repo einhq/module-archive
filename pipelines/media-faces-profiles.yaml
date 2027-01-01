@@ -1,0 +1,50 @@
+# Emitted by `face-profiles-repair` for a photo whose faces were detected by an archive that left
+# out those turned to a profile. `detect-faces --profiles` adds them and leaves every box already
+# there as it is. The fact is in the bulk lane, so a photo waits behind everything else the faces
+# kind has to do: new photos, videos and faces found again for other models.
+name: media-faces-profiles
+description: Look through a photo again for the faces in profile an earlier detection left out
+
+trigger:
+  on: media.faces.profiles-owed
+  wants: archive
+  match:
+    mimetype: image/*
+  skipIfAttr: facesProfiles
+
+announces:
+  - staging.category.changed
+
+steps:
+  detect-faces:
+    command: detect-faces --profiles $NODE_PATH
+    description: Face detection again, adding only the profiles that have no box
+    pool: media
+    kind: faces
+    requires:
+      models: 1
+
+  face-crops:
+    command: regenerate-face-crops --missing --file $NODE_PATH
+    description: The face crops detection could not cut, cut again from their boxes
+    dependsOn: [detect-faces]
+    pool: media
+    kind: face-crops
+    requires:
+      cpu: 1
+
+  # Attaching only, so it needs no `person-mint`: a face older detections left without anybody does
+  # not become a new person now. Behind every new file's faces, which are decided at priority 40.
+  assign:
+    command: assign-faces --no-create $NODE_PATH
+    description: Give each profile to the person the other known faces say it is, if any
+    dependsOn: [detect-faces]
+    pool: media
+    kind: person-assign
+    priority: 0
+    requires:
+      cpu: 1
+
+options:
+  maxAttempts: 3
+  priority: 0

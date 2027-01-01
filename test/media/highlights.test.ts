@@ -1,7 +1,7 @@
 /**
- * highlights: what is chosen of a period — one of a burst, spread over albums and days, starred
- * ones first, the people looked for favoured — from the cameras of chosen people while they owned
- * them, and the album of softlinks made of it. The people and cameras are invented.
+ * highlights: what is chosen of a period — one of a burst, starred ones first, the people looked
+ * for favoured — from the cameras of chosen people while they owned
+ * them, the album of softlinks made of it, and that album chosen for again. The people and cameras are invented.
  */
 
 import { MODE_HIDDEN } from '@ein/client';
@@ -11,6 +11,7 @@ import { ADMIN_ACCESS, captureTime, createTestContext, testCommands } from '@ein
 import type { AlbumAddResult, HighlightsAnswer } from '@archive/media/api';
 import { PROFILE_NAME } from '@archive/media/album-profile';
 import { REGION_TYPE } from '@archive/media/regions';
+import { readServerRecord, sweepServerRecords, writeServerRecord } from '@archive/staging/server-records';
 
 const testCtx = createTestContext({ modules: ['archive'] });
 
@@ -62,6 +63,16 @@ Deno.test({ name: 'highlights', sanitizeResources: false, sanitizeOps: false }, 
       assertEquals(anna.left, { otherCamera: 3, noCamera: 1 });
       assertEquals(names(await run('2025 --owner Anna --camera Compact')), ['spring.jpg', 'clip.mp4', 'compact.jpg', 'june.jpg', 'newyear.jpg']);
       assertEquals(names(await run('2025 --owner Bo')), []);
+    });
+
+    await t.step('--exclude takes an event by the path of a picture in it, and the answer says which named it', async () => {
+      const spring = `${ALBUMS_ROOT}/Everything/spring.jpg`;
+      const all = await run('2025');
+      const event = all.events.find((one) => one.paths.includes(spring))!;
+      const without = await run(`2025 --exclude ${spring} --exclude 2025-01-01`);
+      assertEquals(names(without), names(all).filter((name) => name !== 'spring.jpg'));
+      assertEquals(without.leftOccasions.map(({ why, path, asked }) => ({ why, path, asked })), [{ why: 'asked', path: event.path, asked: [spring] }]);
+      assertEquals(names(await run(`2025 --exclude ${event.path}`)), names(without));
     });
 
     await t.step('a starred picture is in whatever took it, but for a camera left out', async () => {
@@ -133,6 +144,156 @@ Deno.test({ name: 'highlights', sanitizeResources: false, sanitizeOps: false }, 
       }
     });
 
+    await t.step('--update chooses again, and leaves what a person added and removed as it is', async () => {
+      const linksOf = async (album: string) =>
+        new Map(
+          (await vfs.children(ADMIN_ACCESS, album, { follow: false })).flatMap((child) =>
+            child.name !== 'coverPhoto' && child.node.props.softlink ? [[child.name, child.node] as const] : []
+          ),
+        );
+      const albumNames = async (album: string) => [...(await linksOf(album)).keys()].sort();
+      const everything = `${ALBUMS_ROOT}/Everything`;
+      const { album } = await run('2025 --owner Anna --album --name Ours');
+      const ours = album!;
+      // The morning picture and the portrait are of spring.jpg's day.
+      assertEquals(await albumNames(ours), ['clip.mp4', 'june.jpg', 'morning.jpg', 'portrait.jpg', 'sent.jpg', 'compact.jpg', 'spring.jpg'].sort());
+
+      // Nothing happened since, so nothing changes, the links included.
+      const before = await linksOf(ours);
+      const same = await run('--update Ours');
+      assertEquals([same.album, same.updated], [ours, { linked: 0, unlinked: 0, added: 0, removed: 0 }]);
+      assertEquals([...(await linksOf(ours)).values()].map((link) => link.id).sort(), [...before.values()].map((link) => link.id).sort());
+
+      // One is removed, one of another camera added, and a picture is taken since; what was chosen is renamed in the album.
+      await cmd.shouldSucceed(`rm ${ours}/june.jpg && mv ${ours}/clip.mp4 ${ours}/film.mp4`);
+      await cmd.shouldSucceed(`album add ${ours} ${everything}/autumn.jpg`);
+      await media('may.jpg', '2025-05-20T12:00:00', { cameraPath: camera('Phone') });
+      const again = await run(`--update ${ours}`);
+      assertEquals(again.updated, { linked: 1, unlinked: 0, added: 1, removed: 1 });
+      const changed = ['autumn.jpg', 'compact.jpg', 'film.mp4', 'may.jpg', 'morning.jpg', 'portrait.jpg', 'sent.jpg', 'spring.jpg'];
+      assertEquals(await albumNames(ours), changed);
+      // It holds the next time too, also when the removed one is starred.
+      await cmd.shouldSucceed(`star ${everything}/june.jpg`);
+      assertEquals((await run('--update Ours')).updated, { linked: 0, unlinked: 0, added: 1, removed: 1 });
+      await cmd.shouldSucceed(`star -d ${everything}/june.jpg`);
+
+      // An event left out by a picture of it stays so when the picture moves.
+      await run(`--update Ours --exclude ${everything}/may.jpg`);
+      await cmd.shouldSucceed(`album create ${ALBUMS_ROOT}/Moved && mv ${everything}/may.jpg ${ALBUMS_ROOT}/Moved/may.jpg`);
+      assertEquals((await run('--update Ours')).leftOccasions.map((event) => event.why), ['asked']);
+      assert(!(await albumNames(ours)).includes('may.jpg'));
+      await cmd.shouldSucceed(`mv ${ALBUMS_ROOT}/Moved/may.jpg ${everything}/may.jpg`);
+      await run(`--update Ours --include ${everything}/may.jpg`);
+      assertEquals(await albumNames(ours), changed);
+
+      // An event left out stays left out, and the count is of the whole album.
+      await run('--update Ours --exclude 2025-03-01');
+      assertEquals(await albumNames(ours), ['autumn.jpg', 'compact.jpg', 'film.mp4', 'may.jpg', 'sent.jpg']);
+      await run('--update Ours --count 3');
+      assertEquals(await albumNames(ours), ['autumn.jpg', 'compact.jpg', 'sent.jpg']);
+      await run('--update Ours --count 90 --include 2025-03-01');
+      assertEquals(await albumNames(ours), changed.map((name) => name === 'film.mp4' ? 'clip.mp4' : name).sort());
+
+      // Put back by hand, a removed picture is one a person added; what is moved stays what was chosen.
+      await cmd.shouldSucceed(`album add ${ours} ${everything}/june.jpg`);
+      await cmd.shouldSucceed(`album create ${ALBUMS_ROOT}/Spring && mv ${everything}/spring.jpg ${ALBUMS_ROOT}/Spring/spring.jpg`);
+      assertEquals((await run('--update Ours')).updated, { linked: 0, unlinked: 0, added: 2, removed: 0 });
+
+      // Removed after an update saw it added, it stays out as well.
+      await cmd.shouldSucceed(`rm ${ours}/june.jpg ${ours}/autumn.jpg`);
+      assertEquals((await run('--update Ours')).updated, { linked: 0, unlinked: 0, added: 0, removed: 2 });
+
+      // A chosen picture in the trash is not one a person removed from the album.
+      await cmd.shouldSucceed(`trash put ${everything}/may.jpg`);
+      assertEquals((await run('--update Ours')).updated?.removed, 2);
+      assert(!(await albumNames(ours)).includes('may.jpg'));
+    });
+
+    await t.step('--update takes out a cover that is no longer chosen, and no other', async () => {
+      const { album } = await run('2025-10 --album --name Autumn');
+      await media('leaves.jpg', '2025-10-28T12:00:00', { cameraPath: camera('Phone') });
+      await cmd.shouldSucceed(`album set ${album} cover ${ALBUMS_ROOT}/Everything/autumn.jpg`);
+      await run('--update Autumn --count 1');
+      const cover = () => vfs.exists(ADMIN_ACCESS, `${album}/coverPhoto`, { follow: false });
+      assertEquals([await cover(), await vfs.exists(ADMIN_ACCESS, `${album}/autumn.jpg`)], [true, true]);
+      await run('--update Autumn --exclude 2025-10-01');
+      assertEquals([await cover(), await vfs.exists(ADMIN_ACCESS, `${album}/autumn.jpg`), await vfs.exists(ADMIN_ACCESS, `${album}/leaves.jpg`)], [false, false, true]);
+    });
+
+    await t.step('--update is for who may change the album, and keeps what they cannot see', async () => {
+      await cmd.shouldSucceed(`chmod 0755 ${ALBUMS_ROOT}/Everything`);
+      const [anna, bo] = await Promise.all(['anna', 'bo'].map((username) => testCtx.server.createShellClient({ username, password: 'secret' })));
+      try {
+        await vfs.create(ADMIN_ACCESS, 'file', '/home/anna/staging/files/inbox', 'own.jpg', {
+          props: { uid: 3600, mode: 0o600 },
+          attrs: { mimetype: 'image/jpeg', ...captureTime('2023-05-01T12:00:00') },
+        });
+        const { album } = await anna.execJson<HighlightsAnswer>('highlights 2023 --staging --album --access private');
+        await testCommands(bo).shouldFail(`highlights --update ${album}`);
+        await media('shared.jpg', '2023-08-01T12:00:00');
+        // Someone who may write the album chooses from what they see, and not from the maker's staging area.
+        await cmd.shouldSucceed(`chmod 0777 ${album}`);
+        const answer = await bo.execJson<HighlightsAnswer>(`highlights --update ${album}`);
+        assertEquals([names(answer), answer.updated], [['shared.jpg'], { linked: 1, unlinked: 0, added: 0, removed: 0 }]);
+        assert(await vfs.exists(ADMIN_ACCESS, `${album}/own.jpg`, { follow: false }));
+        // An administrator, who can read it, does not choose from that staging area either.
+        assertEquals((await run(`--update ${album}`)).updated, { linked: 0, unlinked: 0, added: 0, removed: 0 });
+        assertEquals(names(await anna.execJson<HighlightsAnswer>(`highlights --update ${album}`)), ['own.jpg', 'shared.jpg']);
+      } finally {
+        anna.close();
+        bo.close();
+      }
+    });
+
+    await t.step('links of an update that was cut off are its own, not ones a person added', async () => {
+      const { album } = await run('2025-05 --album --name Cut');
+      const { id } = await vfs.get(ADMIN_ACCESS, album!);
+      const extra = await vfs.get(ADMIN_ACCESS, `${ALBUMS_ROOT}/Everything/newyear.jpg`);
+      const record = (await readServerRecord<Record<string, unknown>>(vfs, 'highlights', id))!;
+      await writeServerRecord(vfs, 'highlights', id, { ...record, linking: [extra.id] });
+      await cmd.shouldSucceed(`ln -s ${ALBUMS_ROOT}/Everything/newyear.jpg ${album}/newyear.jpg`);
+      assertEquals((await run('--update Cut')).updated, { linked: 0, unlinked: 1, added: 0, removed: 0 });
+    });
+
+    await t.step('the record of an album that is gone goes with the next one made, and a sweep that fails is no error', async () => {
+      const recordOf = async (album: string) => `/var/lib/archive/highlights/${(await vfs.get(ADMIN_ACCESS, album)).id}`;
+      const { album } = await run('2025-05 --album --name Gone');
+      const record = await recordOf(album!);
+      await cmd.shouldSucceed(`rm -r ${album}`);
+      assert(await vfs.exists(ADMIN_ACCESS, record));
+      const failing = Object.create(vfs, { getParentLinksByIds: { value: () => Promise.reject(new Error('a mount is away')) } });
+      await sweepServerRecords(failing, 'highlights');
+      assert(await vfs.exists(ADMIN_ACCESS, record));
+      const next = await run('2025-05 --album --name Next');
+      assertEquals([await vfs.exists(ADMIN_ACCESS, record), await vfs.exists(ADMIN_ACCESS, await recordOf(next.album!))], [false, true]);
+    });
+
+    await t.step('who made the album can still take it back after an update', async () => {
+      const anna = await testCtx.server.createShellClient({ username: 'anna', password: 'secret' });
+      try {
+        const { album } = await anna.execJson<HighlightsAnswer>('highlights 2023 --album --name Undone');
+        await media('later.jpg', '2023-10-01T12:00:00');
+        assertEquals((await anna.execJson<HighlightsAnswer>(`highlights --update ${album}`)).updated?.linked, 1);
+        await testCommands(anna).shouldSucceed(`album undo ${album}`);
+        assertEquals(await vfs.exists(ADMIN_ACCESS, album!), false);
+      } finally {
+        anna.close();
+      }
+    });
+
+    await t.step('a day at home goes with the funeral of that day, also when the funeral is left out by name', async () => {
+      await cmd.shouldSucceed(`album create ${ALBUMS_ROOT}/Wake --name 'Bos begravning'`);
+      const at = (album: string, name: string, time: string) =>
+        vfs.create(ADMIN_ACCESS, 'file', `${ALBUMS_ROOT}/${album}`, name, { props: { mode: 0o644 }, attrs: { mimetype: 'image/jpeg', ...captureTime(time) } });
+      await at('Wake', 'wake.jpg', '2023-05-01T11:00:00');
+      await at('Everything', 'evening.jpg', '2023-05-01T22:00:00');
+      await at('Everything', 'december.jpg', '2023-12-01T12:00:00');
+      const why = async (args: string) => (await run(`2023 ${args}`)).leftOccasions.map((event) => event.why);
+      assertEquals(await why(''), ['title', 'same-day']);
+      assertEquals(await why(`--exclude ${ALBUMS_ROOT}/Wake`), ['asked', 'same-day']);
+      assertEquals(await why(`--include ${ALBUMS_ROOT}/Wake`), []);
+    });
+
     await t.step('refuses what it cannot do', async () => {
       await cmd.shouldFailWith('highlights 2025-13', 'expected one period');
       await cmd.shouldFailWith('highlights 2025-02-30', 'expected one period');
@@ -140,6 +301,10 @@ Deno.test({ name: 'highlights', sanitizeResources: false, sanitizeOps: false }, 
       await cmd.shouldFailWith('highlights 2025 --name x', 'are for --album');
       await cmd.shouldFailWith('highlights 1950 --album', 'nothing to choose from');
       await cmd.shouldFail('highlights 2025 --owner Nobody');
+      await cmd.shouldFailWith('highlights 2025 --update Ours', 'keeps the period');
+      await cmd.shouldFailWith('highlights --update Ours --album', 'give one of them');
+      await cmd.shouldFailWith('highlights --update Ours --name x', 'are for --album');
+      await cmd.shouldFailWith('highlights --update Everything', 'is not known');
     });
   } finally {
     client.close();

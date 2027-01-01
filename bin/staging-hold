@@ -8,6 +8,8 @@
  * `@media/file-rules`), so nothing downstream ever starts for it; the hold is for these bytes in
  * this inbox, and staging takes it off with `deferred` when the copy stops being one. Any other
  * staged file's finding is recorded, and a finding left on a file no longer staged is taken off.
+ * A file that arrived in a category that takes away what is sent again is written down as sent, and marked when it
+ * was sent before (`@archive/staging/resent`).
  * With `-f` the file is read anyway, so it is recorded and not held.
  */
 
@@ -15,7 +17,9 @@ import { resolve } from '@std/path';
 import type { CmdReturn, Command } from '@ein/client';
 import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
 import type { DuplicateFinding, StagingHoldAnswer } from '@archive/media/api';
+import { isIndexableMedia } from '@archive/media/event-rules';
 import { checkArrival, DUPLICATE_ATTR, findingOf, holdOfFinding, sameFinding, undeferred } from '@archive/staging/duplicates';
+import { noteArrival, RESENT_ATTR } from '@archive/staging/resent';
 import { HOLD_ATTR } from '@media/file-rules';
 
 const stagingHold = async (cmd: Command): CmdReturn => {
@@ -51,6 +55,9 @@ const stagingHold = async (cmd: Command): CmdReturn => {
       await cmd.sys.vfs.update(cmd.access, path, { attrs: { [DUPLICATE_ATTR]: finding, [HOLD_ATTR]: hold } });
     }
   });
+
+  const mark = isIndexableMedia({ id: node.id, type: node.type, attrs }) ? await noteArrival(cmd.sys.vfs, path, { id: node.id, attrs }) : undefined;
+  if (mark) await cmd.sys.vfs.update(cmd.access, path, { attrs: { [RESENT_ATTR]: mark } });
 
   const answer: StagingHoldAnswer = held ? { held: true, of: held.of! } : { held: false };
   if (cmd.json) await cmd.writeJSON(answer);

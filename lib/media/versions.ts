@@ -2,7 +2,7 @@
  * Versions: other forms of a picture kept under it as `<file>/versions/<name>`, such as a camera RAW
  * beside its JPEG or the master a scan's picture was made from (`@archive/media/versions`). A
  * version is frozen and carries the picture's id as `sourceId`: no pipeline indexes it, search and
- * albums leave it out, and it stays on the durable disk tier.
+ * albums leave it out, and it stays on the safe tier.
  */
 
 import type { Command } from '@ein/client';

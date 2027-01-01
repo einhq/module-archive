@@ -350,7 +350,7 @@ export default function AlbumDetailPage() {
             )}
             <Group gap='xs' mt={8} wrap='wrap'>
               {/* A visitor is not told who else may see it. */}
-              {info.ownership && access && !isGuest(access) && <AccessChip path={albumPath} ownership={info.ownership} />}
+              {info.ownership && access && !isGuest(access) && <AccessChip path={albumPath} ownership={info.reached ?? info.ownership} />}
               <NodeLabels path={albumPath} />
             </Group>
             {/* Unfiltered, the only limit the album's facets can reach is the container's own ceiling. */}

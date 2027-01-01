@@ -29,7 +29,7 @@ import { groupsLinking, leaveGroups } from '@archive/staging/membership';
 import { idsAt } from '@archive/staging/nodes-at';
 import { defaultOwnerOf, filedByCaller, forgetFiled, takeBack } from '@archive/staging/ownership';
 import { groupsDirOf, parseStagedPath } from '@archive/staging/paths';
-import { type Decision, putBack, readDecision, READER, readTrail, same, type Trail, trailsOf } from '@archive/staging/trail';
+import { type Decision, isSettledBy, putBack, readDecision, READER, readTrail, same, type Trail, trailsOf } from '@archive/staging/trail';
 import { putBackUnder, putBackValues, valuesBefore } from '@archive/staging/trail-values';
 import { NON_MEMBER_LINK_NAMES } from '@archive/media/types';
 import { clearAlbum, deleteIfEmpty, isLeftEmpty, leaveSeries, stacksBack, type UndoOutcome } from '@archive/staging/undo';
@@ -43,8 +43,8 @@ const AUTO_ALBUM = 'autoAlbum';
 /** Share links taken off an album that is one no more. */
 const LINKS_MAX = 1000;
 
-/** A file or folder a decision moved out of staging: where from, where to, and whether an undo has had it back. */
-type Moved = { id: string; from: string; to: string; last: string; isOne: boolean; isBack: boolean };
+/** A file or folder a decision moved out of staging: where from, where to, whether an undo has moved it since (`isTurned`), and whether that had it back (`isSettledBy`). */
+type Moved = { id: string; from: string; to: string; last: string; isOne: boolean; isTurned: boolean; isBack: boolean };
 
 const messageOf = (reason: unknown): string => reason instanceof Error ? reason.message : String(reason);
 
@@ -87,8 +87,9 @@ const isInPlaceOf = (path: string, wanted: string): boolean => path === wanted |
 const idsOf = async (vfs: Vfs, paths: string[]): Promise<Map<string, string>> => paths.length > 0 ? await idsAt(vfs, READER, [...new Set(paths)]) : new Map();
 
 /** What `trails` moved out of `user`'s staging area, but for a group that became an album. */
-const movedOut = (trails: Trail[], user: string): Moved[] =>
+const movedOut = (decision: Decision, trails: Trail[], user: string): Moved[] =>
   trails.flatMap((trail) => {
+    const turns = trail.undone.filter((record) => record.op === 'move');
     const moves = trail.type === 'album' ? [] : trail.done.filter((record) => record.op === 'move');
     if (moves.length === 0 || parseStagedPath(moves[0].fromPath!)?.user !== user) return [];
     return [{
@@ -98,7 +99,8 @@ const movedOut = (trails: Trail[], user: string): Moved[] =>
       last: moves[moves.length - 1].id,
       // Two names of one file, both filed: neither is known to be the one that was the other.
       isOne: moves.every((move, i) => i === 0 || move.fromPath === moves[i - 1].path),
-      isBack: trail.undone.some((record) => record.op === 'move'),
+      isTurned: turns.length > 0,
+      isBack: turns.some((record) => isSettledBy(decision, record)),
     }];
   });
 
@@ -162,7 +164,7 @@ const becomeGroup = async (undoing: Undoing, group: LeftGroup, at: string, home:
     await clearAlbum(vfs, cmd.access, at, ({ name, node }) => name !== COVER_LINK_NAME && own.has(node.props.softlink ?? ''));
     await vfs.rename(cmd.access, dirname(at), basename(at), dirname(home), basename(home), { failIfExists: true });
   }
-  if (decision.trails.get(group.id)?.undone.some((record) => record.attrs?.origin !== undefined)) return;
+  if (decision.trails.get(group.id)?.undone.some((record) => record.attrs?.origin !== undefined && isSettledBy(decision, record))) return;
   const node = await vfs.get<Record<string, unknown>>(READER, home, { follow: false });
   const held = new Set((await vfs.children(READER, home, { all: true })).filter(({ name }) => name !== COVER_LINK_NAME).map((child) => child.node.props.softlink));
   const cleared = Object.fromEntries(Object.keys(node.attrs).filter((key) => !(key in group.attrs)).map((key) => [key, null]));
@@ -181,15 +183,17 @@ const becomeGroup = async (undoing: Undoing, group: LeftGroup, at: string, home:
 const findGroup = async (undoing: Undoing, group: LeftGroup): Promise<string | 'removed' | undefined> => {
   const { cmd: { sys: { vfs } }, decision } = undoing;
   const groupsDir = dirname(group.path);
-  const made = [...decision.trails.values()].find((trail) =>
-    trail.type === 'album' && trail.undone.some((record) => record.op === 'create' && isInPlaceOf(record.path, group.path))
+  const made = [...decision.trails.values()].flatMap((trail) =>
+    trail.type === 'album' ? trail.undone.filter((record) => record.op === 'create' && isInPlaceOf(record.path, group.path)) : []
   );
-  const paths = await vfs.resolveIdPaths(READER, [group.id, ...(made ? [made.id] : [])]);
-  for (const id of [group.id, made?.id]) {
-    const path = id === undefined ? undefined : paths.get(id)?.find((one) => dirname(one) === groupsDir);
+  const settled = made.filter((record) => isSettledBy(decision, record));
+  const ids = [group.id, ...[...settled, ...made].map((record) => record.nodeId)];
+  const paths = await vfs.resolveIdPaths(READER, [...new Set(ids)]);
+  for (const id of ids) {
+    const path = paths.get(id)?.find((one) => dirname(one) === groupsDir);
     if (path !== undefined) return path;
   }
-  if (made) return 'removed';
+  if (settled.length > 0) return 'removed';
   // Made again by the undo of another decision about it: it says when the organizer made it.
   const there = await vfs.get<{ origin?: string; autoAlbum?: AutoAlbumMeta }>(READER, group.path, { follow: false }).catch(() => undefined);
   const madeAt = (group.attrs[AUTO_ALBUM] as AutoAlbumMeta | undefined)?.generatedAt;
@@ -227,7 +231,7 @@ const joinGroup = async (undoing: Undoing, group: LeftGroup, path: string, back:
     );
     const there = new Map(children.map((child) => [child.node.id, child]));
     // One given back by an undo that was cut off, and taken out since, stays out.
-    const removed = new Set(made.filter((record) => !there.has(record.nodeId)).map((record) => basename(record.path)));
+    const removed = new Set(made.filter((record) => !there.has(record.nodeId) && isSettledBy(decision, record)).map((record) => basename(record.path)));
     const joining = back.filter((link) => !held.has(link.target) && !removed.has(link.name));
 
     const owner = { uid: node.props.uid, gid: node.props.gid };
@@ -299,7 +303,10 @@ export const leaveOtherGroups = async (undoing: Undoing, groups: LeftGroup[], ot
   const given = new Map<string, string[]>();
   for (const trail of decision.trails.values()) {
     if (trail.type !== 'softlink') continue;
-    for (const { op, path } of trail.undone) if (op === 'create') given.set(basename(path), [...given.get(basename(path)) ?? [], dirname(path)]);
+    for (const record of trail.undone) {
+      const { op, path } = record;
+      if (op === 'create' && isSettledBy(decision, record)) given.set(basename(path), [...given.get(basename(path)) ?? [], dirname(path)]);
+    }
   }
   /** What is in one of its own groups, or was put there by an undo and has been moved since. */
   const placed = new Set(
@@ -457,7 +464,7 @@ const dropCover = async (undoing: Undoing, path: string, gone: string[]): Promis
 /** `undoByTrail`, holding the locks of the categories its files were staged in; answers the share links to the album that is one no more too (`closed`). */
 const undoDecision = async (cmd: Command, user: string, made: AuditRecord): Promise<UndoOutcome & { closed: string[] }> => {
   const { vfs } = cmd.sys;
-  const decision = await readDecision(vfs, made);
+  const decision = await readDecision(vfs, made, cmd.access);
   const trails = [...decision.trails.values()].filter((trail) => trail.done.length > 0);
   // From one mount to another a file is made and removed, which leaves no move to turn back.
   const isCopied = ({ type, done }: Trail) =>
@@ -478,7 +485,7 @@ const undoDecision = async (cmd: Command, user: string, made: AuditRecord): Prom
   const seen = (path: string, before: string): Promise<string> => vfs.get(cmd.access, path).then(() => path, () => before);
 
   const left = await leftGroupsOf(vfs, made.nodeId);
-  const moved = movedOut(trails, user);
+  const moved = movedOut(decision, trails, user);
   const { home, due, stayed, at, homeless } = await sortMoved(vfs, moved);
   // An entry is undone once, so each file is to have its place to go to.
   if (homeless !== undefined) throw new Error(`${homeless}, which its files came from, is not there any more: make that folder again first`);
@@ -521,7 +528,7 @@ const undoDecision = async (cmd: Command, user: string, made: AuditRecord): Prom
     const holders = albumAt !== undefined && !isStaged ? [albumAt, `${albumAt}/${FILES_DIR}`] : albumId === undefined && into !== undefined ? [into] : [];
     const unlinked = await dropLinks(undoing, trails, holders);
     if (unlinked.length > 0) undoing.outcome.unlinked = unlinked.length;
-    const elsewhere = await leaveOtherGroups(undoing, left?.groups ?? [], moved.filter((move) => !move.isBack));
+    const elsewhere = await leaveOtherGroups(undoing, left?.groups ?? [], moved.filter((move) => !move.isTurned));
     // The organizer's own group may have had the name, and is gone now.
     if (became && !isStaged) groupAt = await freePath(vfs, became.group.path);
 
@@ -533,7 +540,7 @@ const undoDecision = async (cmd: Command, user: string, made: AuditRecord): Prom
       const isAnyBack = links.some((link) => there.get(link.target) === link.id);
       if (isStaged || (isAnyBack && await isLeftEmpty(undoing.cmd, albumAt, (node) => own.has(node.props.softlink ?? '')))) {
         await becomeGroup(undoing, became.group, albumAt, groupAt);
-        undoing.decision = await readDecision(vfs, made);
+        undoing.decision = await readDecision(vfs, made, cmd.access);
         albumAt = undefined;
       }
     }
@@ -566,7 +573,7 @@ const undoDecision = async (cmd: Command, user: string, made: AuditRecord): Prom
     ]);
     const defaultOwner = await defaultOwnerOf(vfs, access);
     // With what this undo has done by now: leaving a hidden album hides what a folder holds.
-    const soFar = await readDecision(vfs, made);
+    const soFar = await readDecision(vfs, made, cmd.access);
     const sharedOnes = outermost(roots);
     const covered = byPathOf(sharedOnes);
     const alone = unshared.filter((root) => rootOf(root.path, covered) === undefined);

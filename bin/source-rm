@@ -2,7 +2,8 @@
 /**
  * source-rm — take a source away from a node: the link in its `sources/` to a file, named by the
  * file's path or the link's name. A file kept in `/archive/sources/documents/` that you added and
- * nothing else links is removed with it; a GEDCOM file and any other kept file stay.
+ * nothing else links is removed with it, a link in a trash counting as one; a GEDCOM file and any
+ * other kept file stay.
  *
  *   source-rm <node> <file>
  */
@@ -47,7 +48,8 @@ const sourceRm = async (cmd: Command): CmdReturn => {
 sourceRm.spec = {
   name: 'source-rm',
   effect: 'write' as const,
-  description: 'Take a source away from a node: its link to a file, and the file kept in /archive/sources/documents when you added it and nothing else links it',
+  description:
+    'Take a source away from a node: its link to a file, and the file kept in /archive/sources/documents when you added it and no other link names it, one in a trash included',
   args: [
     { name: 'node', type: 'path' as const, description: 'the node, such as /archive/people/<slug>' },
     { name: 'file', type: 'string' as const, description: "the kept file's path, or the link's name in the node's sources/" },

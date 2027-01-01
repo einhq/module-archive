@@ -1,11 +1,11 @@
 import type { DuplicateSet } from '@archive/media/api';
-import type { StagingCategoryStatus } from '@archive/staging/api';
+import type { StagingCategoryInfo, StagingFileCounts } from '@archive/staging/api';
 import type { FindEntry } from '@ein/api';
-import { EmptyState, NodeBrowser, TablerIcon } from '@ein/ui/components';
+import { NodeBrowser, TablerIcon } from '@ein/ui/components';
 import { useCommand } from '@ein/ui/hooks';
 import { baseName, countOf, parentPath, type SearchFilters, shq } from '@ein/ui/lib';
-import { addToQueue, invalidateListing, type MediaItem } from '@ein/ui/signals';
-import { ActionIcon, Box, Button, FileButton, Group, Menu, SimpleGrid, Stack, Text } from '@mantine/core';
+import { invalidateListing, type MediaItem } from '@ein/ui/signals';
+import { ActionIcon, Box, Button, Group, Loader, Menu, SimpleGrid, Stack, Text } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useSearchParams } from 'react-router-dom';
@@ -13,13 +13,14 @@ import { MediaTimeline } from '../../components/MediaTimeline.tsx';
 import { DIRECTORY_GRID_COLS, DirectoryCard } from '../../media/components/DirectoryCard.tsx';
 import { SetTimeAction } from '../../media/components/SetTimeAction.tsx';
 import { cleanDir, dirOf, folderPath, NODES_VIEW, parentDir } from '../lib/folders.ts';
-import { heldFiles } from '../lib/overview.ts';
+import { heldFiles, MANY_MEDIA } from '../lib/overview.ts';
 import type { DetectHint } from '../lib/detect-hint.ts';
 import { useDetectHints } from '../hooks/useDetectHints.ts';
 import { useFileDuplicates } from '../hooks/useFileDuplicates.ts';
 import { useSetActions } from '../hooks/useSetActions.ts';
 import { CopiesDialog } from './CopiesDialog.tsx';
 import { DetectHints } from './DetectHints.tsx';
+import { EmptyCategory } from './EmptyCategory.tsx';
 import { DiscardDialog } from './DiscardDialog.tsx';
 import { duplicateBadge } from './DuplicateBadge.tsx';
 import { MoveDialog } from './MoveDialog.tsx';
@@ -34,9 +35,13 @@ const INDEXED_ONLY: SearchFilters = { missing: ['duplicate.deferred'] };
 type Pending = { action: 'folder' | 'category' | 'discard'; paths: string[]; what: string };
 
 type Props = {
-  category: StagingCategoryStatus;
+  category: StagingCategoryInfo;
+  /** What the category holds; undefined until it is counted. */
+  counts: StagingFileCounts | undefined;
+  /** Why it could not be counted. */
+  countsError: Error | null;
   /** Every category, for Move to category. */
-  categories: StagingCategoryStatus[];
+  categories: StagingCategoryInfo[];
   /** The default category's name: only there do folders arrive to be sorted, so only its tab gives hints. */
   defaultCategory: string;
   /** Changed after an upload, or a move or discard of the folder on screen, so the lists read again. */
@@ -48,7 +53,8 @@ type Props = {
 /**
  * One category's files, a folder at a time (`?dir=` below the category, which the page's header
  * names in its trail): its subfolders as cards, then either its pictures, videos and recordings
- * however deep, by day (`search --within`, the exact copies that are not indexed left out), or with
+ * however deep, by day (`search --within`, the exact copies that are not indexed left out; those of a
+ * category with folders and more than `MANY_MEDIA` of them only when asked for), or with
  * **Nodes** in the header the Nodes page's pane over the folder (`?view=nodes`), every entry
  * whatever its type, held to the category and filling the page below its header, with a side panel
  * that moves the selection to another folder or category or discards it (as Delete does there). A
@@ -58,7 +64,7 @@ type Props = {
  * looks like it came from one source (`staging detect`) says so above the folders, with a move to a
  * category and a new category for it.
  */
-export function FilesTab({ category, categories, defaultCategory, reloadToken, onChanged }: Props) {
+export function FilesTab({ category, counts, countsError, categories, defaultCategory, reloadToken, onChanged }: Props) {
   const [searchParams, setSearchParams] = useSearchParams();
   // A touch screen picks rows by a long press (NodeBrowser), so the hint says that instead of the keys.
   const touch = useMediaQuery('(pointer: coarse)', false, { getInitialValueInEffect: false });
@@ -74,6 +80,7 @@ export function FilesTab({ category, categories, defaultCategory, reloadToken, o
     setSearchParams((previous) => {
       const next = new URLSearchParams(previous);
       change(next);
+      next.set('tab', 'files');
       return next;
     }, { replace: true, state: location.state });
   }, [setSearchParams, location.state]);
@@ -88,6 +95,10 @@ export function FilesTab({ category, categories, defaultCategory, reloadToken, o
     readAt.current = reload;
     refetchFolders();
   }, [reload, refetchFolders]);
+  // Until a folder's own list is in, `folders` still holds that of the one before it.
+  const [asked, setAsked] = useState<{ of: string; before: FindEntry[] | null }>({ of: current, before: null });
+  if (asked.of !== current) setAsked({ of: current, before: folders.data });
+  const flat = folders.data !== null && folders.data !== asked.before && folders.data.length === 0;
   const subfolders = useMemo(() => (folders.data ?? []).toSorted((a, b) => a.name.localeCompare(b.name)), [folders.data]);
 
   const { hints, dismiss } = useDetectHints(category.name === defaultCategory, defaultCategory, reload);
@@ -143,11 +154,20 @@ export function FilesTab({ category, categories, defaultCategory, reloadToken, o
     </Menu>
   );
 
-  const empty = heldFiles(category.counts) === 0 && dir === '';
-  const { copies, other } = category.counts;
-  const emptyMessage = copies.library + copies.inbox > 0
+  // The category itself shows the media of all its folders by itself only when they are few, which
+  // the count tells, or when it has no folder; once shown they stay, however many more arrive.
+  const unasked = dir === '' && flat || counts !== undefined && counts.files <= MANY_MEDIA;
+  const [allShown, setAllShown] = useState(false);
+  useEffect(() => {
+    if (unasked) setAllShown(true);
+  }, [unasked]);
+  const showsMedia = dir !== '' || unasked || allShown;
+  const undecided = (folders.data === null && !folders.error) || (counts === undefined && !countsError);
+
+  const empty = counts !== undefined && heldFiles(counts) === 0 && dir === '';
+  const emptyMessage = counts && counts.copies.library + counts.copies.inbox > 0
     ? 'No pictures, videos or recordings here, or only copies. Nodes shows every file.'
-    : other > 0 || subfolders.length > 0
+    : (counts?.other ?? 0) > 0 || subfolders.length > 0
     ? 'No pictures, videos or recordings here. Nodes shows every file, whatever its type.'
     : 'No pictures, videos or recordings here.';
   /** The selected entries in words: one by its name, more by how many. */
@@ -155,113 +175,106 @@ export function FilesTab({ category, categories, defaultCategory, reloadToken, o
 
   return (
     <Stack gap='md' px='md' style={folderView ? { flex: 1, minHeight: 0 } : undefined}>
-      {empty
-        ? (
-          <EmptyState
-            title={`Nothing in ${category.label} yet`}
-            actions={
-              <FileButton multiple onChange={(files) => files.length > 0 && addToQueue(files, category.uploadPath, { label: category.label })}>
-                {(props) => <Button {...props} variant='light' leftSection={<TablerIcon name='upload' size={16} />}>Upload</Button>}
-              </FileButton>
-            }
-          >
-            <Stack gap='xs' align='center'>
-              <Text size='sm'>
-                Upload pictures, videos and recordings, or drop them anywhere on this page. They wait here, seen only by you, until you put them in an album.
-              </Text>
-              <Text size='sm' c='dimmed'>See Info for SFTP and phone backup.</Text>
-            </Stack>
-          </EmptyState>
-        )
-        : (
-          <>
-            <DetectHints hints={shownHints} onMove={canChangeCategory ? moveByHint : undefined} onDismiss={dismiss} />
-            {!folderView && subfolders.length > 0 && (
-              <SimpleGrid cols={DIRECTORY_GRID_COLS} spacing='sm'>
-                {subfolders.map((folder) => (
-                  <DirectoryCard
-                    key={folder.path}
-                    directory={{ name: folder.name, title: folder.name, path: folder.path, childCount: folder.childCount }}
-                    menu={actionsMenu([folder.path], `“${folder.name}”`)}
-                    onClick={() => openDir(dir ? `${dir}/${folder.name}` : folder.name)}
-                  />
-                ))}
-              </SimpleGrid>
-            )}
-            {folderView
-              ? (
-                <Box
-                  style={{
-                    flex: 1,
-                    minHeight: 0,
-                    display: 'flex',
-                    border: '1px solid var(--mantine-color-default-border)',
-                    borderRadius: 'var(--mantine-radius-sm)',
-                    overflow: 'hidden',
-                  }}
-                >
-                  <NodeBrowser
-                    path={current}
-                    root={category.path}
-                    onNavigate={(to) => openDir(dirOf(category.path, to) ?? '')}
-                    onDelete={(paths) => setPending({ action: 'discard', paths, what: named(paths) })}
-                    actions={({ selection }) => (
-                      <Stack gap='xs'>
-                        <Text size='sm'>
-                          {selection.length > 0
-                            ? `${named(selection)} selected.`
-                            : touch
-                            ? 'Select what to move or discard: press and hold one, then tap the others.'
-                            : 'Select what to move or discard: click, Ctrl or Shift and click for more, Ctrl+A for all.'}
-                        </Text>
-                        <Group gap='xs'>
+      {empty ? <EmptyCategory category={category} /> : (
+        <>
+          <DetectHints hints={shownHints} onMove={canChangeCategory ? moveByHint : undefined} onDismiss={dismiss} />
+          {!folderView && subfolders.length > 0 && (
+            <SimpleGrid cols={DIRECTORY_GRID_COLS} spacing='sm'>
+              {subfolders.map((folder) => (
+                <DirectoryCard
+                  key={folder.path}
+                  directory={{ name: folder.name, title: folder.name, path: folder.path, childCount: folder.childCount }}
+                  menu={actionsMenu([folder.path], `“${folder.name}”`)}
+                  onClick={() => openDir(dir ? `${dir}/${folder.name}` : folder.name)}
+                />
+              ))}
+            </SimpleGrid>
+          )}
+          {folderView
+            ? (
+              <Box
+                style={{
+                  flex: 1,
+                  minHeight: 0,
+                  display: 'flex',
+                  border: '1px solid var(--mantine-color-default-border)',
+                  borderRadius: 'var(--mantine-radius-sm)',
+                  overflow: 'hidden',
+                }}
+              >
+                <NodeBrowser
+                  path={current}
+                  root={category.path}
+                  onNavigate={(to) => openDir(dirOf(category.path, to) ?? '')}
+                  onDelete={(paths) => setPending({ action: 'discard', paths, what: named(paths) })}
+                  actions={({ selection }) => (
+                    <Stack gap='xs'>
+                      <Text size='sm'>
+                        {selection.length > 0
+                          ? `${named(selection)} selected.`
+                          : touch
+                          ? 'Select what to move or discard: press and hold one, then tap the others.'
+                          : 'Select what to move or discard: click, Ctrl or Shift and click for more, Ctrl+A for all.'}
+                      </Text>
+                      <Group gap='xs'>
+                        <Button
+                          size='xs'
+                          variant='default'
+                          disabled={selection.length === 0}
+                          onClick={() => setPending({ action: 'folder', paths: selection, what: named(selection) })}
+                        >
+                          Move to folder…
+                        </Button>
+                        {canChangeCategory && (
                           <Button
                             size='xs'
                             variant='default'
                             disabled={selection.length === 0}
-                            onClick={() => setPending({ action: 'folder', paths: selection, what: named(selection) })}
+                            onClick={() => setPending({ action: 'category', paths: selection, what: named(selection) })}
                           >
-                            Move to folder…
+                            Move to category…
                           </Button>
-                          {canChangeCategory && (
-                            <Button
-                              size='xs'
-                              variant='default'
-                              disabled={selection.length === 0}
-                              onClick={() => setPending({ action: 'category', paths: selection, what: named(selection) })}
-                            >
-                              Move to category…
-                            </Button>
-                          )}
-                          <Button
-                            size='xs'
-                            variant='light'
-                            color='red'
-                            disabled={selection.length === 0}
-                            onClick={() => setPending({ action: 'discard', paths: selection, what: named(selection) })}
-                          >
-                            Discard…
-                          </Button>
-                        </Group>
-                      </Stack>
-                    )}
-                  />
-                </Box>
-              )
-              : (
-                <MediaTimeline
-                  key={current}
-                  within={current}
-                  filters={INDEXED_ONLY}
-                  granularity='day'
-                  reloadToken={reload}
-                  emptyMessage={emptyMessage}
-                  renderOverlay={renderOverlay}
-                  selectionActions={({ selection, items, reload: reloadList }) => <SetTimeAction selection={selection} items={items} onApplied={reloadList} />}
+                        )}
+                        <Button
+                          size='xs'
+                          variant='light'
+                          color='red'
+                          disabled={selection.length === 0}
+                          onClick={() => setPending({ action: 'discard', paths: selection, what: named(selection) })}
+                        >
+                          Discard…
+                        </Button>
+                      </Group>
+                    </Stack>
+                  )}
                 />
-              )}
-          </>
-        )}
+              </Box>
+            )
+            : !showsMedia
+            ? undecided ? <Loader size='sm' mx='auto' my='xl' aria-label='Counting the files' /> : (
+              <Stack gap='xs' align='center' py='xl'>
+                <Text size='sm' c='dimmed' ta='center'>
+                  {counts ? `${countOf(heldFiles(counts), 'file', 'files')} in all. ` : ''}Open a folder, or show the media of them all.
+                </Text>
+                <Button variant='light' leftSection={<TablerIcon name='photo' size={16} />} onClick={() => setAllShown(true)}>
+                  Show all media
+                </Button>
+              </Stack>
+            )
+            : (
+              <MediaTimeline
+                key={current}
+                within={current}
+                filters={INDEXED_ONLY}
+                granularity='day'
+                reloadToken={reload}
+                emptyMessage={emptyMessage}
+                renderOverlay={renderOverlay}
+                selectionActions={({ selection, items, reload: reloadList }) => <SetTimeAction selection={selection} items={items} onApplied={reloadList} />}
+              />
+            )}
+        </>
+      )}
 
       {pending && pending.action !== 'discard' && (
         <MoveDialog

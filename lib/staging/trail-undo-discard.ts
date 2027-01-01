@@ -18,7 +18,7 @@ import { isAdministrator } from '@archive/staging/administrators';
 import { withCategoryLocks } from '@archive/staging/lock';
 import { idsAt, nodesAt } from '@archive/staging/nodes-at';
 import { groupsDirOf, parseStagedPath, stagingRoots } from '@archive/staging/paths';
-import { type Change, type Decision, type Due, putBack, readDecision, READER } from '@archive/staging/trail';
+import { type Change, type Decision, type Due, isSettledBy, putBack, readDecision, READER } from '@archive/staging/trail';
 import { isWhereItSays, leaveOtherGroups, restoreLeft, type Undoing } from '@archive/staging/trail-undo';
 import type { UndoOutcome } from '@archive/staging/undo';
 
@@ -55,7 +55,9 @@ export const trashedBy = (decision: Decision, isOurs: (from: string) => boolean)
       const from = record.op === 'move' ? record.fromPath : typeof said === 'string' && removed.has(said) ? said : undefined;
       if (from === undefined || !isOurs(from)) return [];
       const folder = made?.origParentId?.to;
-      const restored = undone.filter((each) => each.op === 'move' && each.fromPath === record.path).map((each) => each.path);
+      // Anybody's undo may have put it back where it was, but one that does not settle what is back put it nowhere else.
+      const restored = undone.filter((each) => each.op === 'move' && each.fromPath === record.path && (isSettledBy(decision, each) || dirname(each.path) === dirname(from)))
+        .map((each) => each.path);
       return [{ id, from, to: record.path, home: match[1], batch: match[2], entry: match[3], ...(typeof folder === 'string' ? { folder } : {}), restored }];
     })
   );
@@ -228,7 +230,7 @@ export const undoDiscard = async (cmd: Command, user: string, made: AuditRecord)
   const undoing: Undoing = {
     cmd: cmd.forDecision(monotonicUlid(), made.id),
     writer: cmd.access,
-    decision: await readDecision(vfs, made),
+    decision: await readDecision(vfs, made, cmd.access),
     outcome: { restored: 0, groups: [], stayed: [] },
     changed: new Set(),
   };
@@ -241,7 +243,7 @@ export const undoDiscard = async (cmd: Command, user: string, made: AuditRecord)
     await assertRestorable(undoing.cmd, made, sorted.due);
     await correctEntries(undoing.cmd, sorted.due);
     errors = await restore(undoing.cmd, sorted.due);
-    trashed = trashedBy(await readDecision(vfs, made), isStagedHere);
+    trashed = trashedBy(await readDecision(vfs, made, cmd.access), isStagedHere);
     sorted = await sortTrashed(vfs, trashed);
     // With nothing back, the entry is to be undone again once what stands in the way is gone.
     if (sorted.due.length > 0 && sorted.home.length === 0) throw new Error(`no file could be restored: ${[...errors.values()][0] ?? 'they are still in the trash'}`);
@@ -255,7 +257,7 @@ export const undoDiscard = async (cmd: Command, user: string, made: AuditRecord)
   const away = sorted.home.filter((each) => groupsDirOf(each.now) !== groupsDirOf(each.from)).map((each) => each.from);
   for (const { path, links } of groups) if (links.some(({ target }) => away.some((from) => target === from || target.startsWith(`${from}/`)))) undoing.changed.add(path);
   await withCategoryLocks(groups.map((group) => dirname(group.path)), async () => {
-    undoing.decision = await readDecision(vfs, made);
+    undoing.decision = await readDecision(vfs, made, cmd.access);
     // One no undo restored was brought back by hand.
     const elsewhere = await leaveOtherGroups(undoing, groups, trashed.filter((each) => each.restored.length === 0));
     await restoreLeft(undoing, groups, undefined, elsewhere);

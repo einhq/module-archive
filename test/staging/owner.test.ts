@@ -21,9 +21,9 @@ import type {
   StagingUndoResult,
 } from '@archive/staging/api';
 import { type AutoAlbumMeta, COVER_LINK_NAME, memberKeyOf } from '@archive/staging/auto-album';
-import { giveBack } from '@archive/staging/ownership';
+import { giveBack, recordFiled, recordOf } from '@archive/staging/ownership';
 import { assertEquals, assertStringIncludes } from '@std/assert';
-import { isHiddenMode, MODE_HIDDEN } from '@ein/client';
+import { type Command, isHiddenMode, MODE_HIDDEN } from '@ein/client';
 import { ADMIN_ACCESS, createTestContext, type ShellClient, testCommands } from '@ein/testing';
 import { listing, makeGroup, readMembers, stagePhotos } from './decisions-fixture.ts';
 import { decideAsOlderRelease } from './older-release.ts';
@@ -542,6 +542,31 @@ Deno.test({ name: 'the inbox owner decides and undoes', sanitizeResources: false
       await cmd.shouldSucceed(`echo x > ${album}/theirs.txt`);
       assertEquals(await undoAlbum(album), { album, restored: 3, unlinked: 0, removed: false, failed: [] });
       assertEquals([await ownerOf(album), await has(`${album}/theirs.txt`), await has(buoy)], [0, true, true]);
+    });
+
+    await t.step('a record that cannot be written fails nothing, one is written whatever becomes of the sweep, and the log says why', async () => {
+      const made = await vfs.create(ADMIN_ACCESS, 'album', ALBUMS_ROOT, 'Logged');
+      const recordWith = async (broken: string) => {
+        // Only what is asked of it from outside fails: its own methods run on the real one.
+        const failing = new Proxy(vfs, {
+          get: (real, name) => {
+            if (name === broken) return () => Promise.reject(new Error('the store is away'));
+            const value = Reflect.get(real, name, real);
+            return typeof value === 'function' ? value.bind(real) : value;
+          },
+        });
+        const logged: string[] = [];
+        const { error } = console;
+        console.error = (...said: unknown[]) => void logged.push(said.join(' '));
+        try {
+          await recordFiled({ sys: { vfs: failing }, access: ADMIN_ACCESS } as unknown as Command, made.id, [], { placed: [], journal: [] });
+        } finally {
+          console.error = error;
+        }
+        return [logged.filter((line) => line.startsWith('staging: ') && line.includes('the store is away')).length, (await recordOf(vfs, made.id)) !== undefined];
+      };
+      assertEquals(await recordWith('getNodesByIds'), [1, false]);
+      assertEquals(await recordWith('children'), [1, true]);
     });
 
     await t.step('what is in a staged folder has its own sharing again once its filing is undone', async () => {

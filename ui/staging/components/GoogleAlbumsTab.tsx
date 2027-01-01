@@ -1,4 +1,4 @@
-import type { StagingCategoryStatus, TakeoutAlbumFileAnswer } from '@archive/staging/api';
+import type { StagingCategoryInfo, StagingCategoryStatus, TakeoutAlbumFileAnswer } from '@archive/staging/api';
 import { Dialog, EmptyState, PageLoader, TablerIcon } from '@ein/ui/components';
 import { type NewAccess, tellSetUp, useLoadMoreSentinel } from '@ein/ui/hooks';
 import { execCommand, notify } from '@ein/ui/signals';
@@ -23,12 +23,14 @@ import {
   whereabouts,
 } from '../lib/takeout-rows.ts';
 import { albumFacts, AlbumFinder, AlbumOffer } from './AlbumOffer.tsx';
-import { CreateAlbumDialog } from './CreateAlbumDialog.tsx';
+import { CreateAlbumDialog } from '../../media/components/CreateAlbumDialog.tsx';
 import { CreateAlbumsDialog } from './CreateAlbumsDialog.tsx';
 import { TakeoutAlbumRow } from './TakeoutAlbumRow.tsx';
 
 type Props = {
-  category: StagingCategoryStatus;
+  category: StagingCategoryInfo;
+  /** How many of its albums are ignored; undefined until the category is counted. */
+  ignoredCount: StagingCategoryStatus['takeoutAlbums']['ignored'] | undefined;
   /** The page's decisions about the category's albums, which go on when the tab is left. */
   decisions: GroupDecisionsHandle<TakeoutRow>;
   /** Albums were ignored or brought back, so the category's numbers changed. */
@@ -57,7 +59,7 @@ const giveAccess = async (made: readonly AlbumTarget[], access: NewAccess): Prom
  * page's `decisions`, with Undo in its message and on the Done tab. The ignored ones are folded below
  * the list, each with Bring back.
  */
-export function GoogleAlbumsTab({ category, decisions, onChanged }: Props) {
+export function GoogleAlbumsTab({ category, ignoredCount = 0, decisions, onChanged }: Props) {
   const list = useTakeoutAlbums(category.path, 'open');
   const { pending, failures, backlog } = useGroupDecisionState(decisions);
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
@@ -158,7 +160,6 @@ export function GoogleAlbumsTab({ category, decisions, onChanged }: Props) {
     return failure && { message: failure.message, retry: () => failure.again(decisions.decide) };
   };
 
-  const waiting = category.takeoutAlbums;
   return (
     <Stack gap='sm' px='md'>
       {list.error && rows.length === 0
@@ -208,7 +209,7 @@ export function GoogleAlbumsTab({ category, decisions, onChanged }: Props) {
           </>
         )}
 
-      {(waiting.ignored > 0 || (ignored.rows?.length ?? 0) > 0) && (
+      {(ignoredCount > 0 || (ignored.rows?.length ?? 0) > 0) && (
         <Box>
           <Button
             size='compact-sm'
@@ -218,7 +219,7 @@ export function GoogleAlbumsTab({ category, decisions, onChanged }: Props) {
             rightSection={<TablerIcon name={ignoredShown ? 'chevron-up' : 'chevron-down'} size={14} />}
             onClick={() => setIgnoredShown(!ignoredShown)}
           >
-            {waiting.ignored.toLocaleString()} ignored
+            {ignoredCount.toLocaleString()} ignored
           </Button>
           {ignoredShown && (
             <Stack gap={4} mt='xs' px='sm'>

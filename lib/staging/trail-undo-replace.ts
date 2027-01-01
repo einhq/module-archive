@@ -222,7 +222,7 @@ export const undoReplace = async (cmd: Command, _user: string, made: AuditRecord
   const undoing: Undoing = {
     cmd: deciding,
     writer: { ...access, admin: true, seesHidden: true },
-    decision: await readDecision(vfs, made),
+    decision: await readDecision(vfs, made, cmd.access),
     outcome: { restored: 0, groups: [], stayed: [] },
     changed: new Set(),
   };
@@ -259,7 +259,7 @@ export const undoReplace = async (cmd: Command, _user: string, made: AuditRecord
     photoAt = name;
   }
 
-  undoing.decision = await readDecision(vfs, made);
+  undoing.decision = await readDecision(vfs, made, cmd.access);
   await giveBack(undoing, replaced, photoAt);
   await removeMade(undoing, replaced);
   await linksBack(undoing, replaced, photoAt);
@@ -267,13 +267,13 @@ export const undoReplace = async (cmd: Command, _user: string, made: AuditRecord
   const opened = (await shareLinksTo(vfs, file.id)).filter((link) => replaced.links.includes(link.id) || link.createdAt >= made.timestamp);
   for (const { id } of await moveShareLinks(deciding, opened.map((link) => link.id), photoAt)) changed.add(`${file.path} (share link ${id})`);
 
-  const soFar = await readDecision(vfs, made);
+  const soFar = await readDecision(vfs, made, cmd.access);
   const kept = await putBackUnder(vfs, access, writer, soFar, [{ id: file.id, path: file.path }], [into], await defaultOwnerOf(vfs, access), { isReplaced: true });
   for (const path of kept) changed.add(path);
 
   const { groups } = left!;
   await withCategoryLocks(groups.map((group) => dirname(group.path)), async () => {
-    undoing.decision = await readDecision(vfs, made);
+    undoing.decision = await readDecision(vfs, made, cmd.access);
     await restoreLeft(undoing, groups, undefined, await leaveOtherGroups(undoing, groups, []));
     await matchLinkAccess(vfs, [file.path, photoAt, ...groups.flatMap((group) => group.links.map((link) => link.target))]);
   });

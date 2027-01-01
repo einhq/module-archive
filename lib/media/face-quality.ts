@@ -1,16 +1,20 @@
 /**
  * Is a detection a usable face? The quality gate in front of recognition.
  *
- * A detection that passes is stored as a face — a region with an embedding — and votes in
- * recognition. One that fails is not stored at all by `detect-faces`; the migration keeps a failed
- * detection only when a human or a legacy tag gave it a person, as a plain region without a vector.
+ * A detection that passes is stored as a face — a region with an embedding. One that fails is not
+ * stored at all by `detect-faces`. A face turned further than the limit is a **profile**: it is
+ * stored, shown and named as any other, and recognition may say who it is, but its vector is kept
+ * apart (`FACE_PROFILE_EMBEDDING_TYPE`) and never votes on who another face is.
  *
  * Below confidence 0.7 a face's nearest neighbour is far less often the same person, and weak
  * faces become hubs that pull strangers toward their person. Above it, small faces vote as well
- * as large ones, and the turn only hurts near profile. Backs of heads come out at low confidence;
+ * as large ones, and the turn only hurts near profile: beyond 80 degrees the nearest face is somebody
+ * else's for 14 % of them, against 5 % at 70 to 80. Backs of heads come out at low confidence;
  * their landmarks are symmetric guesses, so the turn does not catch them. With RetinaFace about 2 %
  * of what passes at 0.7 is no face (underexposed patches, objects), which confidence does not
  * separate from the profiles and small faces it finds (ein/core#887).
+ *
+ * `isUnclear` is about showing a stored face nobody is on, not about storing it.
  *
  * Pure: no VFS, no config reads, so the fast test tier covers it. `canSeedPerson` in
  * `@archive/media/face-assign` (may this face start a new identity) and the cover ranking in
@@ -24,15 +28,16 @@ type QualityLimits = {
   minConfidence: number;
   /** Minimum shorter side of the box, in display-frame pixels. */
   minSize: number;
-  /** Maximum head turn in degrees, estimated from the landmarks (`landmarkYaw`). */
+  /** Head turn in degrees, estimated from the landmarks (`landmarkYaw`), beyond which a face is a profile. */
   maxYaw: number;
 };
 
 export const DEFAULT_QUALITY_LIMITS: QualityLimits = { minConfidence: 0.7, minSize: 24, maxYaw: 80 };
 
-export type QualityReason = 'confidence' | 'size' | 'yaw';
+export type QualityReason = 'confidence' | 'size';
 
-type Quality = { ok: true } | { ok: false; reason: QualityReason };
+/** `profile`: turned too far to vote on who other faces are. */
+type Quality = { ok: true; profile: boolean } | { ok: false; reason: QualityReason };
 
 /** What the gate reads off a detection: everything a face region stores. */
 type Detection = {
@@ -86,8 +91,24 @@ export const recognizable = (detection: Detection, dims: Dims | undefined, limit
     if (Math.min(pixels.width, pixels.height) < limits.minSize) return { ok: false, reason: 'size' };
   }
   const yaw = landmarkYaw(detection.landmarks, dims);
-  if (yaw !== undefined && Math.abs(yaw) > limits.maxYaw) return { ok: false, reason: 'yaw' };
-  return { ok: true };
+  return { ok: true, profile: yaw !== undefined && Math.abs(yaw) > limits.maxYaw };
+};
+
+/** The shorter side of a face, in display-frame pixels, below which its likeness to anybody is noise. */
+export const MIN_TELLING_SIZE = 40;
+
+/** The detector's confidence below which a face nobody is on is mostly a blur, a back of a head or no face. */
+const MIN_CLEAR_CONFIDENCE = 0.85;
+
+/**
+ * Whether a detected face is too small or too unclear to tell anyone by, so that one nobody is on
+ * is shown only where faces are edited. An unknown measurement makes no face unclear.
+ */
+export const isUnclear = (detection: Detection, dims: Dims | undefined): boolean => {
+  if ((detection.confidence ?? 1) < MIN_CLEAR_CONFIDENCE) return true;
+  if (!detection.faceBox || !dims) return false;
+  const pixels = toPixels(detection.faceBox, dims);
+  return Math.min(pixels.width, pixels.height) < MIN_TELLING_SIZE;
 };
 
 /**

@@ -4,9 +4,21 @@
  */
 
 import { assertEquals } from '@std/assert';
-import { isHeldFace, planRedetection } from '../../lib/media/face-redetect.ts';
+import { alreadyBoxed, isHeldFace, planAddition, planRedetection } from '../../lib/media/face-redetect.ts';
 
 const box = (x: number, y = 0.2, side = 0.1) => ({ x, y, width: side, height: side });
+
+Deno.test('an addition names new faces after every one there and touches none', () => {
+  const plan = planAddition([{ name: 'face-0' }, { name: 'face-4' }], 2);
+  assertEquals([...plan.created], [[0, 'face-5'], [1, 'face-6']]);
+  assertEquals([plan.continues.size, plan.kept, plan.removed], [0, [], []]);
+});
+
+Deno.test('a box stands for the same box and for the face it was drawn round, not for one behind it', () => {
+  const head = { x: 0.1, y: 0.1, width: 0.3, height: 0.4 };
+  const faces = [box(0.18, 0.2, 0.15), box(0.11, 0.12, 0.05), box(0.6), box(0.8)];
+  assertEquals([...alreadyBoxed([head, box(0.61)], faces)].sort(), [0, 2]);
+});
 
 Deno.test('a new face on the same box continues the old region, and a new box is a new region', () => {
   const plan = planRedetection(

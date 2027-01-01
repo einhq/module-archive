@@ -4,21 +4,27 @@
  *
  *   highlights [<period>] [--owner=<person>]… [--camera=<camera>]… [--not-camera=<camera>]… [--count=<n>]
  *   highlights [<period>] … --album [--name=<name>] [--access=<who>]
+ *   highlights --update=<album> [--owner=<person>]… [--exclude=<event>]… [--count=<n>] …
  *
  * `<period>` is a year, a month or a day, the current year by default. Without `--owner` and
  * `--camera`, every picture of the library may be chosen; with `--staging`, of the caller's staging area too. `--album` makes a new album of softlinks
- * to what was chosen; it is an album like any other from then on. The pictures are chosen by event
+ * to what was chosen; it is an album like any other from then on. `--update` chooses for
+ * such an album again, as it was made but for the options given, and leaves what a person added to it or
+ * removed from it as it is (`@archive/media/highlights-album`). The pictures are chosen by event
  * (`@archive/media/highlight-events`), without funerals and the like unless `--include` names one.
  */
 
 import { basename } from '@std/path';
-import { type CmdReturn, collectUnknownFlags, type Command, parseArgs, reportUnknownFlags, systemDay } from '@ein/client';
+import { type CmdReturn, collectUnknownFlags, type Command, type NodeId, parseArgs, reportUnknownFlags, systemDay } from '@ein/client';
 import type { StarEntry } from '@ein/api';
 import type { HighlightsAnswer } from '@archive/media/api';
 import { eventsOf, isSadName, type Look, pickHighlights, withoutSad } from '@archive/media/highlight-events';
 import { lookAt } from '@archive/media/highlight-look';
-import { albumOfLinks, albumTitles, highlightCandidates, highlightPeople, pathsLabelled } from '@archive/media/highlights';
+import { albumTitles, highlightCandidates, highlightPeople, pathsLabelled } from '@archive/media/highlights';
+import { type Asked, type HighlightsRecipe, makeHighlights, openHighlights, stateOf, updateHighlights } from '@archive/media/highlights-album';
 import { ACCESS_CHOICES } from '@archive/media/new-album';
+import { NODE_TYPE_ALBUM } from '@archive/media/types';
+import { ALBUMS_ROOT } from '@archive/paths';
 import { stagingRoots } from '@archive/staging/paths';
 import { resolveSubject } from '@archive/subjects';
 
@@ -42,29 +48,96 @@ const answerOf = async <T>(cmd: Command, command: string): Promise<T> => {
   return JSON.parse(ran.stdout) as T;
 };
 
+type Subject = { path: string; id: NodeId };
+
+/** Where the people or cameras `ids` are now. */
+const subjectsAt = async (cmd: Command, flag: string, ids: NodeId[]): Promise<Subject[]> => {
+  const paths = await cmd.sys.vfs.resolveIdPaths(cmd.access, ids);
+  return ids.map((id) => {
+    const path = paths.get(id)?.[0];
+    if (!path) throw new Error(`what --${flag} named when the album was made is gone: give --${flag} again`);
+    return { path, id };
+  });
+};
+
+/** What `--exclude` or `--include` names, with the album or picture when it is one's path, or an album's slug. */
+const askedOf = (cmd: Command, names: unknown): Promise<Asked[]> =>
+  Promise.all(
+    (names as string[] ?? []).map((name) => String(name).trim()).filter((name) => name !== '').map(async (name) => {
+      const node = await cmd.sys.vfs.get(cmd.access, name.startsWith('/') ? name : `${ALBUMS_ROOT}/${name}`).catch(() => undefined);
+      return { name, ...(node && (name.startsWith('/') || node.type === NODE_TYPE_ALBUM) ? { node: node.id } : {}) };
+    }),
+  );
+
+const isSameAsked = (a: Asked, b: Asked): boolean => a.name.toLowerCase() === b.name.toLowerCase() || (a.node !== undefined && a.node === b.node);
+
+/** `kept` with `given` added, but for those that are in `given` already or that `against`, the opposite option, names now. */
+const withAsked = (kept: Asked[], given: Asked[], against: Asked[]): Asked[] => [
+  ...kept.filter((each) => ![...given, ...against].some((other) => isSameAsked(each, other))),
+  ...given,
+];
+
+/** The names to know the events of `asked` by: the path of an album or picture as it is now, and what was typed unless that was a path it no longer has. */
+const namesOf = async (cmd: Command, asked: Asked[]): Promise<string[]> => {
+  const paths = await cmd.sys.vfs.resolveIdPaths(cmd.access, asked.flatMap((each) => each.node ?? []));
+  return asked.flatMap(({ name, node }) => {
+    const at = (node && paths.get(node)) || [];
+    if (at.length === 0 || at.includes(name)) return [name];
+    return name.startsWith('/') ? [at[0]] : [name, at[0]];
+  });
+};
+
 const highlights = async (cmd: Command): CmdReturn => {
   const unknown: string[] = [];
   const flags = parseArgs(cmd.args, {
     boolean: ['album', 'staging', 'events'],
-    string: ['owner', 'camera', 'not-camera', 'exclude', 'include', 'count', 'name', 'access'],
+    string: ['owner', 'camera', 'not-camera', 'exclude', 'include', 'count', 'name', 'access', 'update'],
     collect: ['owner', 'camera', 'not-camera', 'exclude', 'include'],
     unknown: collectUnknownFlags(unknown),
   });
   if (await reportUnknownFlags(cmd, unknown)) return 1;
 
   try {
-    const period = String(flags._[0] ?? systemDay().slice(0, 4));
+    const updating = flags.update !== undefined;
+    if (updating && flags.album) throw new Error('--album makes a new album, and --update chooses for the one named: give one of them');
+    if (updating && flags._.length > 0) throw new Error('an album keeps the period it was made for: --update takes none');
+    if (!flags.album && (flags.name !== undefined || flags.access !== undefined)) throw new Error('--name and --access are for --album');
+    const target = updating ? await openHighlights(cmd, String(flags.update)) : undefined;
+    const made = target?.record;
+
+    const period = made?.period ?? String(flags._[0] ?? systemDay().slice(0, 4));
     const days = daysOf(period);
     if (!days || flags._.length > 1) throw new Error('expected one period, as YYYY, YYYY-MM or YYYY-MM-DD');
-    const count = Number(flags.count ?? DEFAULT_COUNTS[period.length]);
+    const count = Number(flags.count ?? made?.count ?? DEFAULT_COUNTS[period.length]);
     if (!Number.isInteger(count) || count < 1 || count > MAX_COUNT) throw new Error(`--count must be a whole number from 1 to ${MAX_COUNT}`);
-    if (!flags.album && (flags.name !== undefined || flags.access !== undefined)) throw new Error('--name and --access are for --album');
 
-    const subjects = (kind: 'person' | 'camera', refs: unknown) => Promise.all((refs as string[] ?? []).map((ref) => resolveSubject(cmd, kind, ref)));
-    const [owners, cameras, notCameras] = await Promise.all([subjects('person', flags.owner), subjects('camera', flags.camera), subjects('camera', flags['not-camera'])]);
+    const subjects = (kind: 'person' | 'camera', flag: string, refs: unknown, kept: NodeId[] = []): Promise<Subject[]> =>
+      refs === undefined || (refs as string[]).length === 0 ? subjectsAt(cmd, flag, kept) : Promise.all((refs as string[]).map((ref) => resolveSubject(cmd, kind, ref)));
+    const [owners, cameras, notCameras, excluded, included] = await Promise.all([
+      subjects('person', 'owner', flags.owner, made?.owners),
+      subjects('camera', 'camera', flags.camera, made?.cameras),
+      subjects('camera', 'not-camera', flags['not-camera'], made?.notCameras),
+      askedOf(cmd, flags.exclude),
+      askedOf(cmd, flags.include),
+    ]);
+    // The staging area of who made the album is theirs to choose from, and nobody else's.
+    const mine = !made || made.uid === cmd.access.uid;
+    const recipe: HighlightsRecipe = {
+      period,
+      owners: owners.map((owner) => owner.id),
+      cameras: cameras.map((camera) => camera.id),
+      notCameras: notCameras.map((camera) => camera.id),
+      staging: made?.staging === true || (mine && flags.staging),
+      exclude: withAsked(made?.exclude ?? [], excluded, included),
+      include: withAsked(made?.include ?? [], included, excluded),
+      count,
+    };
+    const [exclude, include] = await Promise.all([namesOf(cmd, recipe.exclude), namesOf(cmd, recipe.include)]);
+    const fromStaging = flags.staging || (mine && recipe.staging);
     const { HOME: home } = cmd.env;
-    if (flags.staging && (!home || home === '/')) throw new Error('--staging: no home directory (log in first)');
-    const staging = flags.staging ? stagingRoots(basename(home!)).stagingPath : undefined;
+    if (fromStaging && (!home || home === '/')) throw new Error('--staging: no home directory (log in first)');
+    const staging = fromStaging ? stagingRoots(basename(home!)).stagingPath : undefined;
+    const state = target && await stateOf(cmd, target, staging);
     // Someone not signed in has no home, and no stars.
     const stars = await answerOf<StarEntry[]>(cmd, 'star list').catch(() => []);
     const { candidates, left } = await highlightCandidates(cmd, {
@@ -75,7 +148,10 @@ const highlights = async (cmd: Command): CmdReturn => {
       ...(staging ? { staging } : {}),
       stars: new Set(stars.map((star) => star.target)),
     });
-    const [exclude, include] = [flags.exclude, flags.include].map((asked) => (asked as string[] ?? []).map(String).filter((name) => name.trim() !== ''));
+    for (const item of candidates) {
+      if (state?.added.has(item.id) || state?.cover === item.id) item.held = true;
+      else if (state?.removed.has(item.id)) item.removed = true;
+    }
     const asked = new Set([...exclude, ...include].map((name) => name.toLowerCase()));
     const [people, titles, labelled] = await Promise.all([
       highlightPeople(cmd, candidates, owners.map((owner) => owner.id)),
@@ -88,13 +164,25 @@ const highlights = async (cmd: Command): CmdReturn => {
     try {
       looks = await lookAt(cmd, all.flatMap((event) => event.shown.map((item) => item.id)));
     } catch (error) {
+      // Without it the choice would be a poorer one than the album has.
+      if (made?.looked) throw new Error(`the pictures cannot be looked at now, so the album is left as it is: ${error instanceof Error ? error.message : String(error)}`);
       looked = false;
       await cmd.writeError(`highlights: chosen without looking at the pictures: ${error instanceof Error ? error.message : String(error)}\n`);
     }
     const { events: wanted, left: leftOccasions } = withoutSad(all, looks, { exclude, include, labelled });
-    const { picked, events } = pickHighlights(wanted, looks, people, count);
+    // The count is of the whole album: what stays in it whatever is chosen takes its room.
+    const coverStays = wanted.some((event) => event.items.some((item) => item.id === state?.cover));
+    const room = state ? Math.max(0, count - state.added.size - state.unseen.size - (coverStays ? 1 : 0)) : count;
+    const { picked, events } = pickHighlights(wanted, looks, people, room);
+    const pictures = picked.filter((item) => !state?.added.has(item.id)).map((item) => ({ id: item.id, path: item.media.path }));
 
     let album: string | undefined;
+    let updated: HighlightsAnswer['updated'];
+    if (target && state) {
+      if (picked.length === 0 && room > 0) throw new Error(`nothing to choose from in ${period}, so the album is left as it is`);
+      updated = await updateHighlights(cmd, target, state, staging, pictures, recipe, { looked, events });
+      album = target.path;
+    }
     if (flags.album) {
       if (picked.length === 0) {
         throw new Error(
@@ -102,15 +190,31 @@ const highlights = async (cmd: Command): CmdReturn => {
         );
       }
       const name = String(flags.name ?? '').trim() || `Highlights ${period}`;
-      album = await albumOfLinks(cmd, name, picked.map((item) => item.media.path), flags.access === undefined ? undefined : String(flags.access));
+      album = await makeHighlights(cmd, name, flags.access === undefined ? undefined : String(flags.access), pictures, recipe, { looked, events });
     }
 
     if (cmd.json) {
       const items = picked.map((item) => ({ ...item.media, ...(item.starred ? { starred: true as const } : {}), ...(item.staged ? { staged: true as const } : {}) }));
-      await cmd.writeJSON({ ...days, candidates: candidates.length, left, leftOccasions, looked, events, items, ...(album ? { album } : {}) } satisfies HighlightsAnswer);
+      await cmd.writeJSON(
+        {
+          ...days,
+          candidates: candidates.length,
+          left,
+          leftOccasions,
+          looked,
+          events,
+          items,
+          ...(album ? { album } : {}),
+          ...(updated ? { updated } : {}),
+        } satisfies HighlightsAnswer,
+      );
       return 0;
     }
-    if (album) await cmd.writeLn(`Made ${album} of ${picked.length} highlights, chosen from ${candidates.length}`);
+    if (updated) {
+      await cmd.writeLn(
+        `Chose again for ${album}: ${updated.linked} put in and ${updated.unlinked} taken out. ${updated.added} added by hand stay, and ${updated.removed} removed by hand stay out`,
+      );
+    } else if (album) await cmd.writeLn(`Made ${album} of ${picked.length} highlights, chosen from ${candidates.length}`);
     else if (flags.events) {
       for (const event of events) {
         await cmd.writeLn(`${String(event.score).padStart(3)}  ${event.from}  ${event.kind.padEnd(8)}  ${event.paths.length}/${event.of}  ${event.title}`);
@@ -151,12 +255,20 @@ highlights.spec = {
     {
       name: 'exclude',
       type: 'string' as const,
-      description: "leave out an event: an album's path or slug, words of a title, a label, or a date (repeatable). Funerals and the like are left out by themselves",
+      description:
+        "leave out an event: an album's path or slug, the path of a picture in it, words of a title, a label, or a date (repeatable). Funerals and the like are left out by themselves",
     },
     { name: 'include', type: 'string' as const, description: 'keep an event that would be left out as a funeral or the like, named as for --exclude (repeatable)' },
     { name: 'events', type: 'bool' as const, description: 'list the events chosen, with their scores, instead of the pictures' },
     { name: 'count', type: 'number' as const, description: `how many to choose at most (default 90 of a year, 30 of a month, 12 of a day; at most ${MAX_COUNT})` },
     { name: 'album', writes: true, type: 'bool' as const, description: 'make a new album that links what was chosen' },
+    {
+      name: 'update',
+      writes: true,
+      type: 'string' as const,
+      description:
+        'choose again for an album --album made, by its path or slug: as it was made, but for the options given here. --exclude and --include add to those it has. What was added to or removed from the album by hand stays so, and --count is of the whole album',
+    },
     { name: 'name', type: 'string' as const, description: "the album's name (default: Highlights and the period)" },
     { name: 'access', type: 'string' as const, description: `who has access to the album (${ACCESS_CHOICES.join(', ')}; default: as your new albums are)` },
   ],
@@ -165,10 +277,11 @@ highlights.spec = {
     'highlights 2025 --owner Anna_Andersson --owner Bo_Andersson --album',
     'highlights --staging --album',
     'highlights 2025 --events --exclude 2025-01-01',
+    'highlights --update Highlights_2025 --exclude 2025-08',
     "highlights 2025-07 --camera Sailboat_Camera --count 40 --album --name 'Juli'",
   ],
   returns:
-    'HighlightsAnswer: the first and last day, how many there were to choose from, how many were left out for their camera, the events left out and those shown with their scores, what was chosen, oldest first, and the album made of it.',
+    'HighlightsAnswer: the first and last day, how many there were to choose from, how many were left out for their camera, the events left out and those shown with their scores, what was chosen, oldest first, and the album made of it or chosen for again, with what changed in it.',
 };
 
 export default highlights;

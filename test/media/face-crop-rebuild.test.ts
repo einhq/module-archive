@@ -27,6 +27,7 @@ const fakeCommand = (url: string, synced: string[], updated: Record<string, unkn
     sys: {
       vfs: {
         stat: (_a: unknown, path: string) => Promise.resolve({ path: `/host${path}` }),
+        holdForWriting: (_a: unknown, path: string) => Promise.resolve({ path: `/host${path}`, release: () => Promise.resolve() }),
         get: () => Promise.resolve({ attrs: { sha256: SHA256 } }),
         // No settings files.
         open: () => Promise.reject(new NodeNotFoundError('stub')),

@@ -627,6 +627,8 @@ type Namer = {
    */
   areaFor: (items: PlanItem[]) => string | undefined;
   home: (day: string) => AutoAlbumHome | undefined;
+  /** Home when the first dated of a run of items was taken; none when no item has a date. */
+  homeOf: (items: PlanItem[]) => AutoAlbumHome | undefined;
 };
 
 /**
@@ -651,6 +653,10 @@ const readLinkedLocations = async (vfs: Vfs, media: ScopeMedia, owner: OwnerCont
 
 const namer = (media: ScopeMedia, owner: OwnerContext, homes: Map<string, AutoAlbumHome>, byPath: Map<string, LocationPoint | { path: string; name: string }>): Namer => {
   const home = (day: string) => homes.get(day.slice(0, 4));
+  const homeOf: Namer['homeOf'] = (items) => {
+    const first = items.find((item) => item.precision !== 'none');
+    return first && home(dayOf(first));
+  };
   const locationFor: Namer['locationFor'] = (items) => {
     const linked = majority(items.flatMap((item) => media.locationOf.get(item.id) ?? []));
     if (linked && linked.share >= MAJORITY) {
@@ -681,7 +687,7 @@ const namer = (media: ScopeMedia, owner: OwnerContext, homes: Map<string, AutoAl
   };
   const atPlace: Namer['atPlace'] = (items) => {
     const location = locationFor(items);
-    const where = home(dayOf(items[0]));
+    const where = homeOf(items);
     if (location) {
       if (!where) return true;
       if (where.location === location.path) return false;
@@ -690,7 +696,7 @@ const namer = (media: ScopeMedia, owner: OwnerContext, homes: Map<string, AutoAl
     return geocodeFor(items).poi !== undefined;
   };
   const areaFor: Namer['areaFor'] = (items) => {
-    const where = home(dayOf(items[0]));
+    const where = homeOf(items);
     if (!where?.area) return undefined;
     const located = items.filter((item) => media.positionOf.has(item.id));
     const vote = majority(located.flatMap((item) => areaOf(media, item) ?? []));
@@ -700,7 +706,7 @@ const namer = (media: ScopeMedia, owner: OwnerContext, homes: Map<string, AutoAl
     if (inArea.length < MAJORITY * located.length || !at) return undefined;
     return haversineMeters(at.lat, at.lng, where.lat, where.lng) >= PLACE_FROM_HOME_M ? vote.value : undefined;
   };
-  return { locationFor, geocodeFor, atPlace, areaFor, home };
+  return { locationFor, geocodeFor, atPlace, areaFor, home, homeOf };
 };
 
 /** Whether someone is a guest: outside the household, and in at most a small share of the library's faces. */
@@ -719,7 +725,7 @@ const nameOf = (group: PlannedGroup, owner: OwnerContext, library: LibraryInputs
   const when = formatDates(group.items.flatMap((item) => item.takenAt ?? []));
   const found = names.locationFor(group.items);
   // Home is where most days happen: naming it says nothing a date does not.
-  const located = found && isHome(names.home(dayOf(group.items[0])), found) ? undefined : found;
+  const located = found && isHome(names.homeOf(group.items), found) ? undefined : found;
   const away = group.cluster?.away === true;
   const code = names.geocodeFor(group.items);
   const where = located?.name ?? code.poi ?? (away ? code.city ?? code.country : names.areaFor(group.items));
@@ -835,8 +841,11 @@ const slugBase = (group: PlannedGroup, folders: ReadonlyMap<string, PlanFolder>)
       return segment(`undated-${folderName(group.folderId)}${suffix}`);
     case 'seed':
       return segment(`seed-${group.seed?.label ?? folderName(group.folderId)}`);
-    default:
-      return dayOf(group.items.toSorted(compareItems)[0]);
+    default: {
+      // A person may have moved photos without a date into it, and its dated ones may have left since.
+      const [first] = group.items.filter((item) => item.precision !== 'none').toSorted(compareItems);
+      return first ? dayOf(first) : 'undated';
+    }
   }
 };
 

@@ -57,7 +57,7 @@ Deno.test({
     image: string,
     name: string,
     vector: number[],
-    opts: { confidence?: number; size?: number; sizeY?: number } = {},
+    opts: { confidence?: number; size?: number; sizeY?: number; profile?: boolean } = {},
   ) => {
     const fileId = (await vfs.get(ADMIN_ACCESS, image)).id;
     const path = `${image}/regions/${name}`;
@@ -65,7 +65,7 @@ Deno.test({
     await vfs.create(ADMIN_ACCESS, 'media-region', `${image}/regions`, name, {
       attrs: { fileId, confidence: opts.confidence ?? 0.99, detectedBy: 'retinaface-r34+transface', faceBox: { x: 0, y: 0, width: side, height: opts.sizeY ?? side } },
     });
-    await vfs.create(ADMIN_ACCESS, 'embedding', path, 'embedding', { attrs: { embeddingType: 'face_transface', capacity: DIM } });
+    await vfs.create(ADMIN_ACCESS, 'embedding', path, 'embedding', { attrs: { embeddingType: opts.profile ? 'face_transface_profile' : 'face_transface', capacity: DIM } });
     const h = await vfs.open(ADMIN_ACCESS, `${path}/embedding`, { mode: 'w' });
     try {
       await h.write(new TextEncoder().encode(JSON.stringify(vector)));
@@ -328,6 +328,46 @@ Deno.test({
       assertEquals((await client.execJson<Rematch>('face-rematch --apply')).joined, 0);
     });
 
+    await t.step('a fainter likeness joins a person near in time, or by the setting, which face-rematch follows', async () => {
+      const unit = (v: number[]) => v.map((x) => x / Math.sqrt(DIM));
+      const IDA = unit(Array.from({ length: DIM }, (_, i) => (i % 8 < 2 || i % 8 > 5 ? 1 : -1)));
+      const other = unit(Array.from({ length: DIM }, (_, i) => ((i % 8 < 4) === (i % 2 === 0) ? 1 : -1)));
+      const faint = IDA.map((v, i) => 0.48 * v + Math.sqrt(1 - 0.48 ** 2) * other[i]);
+      const dated = async (image: string, takenAt: string, vector: number[]) => {
+        await makeImage(image);
+        await vfs.update(ADMIN_ACCESS, image, { attrs: { takenAt } });
+        return await addFace(image, 'face-0', vector);
+      };
+      await client.exec(`person-create ${PEOPLE_ROOT}/ida --name Ida`);
+      const ida = await vfs.get(ADMIN_ACCESS, `${PEOPLE_ROOT}/ida`);
+      for (const n of [1, 2]) {
+        const face = await dated(`/img/ida-${n}.jpg`, `2015-0${n}-01`, IDA);
+        await vfs.update(ADMIN_ACCESS, face, { attrs: { personId: ida.id, personSource: 'human' } });
+      }
+
+      const late = await dated('/img/ida-late.jpg', '2022-06-01', faint);
+      await client.exec('assign-faces --no-create /img/ida-late.jpg');
+      assertEquals((await attrsOf(late)).personId ?? null, null, 'seven years later it is too faint');
+      assertEquals((await client.execJson<{ joined: number }>('face-rematch')).joined, 0);
+      assertEquals((await client.execJson<{ joined: number }>('CFG_FACE_VOTE_THRESHOLD=0.45 face-rematch')).joined, 1);
+
+      const soon = await dated('/img/ida-soon.jpg', '2016-06-01', faint);
+      await client.exec('assign-faces --no-create /img/ida-soon.jpg');
+      assertEquals((await attrsOf(soon)).personId, ida.id);
+
+      // Somebody else's face is as near, in a photo too old to vote: too faint to tell them apart.
+      await client.exec(`person-create ${PEOPLE_ROOT}/ida-sister --name Iris`);
+      const iris = await vfs.get(ADMIN_ACCESS, `${PEOPLE_ROOT}/ida-sister`);
+      const third = unit(Array.from({ length: DIM }, (_, i) => ((i % 16 < 8) === (i % 2 === 0) ? 1 : -1)));
+      const alike = faint.map((v, i) => 0.48 * v + Math.sqrt(1 - 0.48 ** 2) * third[i]);
+      const hers = await dated('/img/iris.jpg', '2005-01-01', alike);
+      await vfs.update(ADMIN_ACCESS, hers, { attrs: { personId: iris.id, personSource: 'human' } });
+      const either = await dated('/img/ida-either.jpg', '2016-07-01', faint);
+      await vfs.update(ADMIN_ACCESS, soon, { attrs: { personId: null, personSource: null } });
+      await client.exec('assign-faces --no-create /img/ida-either.jpg');
+      assertEquals((await attrsOf(either)).personId ?? null, null);
+    });
+
     await t.step('--reassign leaves a face that no longer wins its person unidentified', async () => {
       // A face an older run put on Anna that looks like nobody: it loses her and starts nobody.
       await makeImage('/img/re-1.jpg');
@@ -543,6 +583,28 @@ Deno.test({
       assertEquals((await attrsOf(early)).personId !== doraId, true);
       await client.execJson(`person-detach --before-birth --to ${doraPath} ${early}`);
       assertEquals((await attrsOf(early)).personId, doraId);
+    });
+
+    await t.step('a profile joins a person, starts none, and nobody joins through it', async () => {
+      // Orthogonal to everybody else's direction.
+      const turned = (seed: number) => Array.from({ length: DIM }, (_, i) => (i < BLOCK ? (i % 2 === 0 ? 1 : -1) * (i === seed ? 1.02 : 1) : 0));
+      const people = (await unknownPeople()).length;
+      await makeImage('/img/profile-1.jpg');
+      const alone = await addFace('/img/profile-1.jpg', 'face-0', turned(0), { profile: true });
+      const first = await client.execJson<Summary>('assign-faces /img/profile-1.jpg');
+      assertEquals([first.attached, first.created, first.results[0].reason], [0, 0, 'skipped-gate']);
+      assertEquals((await unknownPeople()).length, people);
+
+      // Somebody is on the profile now, and a face just like it still starts a person of its own.
+      await vfs.update(ADMIN_ACCESS, alone, { attrs: { personId: 'somebody', personSource: 'manual' } });
+      await makeImage('/img/profile-2.jpg');
+      const frontal = await addFace('/img/profile-2.jpg', 'face-0', turned(1));
+      assertEquals((await client.execJson<Summary>('assign-faces /img/profile-2.jpg')).created, 1);
+
+      await makeImage('/img/profile-3.jpg');
+      const joins = await addFace('/img/profile-3.jpg', 'face-0', turned(2), { profile: true });
+      assertEquals((await client.execJson<Summary>('assign-faces /img/profile-3.jpg')).attached, 1);
+      assertEquals((await attrsOf(joins)).personId, (await attrsOf(frontal)).personId);
     });
 
     await t.step('a face joins nobody through a face left with somebody who is gone', async () => {

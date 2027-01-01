@@ -1,9 +1,9 @@
 {
   "name": "archive",
-  "version": "0.22.29",
+  "version": "0.22.30",
   "description": "The archive: people and their family tree, locations and the trips devices make, cameras, photos, videos and documents, and finding things among them",
   "license": "MIT",
-  "coreApi": "^0.16.86",
+  "coreApi": "^0.16.94",
   "exports": {
     "./labels/api": "./lib/labels/api.ts",
     "./location/api": "./lib/location/api.ts",
@@ -30,7 +30,7 @@
   },
   "dependencies": {
     "ems": "^0.15.7",
-    "media": "^0.5.7"
+    "media": "^0.5.11"
   },
   "optionalServices": {
     "nominatim": "Looks up the street addresses of pictures taken in one region on this machine, as fast as it answers; the public server takes four a minute."
@@ -80,11 +80,13 @@
     "@archive/media/face-pose": "./lib/media/face-pose.ts",
     "@archive/media/face-quality": "./lib/media/face-quality.ts",
     "@archive/media/face-redetect": "./lib/media/face-redetect.ts",
+    "@archive/media/face-time": "./lib/media/face-time.ts",
     "@archive/media/face-subcluster": "./lib/media/face-subcluster.ts",
     "@archive/media/free-name": "./lib/media/free-name.ts",
     "@archive/media/highlight-events": "./lib/media/highlight-events.ts",
     "@archive/media/highlight-look": "./lib/media/highlight-look.ts",
     "@archive/media/highlights": "./lib/media/highlights.ts",
+    "@archive/media/highlights-album": "./lib/media/highlights-album.ts",
     "@archive/media/media-stacks": "./lib/media/media-stacks.ts",
     "@archive/media/merge-duplicates": "./lib/media/merge-duplicates.ts",
     "@archive/media/name-quality": "./lib/media/name-quality.ts",
@@ -157,8 +159,10 @@
     "@archive/staging/organizer": "./lib/staging/organizer.ts",
     "@archive/staging/ownership": "./lib/staging/ownership.ts",
     "@archive/staging/phone": "./lib/staging/phone.ts",
+    "@archive/staging/phone-repair": "./lib/staging/phone-repair.ts",
     "@archive/staging/reject": "./lib/staging/reject.ts",
     "@archive/staging/replace": "./lib/staging/replace.ts",
+    "@archive/staging/resent": "./lib/staging/resent.ts",
     "@archive/staging/rows": "./lib/staging/rows.ts",
     "@archive/staging/scoring": "./lib/staging/scoring.ts",
     "@archive/staging/server-records": "./lib/staging/server-records.ts",
@@ -233,7 +237,7 @@
         "type": "number",
         "default": "80",
         "label": "Maximum head turn (degrees)",
-        "description": "How far a head may be turned away from the camera, estimated from the eyes, nose and mouth, and still be kept as a face. Full profiles beyond this match the wrong person far more often.",
+        "description": "How far a head may be turned away from the camera, estimated from the eyes, nose and mouth, and still help decide who other faces are. A profile beyond this is found and can be named like any other face, but is not compared with others, since it looks like the wrong person far more often.",
         "group": "Faces"
       },
       {
@@ -284,7 +288,7 @@
         "type": "number",
         "default": "0.51",
         "label": "Face neighbour similarity",
-        "description": "How similar a known face must be to count as a vote for its person. Faces less alike than this are ignored when deciding who an unknown face is.",
+        "description": "How similar a known face must be to count as a vote for its person. Faces less alike than this are ignored when deciding who an unknown face is; in photos taken at most two years apart, a face may be 0.06 less alike.",
         "group": "Faces"
       },
       {
@@ -560,15 +564,21 @@
       "after": ["media/deinterlace"]
     },
     {
-      "id": "face-rematch",
-      "description": "Puts faces archive up to 0.22.21 left without a name back on the people they are",
+      "id": "face-rematch-dates",
+      "description": "Puts faces archive up to 0.22.29 left without a name, children's most, back on the people they are",
       "command": "face-rematch --apply"
+    },
+    {
+      "id": "face-profiles",
+      "description": "Looks through photos once more, some thousands at a time while no other media work waits, for the faces in profile that archive up to 0.22.29 left out",
+      "command": "face-profiles-repair --apply",
+      "everyDays": 7
     },
     {
       "id": "person-prune",
       "description": "Takes away the unidentified people that archive up to 0.22.19 started from a blurred face",
       "command": "person-prune --apply",
-      "after": ["archive/face-rematch"]
+      "after": ["archive/face-rematch-dates"]
     },
     {
       "id": "stack-links",
@@ -605,7 +615,33 @@
     {
       "id": "camera-covers",
       "description": "Gives the cameras an import left without a cover their newest picture",
-      "command": "camera-cover --all"
+      "command": "camera-cover --all",
+      "after": [
+        "archive/covers"
+      ]
+    },
+    {
+      "id": "covers",
+      "description": "Points the covers that importer up to 0.17.2 left at a picture's old place at the picture in its album's files/, and removes those whose picture is gone",
+      "command": "cover-repair --apply",
+      "everyDays": 7
+    },
+    {
+      "id": "face-tracks",
+      "description": "Moves the paths of faces in videos, which archive up to 0.22.29 kept among the originals, into the database",
+      "command": "face-track-repair --apply",
+      "everyDays": 7
+    },
+    {
+      "id": "face-crops",
+      "description": "Cuts the face crops of animations and TIFFs again, which a media service up to 0.6.15 cut from the last frame or page",
+      "command": "face-crops-repair --apply",
+      "everyDays": 7
+    },
+    {
+      "id": "phone-categories",
+      "description": "Has the staging categories phones already send to take away photos a phone sends again, which archive up to 0.22.29 kept",
+      "command": "phone-category-repair --apply"
     }
   ],
   "indexes": [
@@ -796,6 +832,13 @@
       "using": "statistics"
     },
     {
+      "name": "staging_resent",
+      "on": [
+        "resent.at"
+      ],
+      "partial": "resent.at"
+    },
+    {
       "name": "staging_journal",
       "on": [
         "stagingJournal.inbox",
@@ -837,6 +880,7 @@
       "/explore/years": "ui/pages/explore-years.tsx",
       "/family": "ui/people/pages/family.tsx",
       "/favourites": "ui/pages/favourites.tsx",
+      "/highlights": "ui/media/pages/highlights.tsx",
       "/map": "ui/pages/map.tsx",
       "/map/pins": "ui/location/pages/map-pins.tsx",
       "/media": "ui/pages/media.tsx",

@@ -7,7 +7,8 @@
  * re-pointed by id and marked personSource=manual, so no later automatic pass
  * undoes the decision. Faces on photos taken before the destination was born
  * stay on the source, which is then kept, unless --before-birth says they are
- * that person all the same (ein/core#1587).
+ * that person all the same (ein/core#1587). A source with something the
+ * destination cannot take is refused, unless --force says to drop it.
  *
  * The last argument is the destination and every earlier one is a source, so
  * `person-merge a b` still means what it always did. Several sources are merged
@@ -18,6 +19,8 @@
 import type { CmdReturn, Command } from '@ein/client';
 import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
 import { mergePersons, type MergeReport, personPathOf } from '@archive/people/person';
+
+const count = (n: number, what: string): string => `${n} ${what}${n === 1 ? '' : 's'}`;
 
 const personMerge = async (cmd: Command): CmdReturn => {
   const unknown: string[] = [];
@@ -67,6 +70,9 @@ const personMerge = async (cmd: Command): CmdReturn => {
     links: sum((r) => r.links),
     sources: sum((r) => r.sources),
     files: sum((r) => r.files),
+    homes: sum((r) => r.homes),
+    measurements: sum((r) => r.measurements),
+    comments: sum((r) => r.comments),
     conflicts: sum((r) => r.conflicts),
     beforeBirth: sum((r) => r.beforeBirth.length),
   };
@@ -84,14 +90,22 @@ const personMerge = async (cmd: Command): CmdReturn => {
   }
 
   for (const report of merged) {
+    const moved = [
+      count(report.faces, 'face'),
+      count(report.voices, 'voice'),
+      count(report.events, 'event'),
+      count(report.relations, 'relation'),
+      count(report.links, 'link'),
+      count(report.sources, 'source'),
+      count(report.files, 'file'),
+      // What few people have is named only when there is some.
+      ...(report.homes ? [count(report.homes, 'home')] : []),
+      ...(report.measurements ? [`${report.measurements} measurement series`] : []),
+      ...(report.comments ? [count(report.comments, 'comment')] : []),
+      ...(report.cover ? ['the cover'] : []),
+    ];
     await cmd.writeLn(
-      `${report.src} -> ${report.dst}: ${report.faces} face${report.faces === 1 ? '' : 's'}, ` +
-        `${report.voices} voice${report.voices === 1 ? '' : 's'}, ` +
-        `${report.events} event${report.events === 1 ? '' : 's'}, ${report.relations} relation${report.relations === 1 ? '' : 's'}, ` +
-        `${report.links} link${report.links === 1 ? '' : 's'}, ${report.sources} source${report.sources === 1 ? '' : 's'}, ${report.files} file${
-          report.files === 1 ? '' : 's'
-        }` +
-        (report.dryRun ? ' (dry run)' : report.deleted ? ', source removed' : ', source kept'),
+      `${report.src} -> ${report.dst}: ${moved.join(', ')}` + (report.dryRun ? ' (dry run)' : report.deleted ? ', source removed' : ', source kept'),
     );
     if (report.beforeBirth.length > 0) {
       await cmd.writeLn(
@@ -103,13 +117,18 @@ const personMerge = async (cmd: Command): CmdReturn => {
     if (report.conflicts > 0) {
       await cmd.writeLn(`  ${report.conflicts} image(s) now show the surviving person twice — review them`);
     }
+    if (report.linksLeft > 0) {
+      await cmd.writeLn(
+        `  ${report.linksLeft} of the links, faces and voices could not be changed and still name${report.linksLeft === 1 ? 's' : ''} ${report.src}`,
+      );
+    }
     if (report.skippedChildren.length > 0) {
-      await cmd.writeLn(`  dropped with the source: ${report.skippedChildren.join(', ')}`);
+      await cmd.writeLn(`  ${report.beforeBirth.length > 0 ? 'left on' : 'dropped with'} the source: ${report.skippedChildren.join(', ')}`);
     }
   }
   if (merged.length > 1) {
     await cmd.writeLn(
-      `${merged.length} merged into ${dst}: ${totals.faces} faces, ${totals.events} events, ${totals.relations} relations, ${totals.links} links, ${totals.sources} sources, ${totals.files} files`,
+      `${merged.length} merged into ${dst}: ${totals.faces} faces, ${totals.events} events, ${totals.relations} relations, ${totals.links} links, ${totals.sources} sources, ${totals.files} files, ${totals.homes} homes, ${totals.measurements} measurement series, ${totals.comments} comments`,
     );
   }
   for (const failure of failed) {
@@ -121,15 +140,25 @@ const personMerge = async (cmd: Command): CmdReturn => {
 personMerge.spec = {
   name: 'person-merge',
   effect: 'write' as const,
-  description: 'Merge people into another (faces, events, relations, files and links to them move; the sources are removed)',
+  description: 'Merge people into another (faces, voices, events, relations, homes, measurements, comments, files and links to them move; the sources are removed)',
   args: [
     { name: 'src...', type: 'path' as const, description: 'people to merge away' },
     { name: 'dst', type: 'path' as const, description: 'person to keep' },
   ],
   flags: [
     { name: 'dry-run', dryRun: true, type: 'bool' as const, description: 'report what would move without changing anything' },
-    { name: 'force', type: 'bool' as const, description: 'merge even if a source has children this cannot move' },
-    { name: 'before-birth', type: 'bool' as const, description: 'move faces from photos taken before the destination was born too; without it they stay on the source' },
+    {
+      name: 'force',
+      type: 'bool' as const,
+      description:
+        'merge even if a source has what the destination cannot take (children this cannot move, a home it has with other dates, a folder you may not write in), which goes with the source',
+    },
+    {
+      name: 'before-birth',
+      type: 'bool' as const,
+      description:
+        'move faces from photos taken before the destination was born too; without it they stay on the source, and one in a trash or out of your reach is left without a person',
+    },
     { name: 'verbose', type: 'bool' as const, description: 'print detail' },
   ],
   examples: [

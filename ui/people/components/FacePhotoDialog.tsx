@@ -157,7 +157,7 @@ function FaceBoxes({ imageRef, filePath, marked }: { imageRef: RefObject<HTMLIma
   if (!rect || detailsPath !== filePath || !details) return null;
   return (
     <Box style={{ position: 'absolute', ...rect, pointerEvents: 'none', overflow: 'hidden' }}>
-      {details.faces.map((face) => {
+      {details.faces.filter((face) => !face.unclear || face.facePath === marked).map((face) => {
         const active = face.facePath === marked;
         return (
           <Box

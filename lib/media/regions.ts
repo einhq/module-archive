@@ -14,7 +14,9 @@
  * (`@archive/media/face-quality`). Human-drawn and imported boxes are `manual-<n>` and never have one.
  * A `face-<n>` region can lose its embedding — a human moved the box, so the vector no longer
  * describes it, or the migration found the face too poor to vote — and keeps its person without
- * voting. Only the detector's kind is reproducible, which is why "delete the faces and start
+ * voting. A face turned to a profile has its vector under the same name as another type
+ * (`FACE_PROFILE_EMBEDDING_TYPE`), which nothing searches: recognition may say who it is, and it
+ * never votes. Only the detector's kind is reproducible, which is why "delete the faces and start
  * over" has to tell the two names apart.
  */
 
@@ -47,6 +49,19 @@ export const FACE_MODEL = 'retinaface-r34+transface';
  * recognition searches only this one.
  */
 export const FACE_EMBEDDING_TYPE = 'face_transface';
+
+/**
+ * `embeddingType` of the same recogniser's vector of a face turned to a profile
+ * (@archive/media/face-quality). Apart from the others because a search is within one type: beyond
+ * that turn a vector is near strangers' too often to say who another face is.
+ */
+export const FACE_PROFILE_EMBEDDING_TYPE = 'face_transface_profile';
+
+/**
+ * File attr, true once a detection that stores profiles has looked at the file. Archive up to
+ * 0.22.29 left profiles out; `face-profiles-repair` has those photos looked through for them.
+ */
+export const FACES_PROFILES_ATTR = 'facesProfiles';
 
 /** File attr of a video: the EMS release that answered when its faces were detected (`apiAtLeast` in `@ems/client`). */
 export const FACES_EMS_ATTR = 'facesEms';

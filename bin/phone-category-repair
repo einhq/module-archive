@@ -1,0 +1,63 @@
+#!ts
+/**
+ * phone-category-repair — have the staging categories phones already send to take away what is sent again.
+ *
+ * A phone let in by archive up to 0.22.29 got a category that kept every photo the phone sent once more, as
+ * after a reset. This gives each the setting a new phone's has and writes down which photos it was sent
+ * (`repairPhoneCategories`). A category somebody has chosen for is left as it is.
+ *
+ * It says what it would do; `--apply` writes. It can be stopped, and run again at any time.
+ */
+
+import type { CmdReturn, Command } from '@ein/client';
+import { parseArgs } from '@ein/client';
+import type { PhoneCategoryRepairAnswer } from '@archive/staging/api';
+import { stagingUsers } from '@archive/staging/init';
+import { repairPhoneCategories } from '@archive/staging/phone-repair';
+
+const phoneCategoryRepair = async (cmd: Command): CmdReturn => {
+  const flags = parseArgs(cmd.args, { boolean: ['apply'] });
+  const apply = Boolean(flags.apply);
+  const interrupt = new AbortController();
+  cmd.onInterrupt(() => interrupt.abort());
+
+  const answer: PhoneCategoryRepairAnswer = { changed: 0, photos: 0, failed: 0, complete: true, applied: apply };
+  for (const user of await stagingUsers(cmd.sys.vfs, cmd.access)) {
+    try {
+      const repaired = await repairPhoneCategories(cmd, user, { apply, signal: interrupt.signal });
+      answer.changed += repaired.changed;
+      answer.photos += repaired.photos;
+    } catch (error) {
+      answer.failed++;
+      await cmd.writeError(`phone-category-repair: ${user}: ${error instanceof Error ? error.message : String(error)}\n`);
+    }
+    if (interrupt.signal.aborted) break;
+  }
+  answer.complete = !interrupt.signal.aborted;
+
+  if (cmd.json) await cmd.writeJSON(answer satisfies PhoneCategoryRepairAnswer);
+  else {
+    await cmd.writeLn(
+      `${answer.changed} phone categor${answer.changed === 1 ? 'y' : 'ies'} ${apply ? 'set' : 'to set'} to take away what is sent again, ` +
+        `${answer.photos} photo(s) ${apply ? 'written down' : 'to write down'} as sent${answer.complete ? '' : ', not all: run it again'}` +
+        `${answer.failed > 0 ? `, ${answer.failed} failed` : ''}${apply ? '' : ' (nothing written: --apply writes)'}`,
+    );
+  }
+  if (interrupt.signal.aborted) return 130;
+  return answer.failed > 0 ? 1 : 0;
+};
+
+phoneCategoryRepair.spec = {
+  name: 'phone-category-repair',
+  effect: 'read' as const,
+  admin: true,
+  description: 'Have the staging categories phones already send to take away photos the phone sends again, and write down which photos they were sent',
+  args: [],
+  flags: [
+    { name: 'apply', writes: true, type: 'bool' as const, description: 'write what was found (default is a dry run)' },
+  ],
+  examples: ['phone-category-repair', 'phone-category-repair --apply'],
+  returns: 'how many categories it set, or would, how many photos it wrote down as sent, and how many accounts could not be repaired.',
+};
+
+export default phoneCategoryRepair;

@@ -1,0 +1,87 @@
+#!ts
+/**
+ * face-crops-repair — cut the face crops of an animation or a TIFF again, from its first image.
+ *
+ * Faces are found in the first image of a file that holds several, but EMS 0.6.15 and before cut
+ * their crops from the last. This finds those files and cuts the crop of every face in them again
+ * from its stored box; no face is detected again.
+ *
+ * It says what it would do; `--apply` cuts them, and marks each file done (`firstImageCrops`), so a
+ * run that was stopped goes on where it was. A file whose crops a later EMS cut has no mark either,
+ * and is cut again once.
+ */
+
+import type { CmdReturn, Command } from '@ein/client';
+import { collectUnknownFlags, parseArgs, reportUnknownFlags, STEP_EXIT_INPUT, STEP_EXIT_TEMPORARY } from '@ein/client';
+import { resolve } from '@std/path';
+import type { FaceCropsRepairAnswer } from '@archive/media/api';
+import { rebuildFaceCrops } from '@archive/media/face-crop-rebuild';
+import { REGION_TYPE, regionsPathOf } from '@archive/media/regions';
+import { filesOfSeveralImages, firstImageWaits } from '@media/first-image';
+
+/** File-node attr: this repair is done with the file's crops. */
+const DONE_ATTR = 'firstImageCrops';
+
+const faceCropsRepair = async (cmd: Command): CmdReturn => {
+  const unknown: string[] = [];
+  const flags = parseArgs(cmd.args, { boolean: ['apply'], unknown: collectUnknownFlags(unknown) });
+  if (await reportUnknownFlags(cmd, unknown)) return 1;
+
+  const apply = Boolean(flags.apply);
+  const root = flags._.length > 0 ? resolve(cmd.cwd, String(flags._[0])) : '/';
+
+  if (apply) {
+    const waits = await firstImageWaits(cmd, 'face-crops-repair');
+    if (waits !== undefined) return waits;
+  }
+
+  const answer: FaceCropsRepairAnswer = { files: 0, cut: 0, failed: 0, applied: apply };
+  const codes = new Set<number>();
+  for (const { path, id, attrs } of await filesOfSeveralImages(cmd, root, DONE_ATTR)) {
+    if (cmd.interrupted || codes.has(STEP_EXIT_TEMPORARY)) break;
+    const regions = await cmd.sys.vfs.children(cmd.access, regionsPathOf(path)).catch(() => []);
+    if (!regions.some(({ node }) => node.type === REGION_TYPE)) continue;
+    answer.files++;
+    if (!apply) continue;
+    const rebuilt = await rebuildFaceCrops(cmd, { source: path, sourceId: id, attrs, force: true });
+    answer.cut += rebuilt.written.length;
+    answer.failed += rebuilt.failed.length;
+    for (const failure of rebuilt.failed) {
+      codes.add(failure.code);
+      await cmd.writeError(`face-crops-repair: ${failure.path}: ${failure.reason}\n`);
+    }
+    // Nothing gets past what is wrong with the file itself: its crops are left as they are.
+    if (!cmd.interrupted && rebuilt.failed.every(({ code }) => code === STEP_EXIT_INPUT)) {
+      await cmd.sys.vfs.update(cmd.access, path, { attrs: { [DONE_ATTR]: true } });
+    }
+  }
+
+  if (cmd.json) await cmd.writeJSON(answer satisfies FaceCropsRepairAnswer);
+  else {
+    await cmd.writeLn(
+      `face-crops-repair: ${answer.files} animation(s) and TIFF(s) with faces${
+        apply ? `, ${answer.cut} crop(s) cut again${answer.failed ? `, ${answer.failed} failed` : ''}` : '; run it with --apply to cut their crops again'
+      }`,
+    );
+  }
+  if (cmd.interrupted) return 130;
+  if (codes.has(STEP_EXIT_TEMPORARY)) return STEP_EXIT_TEMPORARY;
+  return [...codes].some((code) => code !== STEP_EXIT_INPUT) ? 1 : 0;
+};
+
+faceCropsRepair.spec = {
+  name: 'face-crops-repair',
+  effect: 'read' as const,
+  description:
+    'Find the animated GIF and WebP pictures and the TIFFs with faces in them, whose face crops an older media service cut from the last frame or page, and cut those again from the first',
+  args: [
+    { name: 'path', type: 'path' as const, optional: true, description: 'The tree to look in (default /)' },
+  ],
+  flags: [
+    { name: 'apply', writes: true, type: 'bool' as const, description: 'Cut them again (default is to say how many files)' },
+  ],
+  examples: ['face-crops-repair', 'face-crops-repair --apply'],
+  returns: 'how many such files have faces whose crops were not cut again yet, and how many face crops were cut again.',
+};
+
+export default faceCropsRepair;

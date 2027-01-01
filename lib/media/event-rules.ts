@@ -15,7 +15,7 @@
  */
 
 import { FINGERPRINTED_AT_ATTR } from '@media/fingerprints';
-import { FACE_EMBEDDING_TYPE, FACE_MODEL, FACES_AGAIN_ATTR, MACHINE_SOURCES, REGION_TYPE } from '@archive/media/regions';
+import { FACE_EMBEDDING_TYPE, FACE_MODEL, FACE_PROFILE_EMBEDDING_TYPE, FACES_AGAIN_ATTR, MACHINE_SOURCES, REGION_TYPE } from '@archive/media/regions';
 import { VOICE_EMBEDDING_TYPE, VOICES_AGAIN_ATTR, VOICES_BY_ATTR } from '@archive/media/speakers';
 import { RENDITION_FACTS, TEXT_FACTS } from '@media/facts';
 import { RESTORABLE } from '@media/damage';
@@ -30,7 +30,7 @@ import {
   type NodeSnapshot,
   type VfsEventInput,
 } from '@media/file-rules';
-import type { DomainEvent } from '@ein/client';
+import type { AttrCondition, DomainEvent } from '@ein/client';
 import { isTrashPath } from '@ein/paths';
 
 // The media module's, which the archive's rules and the staging rules read as their own.
@@ -43,6 +43,20 @@ export type { NodeSnapshot, VfsEventInput };
  * `media.metadata.interpreted`.
  */
 export const INTERPRETED_AT_ATTR = 'interpretedAt';
+
+/**
+ * The conditions of media whose metadata is read while what it means is still to be made out: it
+ * has no capture time, and nobody can say yet that it lacks one. A file nothing can decode, or one
+ * dated some other way, is not waiting. `awaitsInterpreting` is the same of one file's attrs.
+ */
+export const AWAITS_INTERPRETING: AttrCondition[] = [
+  { ref: 'indexedAt', op: 'exists' },
+  ...[INTERPRETED_AT_ATTR, 'takenAtUtc', 'undecodable'].map((ref) => ({ ref, op: 'missing' as const })),
+];
+
+/** Whether a file with `attrs` is one of `AWAITS_INTERPRETING`. */
+export const awaitsInterpreting = (attrs: Record<string, unknown>): boolean =>
+  attrs.indexedAt != null && [INTERPRETED_AT_ATTR, 'takenAtUtc', 'undecodable'].every((name) => attrs[name] == null);
 
 const MEDIA_EVENT_SOURCE = 'archive-bridge';
 
@@ -116,6 +130,8 @@ export const MEDIA_EVENTS = {
    * own fact because the face pipelines' ordinary trigger skips every file that has `facesAt`.
    */
   facesStale: 'media.faces.stale',
+  /** A photo's faces were detected by an archive that left profiles out (`FACES_PROFILES_ATTR`); `face-profiles-repair` says it. */
+  facesProfilesOwed: 'media.faces.profiles-owed',
   /**
    * The set of media an album holds, or what is known about a member's location in it, changed.
    * Subject is the **album** node — the one fact here whose subject is an aggregate rather than
@@ -539,7 +555,7 @@ async function deriveForEmbedding(
   const parent = parentOf(path);
 
   // <file>/regions/face-N/embedding — one event per face, about its region, where the person is written.
-  if (embeddingType === FACE_EMBEDDING_TYPE && nameOf(path) === 'embedding' && nameOf(parentOf(parent)) === 'regions') {
+  if ((embeddingType === FACE_EMBEDDING_TYPE || embeddingType === FACE_PROFILE_EMBEDDING_TYPE) && nameOf(path) === 'embedding' && nameOf(parentOf(parent)) === 'regions') {
     const region = await ctx.getNode(parent);
     if (!region) return [];
     return [faceFact(parent, region, now)];

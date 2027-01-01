@@ -4,7 +4,7 @@
  */
 
 import { assertAlmostEquals, assertEquals } from '@std/assert';
-import { DEFAULT_QUALITY_LIMITS, landmarkYaw, qualityLimitsFrom, recognizable } from '../../lib/media/face-quality.ts';
+import { DEFAULT_QUALITY_LIMITS, isUnclear, landmarkYaw, qualityLimitsFrom, recognizable } from '../../lib/media/face-quality.ts';
 
 const DIMS = { width: 1000, height: 1000 };
 const BOX = { x: 0.4, y: 0.4, width: 0.1, height: 0.1 };
@@ -54,17 +54,26 @@ Deno.test('landmarkYaw: nothing to read gives undefined', () => {
 
 Deno.test('recognizable: each limit, in order', () => {
   const ok = { confidence: 0.9, faceBox: BOX, landmarks: turned(0) };
-  assertEquals(recognizable(ok, DIMS), { ok: true });
+  assertEquals(recognizable(ok, DIMS), { ok: true, profile: false });
   assertEquals(recognizable({ ...ok, confidence: 0.69 }, DIMS), { ok: false, reason: 'confidence' });
   assertEquals(recognizable({ ...ok, faceBox: { ...BOX, width: 0.02 } }, DIMS), { ok: false, reason: 'size' });
-  assertEquals(recognizable({ ...ok, landmarks: turned(10) }, DIMS), { ok: false, reason: 'yaw' });
+  assertEquals(recognizable({ ...ok, landmarks: turned(10) }, DIMS), { ok: true, profile: true });
   // Confidence is read first: a back of a head has symmetric landmarks and passes the turn.
   assertEquals(recognizable({ ...ok, confidence: 0.55, faceBox: { ...BOX, width: 0.01 } }, DIMS), { ok: false, reason: 'confidence' });
 });
 
 Deno.test('recognizable: a missing measurement is not a reason to refuse', () => {
-  assertEquals(recognizable({ confidence: 0.9, faceBox: { ...BOX, width: 0.01 } }, undefined), { ok: true });
-  assertEquals(recognizable({ confidence: 0.9, faceBox: BOX, landmarks: null }, DIMS), { ok: true });
+  assertEquals(recognizable({ confidence: 0.9, faceBox: { ...BOX, width: 0.01 } }, undefined), { ok: true, profile: false });
+  assertEquals(recognizable({ confidence: 0.9, faceBox: BOX, landmarks: null }, DIMS), { ok: true, profile: false });
+});
+
+Deno.test('isUnclear: small or unsure, and never for want of a measurement', () => {
+  const clear = { confidence: 0.99, faceBox: BOX, landmarks: turned(0) };
+  assertEquals(isUnclear(clear, DIMS), false);
+  assertEquals(isUnclear({ ...clear, landmarks: turned(10) }, DIMS), false, 'a clear profile');
+  assertEquals(isUnclear({ ...clear, confidence: 0.8 }, DIMS), true);
+  assertEquals(isUnclear({ ...clear, faceBox: { ...BOX, width: 0.039 } }, DIMS), true);
+  assertEquals(isUnclear({ faceBox: { ...BOX, width: 0.039 } }, undefined), false);
 });
 
 Deno.test('qualityLimitsFrom reads the settings and falls back on junk', () => {

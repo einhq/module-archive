@@ -41,14 +41,31 @@ a member may have moved a picture there that they can write but do not own. `sta
 declared as the repair `staging-owners`, it runs once after the update, for the photos an undo by archive up to
 0.22.21 left, and an administrator runs it for what undoing an entry with no record leaves, which the undo tells.
 `staging status` reads an area without writing: one aggregate within each category counts its
-originals (media, other files, those not indexed yet by the file's `indexedAt`, the undated,
+originals (media, other files, those not read yet by the file's `indexedAt`, those read but not
+interpreted yet and so without a date so far (`interpreting`, by `interpretedAt`), the undated,
 bytes), two queries within it list what waits there (`waiting`: the GPX files waiting for a
 device and the GEDCOM files waiting to be imported, a hundred of each at most), one read of each
 category's checkpoint its organizer summary, and one aggregate over the journal what was decided
-per category (`decided`). `staging check` reports what
+per category (`decided`). It counts the categories it is given, or every one; `staging status
+--list` gives the categories without counting, for a page to draw from at once. `staging check` reports what
 breaks the layout's rules, a group's link outside its category or to nothing among them.
 `staging category <name>` reads a category, and with `--create`, `--label` or `--remove`
 changes it.
+
+A phone that was reset, or has its backup app anew, sends everything once more, since the app keeps its own list of what it
+has sent. A category whose setting `resent` is `remove` takes that away by itself
+([`lib/staging/resent.ts`](../lib/staging/resent.ts)). `phoneCategory` sets it for a phone that is let in, unless somebody said `keep`
+(`staging category <name> --resent`); any other category keeps. `staging-hold`, which sees every staged original before it is
+read, writes its checksum down in such a category, as `/var/lib/archive/sent/<node id of the home>/<sha256>`, the administrator's
+alone, which names the file it was first sent as. A later file with those bytes gets `attrs.resent`, with the checksum, as new bytes may be
+written over it. `staging resent --all`, run by the `staging-organizer` service every 15 minutes, then resolves the category's
+exact copies as `staging dedupe` does, and discards the files so marked that are nobody's copy, which were discarded or deleted since: as each
+owner (`runas`), into their own trash, a journal entry each, which `staging undo` takes. A file that came into the category from elsewhere, itself
+or with its folder, is never taken: the audit trail has that move, whether it was an undo, the trash or a person. So what was brought back stays. A file is
+left for ten minutes after it arrived (`--idle-minutes`), as the app that sent it reads it back. The bytes are always sent: neither app asks for a
+file by its content. When a category that is there already is set to `remove`, every photo the audit trail says ever arrived in it is written down first
+(`noteHistory`). `phone-category-repair --apply`, declared as the repair `phone-categories`, does that for the categories phones sent to under
+archive up to 0.22.29.
 
 The organizer (`staging organize`, [`lib/staging/organizer.ts`](../lib/staging/organizer.ts))
 keeps every indexed staged medium of a category in exactly one group: an event, a trip, a seed
@@ -210,12 +227,11 @@ takes it off. A group Sort made of the folder, filed as an album, settles it as 
 Exports staged by archive up to 0.22.23 have no record of the photos that had left their folder; `takeout-album-repair --apply`, declared as the repair `takeout-albums`,
 reads from the audit trail which photos lay in it ([`takeout-repair.ts`](../lib/staging/takeout-repair.ts)).
 
-The module's `/staging` route opens a category's page on Files, its folders and files, beside
-Sort, the stream of its groups with its destination column (the group's candidate albums and the
-highlighted one's compare strip from `album info`), Duplicates (exact copies), Look-alikes, Google albums (`takeout-album list`, shown while the category has any), Done and Info tabs
+The module's `/staging` route opens a category's page on Sort, the stream of its groups with its destination column (the group's candidate albums and the
+highlighted one's compare strip from `album info`), beside Files, its folders and files, Duplicates (exact copies), Look-alikes, Google albums (`takeout-album list`, shown while the category has any), Done and Info tabs
 over this command surface — the decisions of Sort, those of Duplicates and Look-alikes, and those of Google albums, each
 through a serial queue of the category's that no component holds (the kit's
 `createGuardedCommandQueue`), the Done tab `staging journal <category>`;
 its Upload, and the Media page's, go to today's upload folder of the default
-category: when files are dropped, `staging init --layout-only`, `staging status`'s
+category: when files are dropped, `staging init --layout-only`, `staging status --list`'s
 `uploadPath` (the archive's day) and `mkdir -p` make it, then the queue sends them.

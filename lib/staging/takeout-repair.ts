@@ -30,7 +30,7 @@ const lastOf = (records: AuditRecord[], key: string): unknown => {
 };
 
 /** The checksum of each of the media files `ids`, one that is gone by the trail; any other node is absent. */
-const checksumsOf = async (vfs: Vfs, ids: Iterable<string>): Promise<Map<string, string>> => {
+export const checksumsOf = async (vfs: Vfs, ids: Iterable<string>): Promise<Map<string, string>> => {
   const checksums = new Map<string, string>();
   const all = [...new Set(ids)];
   const gone: string[] = [];

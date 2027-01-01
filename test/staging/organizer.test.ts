@@ -243,6 +243,49 @@ Deno.test({ name: 'staging organize', sanitizeResources: false, sanitizeOps: fal
       assertEquals(cover.props.softlink, sailing[1]);
     });
 
+    await t.step('a named folder is a group while its photos have no date, and when only some have one, in an incremental run and a full one', async () => {
+      await cmd.shouldSucceed(`mkdir -p "${BATCH}/Old album" "${BATCH}/Mixed box"`);
+      const old = await stage(vfs, `${BATCH}/Old album`, Array.from({ length: 6 }, (_, i) => ({ name: `old-${i}.jpg` })), owner);
+      const mixed = await stage(vfs, `${BATCH}/Mixed box`, [{ name: 'a.jpg' }, { name: 'b.jpg' }, { name: 'c.jpg', at: '2019-10-05T12:00:00Z' }], owner);
+      // As a run that failed on them leaves the category: its checkpoint the last good run's, with the error beside it.
+      const checkpoint = await vfs.get<{ stagingOrganizer: Record<string, unknown> }>(ADMIN_ACCESS, `${GROUPS}/.organizer`);
+      await vfs.update(ADMIN_ACCESS, `${GROUPS}/.organizer`, { attrs: { stagingOrganizer: { ...checkpoint.attrs.stagingOrganizer, error: 'Invalid time value' } } });
+
+      const result = await organize();
+      assertEquals([result.error, result.mode, result.covered, result.created], [undefined, 'incremental', 9, 2]);
+      const seeds = async () => (await groups(vfs)).filter((group) => group.meta.kind === 'seed' && group.slug !== 'seed-Lake-weekend' && group.slug !== 'seed-Sailing-day');
+      const found = (await seeds()).map((group) => [group.slug, group.name, group.members, group.meta.timeStart]).sort();
+      assertEquals(found, [
+        ['seed-Mixed-box', 'Mixed box · 5 Oct 2019', mixed.sort(), '2019-10-05T12:00:00.000Z'],
+        ['seed-Old-album', 'Old album', old.sort(), undefined],
+      ]);
+      const status = await client.execJson<StagingStatus>('staging status');
+      assertEquals(status.categories.find((category) => category.name === 'inbox')!.organizer?.error, undefined);
+      const full = await organize('--full');
+      assertEquals([full.error, full.created, full.updated, full.removed], [undefined, 0, 0, 0]);
+
+      // Their dates read: the group is named by them.
+      for (const path of old) await vfs.update(ADMIN_ACCESS, path, { attrs: { takenAtUtc: '2019-11-02T12:00:00Z', takenAt: '2019-11-02T12:00:00' } });
+      assertEquals((await organize()).error, undefined);
+      assertEquals((await seeds()).find((group) => group.slug === 'seed-Old-album')?.name, 'Old album · 2 Nov 2019');
+    });
+
+    await t.step('an event a person moved a photo without a date into is made again under its day', async () => {
+      // Staged first, so that its id sorts before the others'.
+      const [undatedToo] = await stage(vfs, BATCH, [{ name: 'no-date-too.jpg' }], owner);
+      const party = await stage(vfs, BATCH, Array.from({ length: 8 }, (_, i) => ({ name: `party-${i}.jpg`, at: `2019-12-07T1${i}:00:00Z` })), owner);
+      assertEquals((await organize()).error, undefined);
+      const event = (await groups(vfs)).find((group) => group.members.includes(party[0]))!;
+      assertEquals([event.meta.kind, event.slug], ['event', '2019-12-07']);
+      await cmd.shouldSucceed(`staging regroup ${event.slug} ${undatedToo}`);
+      const links = await vfs.children(ADMIN_ACCESS, `${GROUPS}/${event.slug}`);
+      await vfs.unlinkMany(ADMIN_ACCESS, links.map((link) => `${GROUPS}/${event.slug}/${link.name}`));
+      await vfs.unlinkMany(ADMIN_ACCESS, [`${GROUPS}/${event.slug}`]);
+      assertEquals((await organize('--full')).error, undefined);
+      const again = (await groups(vfs)).find((group) => group.members.includes(undatedToo))!;
+      assertEquals([again.slug, again.members], ['2019-12-07', [undatedToo, ...party].sort()]);
+    });
+
     await t.step("a category's directory of groups that is a softlink is refused, and nothing is written where it points", async () => {
       await cmd.shouldSucceed('mkdir -p /home/admin/staging/files/trips/upload-2019-08-01 /tmp/elsewhere && staging init --user admin');
       await cmd.shouldSucceed('rmdir /home/admin/staging/albums/trips && ln -s /tmp/elsewhere /home/admin/staging/albums/trips');

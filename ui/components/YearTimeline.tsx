@@ -15,7 +15,8 @@ import { Alert, Box, Center, Pill, Stack, Text } from '@mantine/core';
 import { useDebouncedValue } from '@mantine/hooks';
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { mayWrite } from '@ein/ui/signals';
 import { useYearTimeline } from '../hooks/useYearTimeline.ts';
 import { useTimelineFacets } from '../hooks/useTimelineFacets.ts';
 import { usePeople } from '../people/hooks/usePeople.ts';
@@ -101,6 +102,7 @@ const parseYear = (raw: string | null): number | undefined => {
  * the URL, and the URL is what the feed reads.
  */
 export function YearTimeline() {
+  const navigate = useNavigate();
   const thisYear = new Date().getFullYear();
   const [searchParams, setSearchParams] = useSearchParams();
   const urlYear = parseYear(searchParams.get('year')) ?? thisYear;
@@ -238,6 +240,7 @@ export function YearTimeline() {
           </Text>
         }
         flowContent
+        actions={mayWrite.value ? { items: [{ label: 'Highlights', icon: 'sparkles', button: true, onClick: () => navigate(`/highlights?period=${draft}`) }] } : undefined}
         top={<YearStepper {...picker} />}
         edge={<YearSlider {...picker} />}
         backdrop={<YearHistogram {...picker} />}

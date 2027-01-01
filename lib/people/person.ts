@@ -23,17 +23,19 @@
 
 import { fileOfSpeaker, longestTurn, type Span } from '@archive/media/speakers';
 import { PEOPLE_ROOT } from '@archive/paths';
-import { freeName, moveSources, readSources, SOURCES_DIR, takenNames } from '@archive/sources';
+import { moveSources, readSources, SOURCES_DIR } from '@archive/sources';
 import { PERSON_FILES_DIR } from '@archive/people/files';
 import type { AttrCondition, Command, NodeAggregateQuery } from '@ein/client';
-import { ADMIN_ACCESS, unlistedRoots } from '@ein/client';
-import { HOMES_PATH, USER_TRASH_DIR } from '@ein/paths';
+import { ADMIN_ACCESS, matchLinkAccess, repointFormerUsers, unlistedRoots, verifyAccess } from '@ein/client';
+import { COVER_LINK_NAME, HOMES_PATH, USER_TRASH_DIR } from '@ein/paths';
 import { basename, dirname, resolve } from '@std/path';
 import { ulid } from '@std/ulid';
 import { CHILDREN_DIR, createRelationPair, makeCtx, PARENTS_DIR, PARTNERS_DIR, readRelationDir, removeRelationPair, wouldCreateCycle } from '@archive/people/genealogy';
 import type { PersonAttrs, PersonGender } from '@archive/people/types';
 import type { FaceDoubtView } from '@archive/people/api';
-import { moveNamed, slugOf, uniqueSlug } from '@archive/rename';
+import { LINK_LIMIT, moveNamed, reachingAll, slugOf, uniqueSlug } from '@archive/rename';
+import { HOMES_DIR } from '@archive/people/residence';
+import { COMMENTS_DIR, EVENTS_DIR, MEASUREMENTS_DIR, moveHoldings, planHoldings } from './holdings.ts';
 import { CROP_PADDING, MAX_CROP_DIMENSION } from '@archive/media/face-crop';
 import { FACE_EMBEDDING_NAME, REGION_TYPE } from '@archive/media/regions';
 import { withAssignLock } from '@archive/people/assign-lock';
@@ -56,7 +58,6 @@ export const UNKNOWN_ROOT = `${PEOPLE_ROOT}/${UNKNOWN_DIR}`;
 
 export const NODE_TYPE_PERSON = 'person';
 const NODE_TYPE_DIRECTORY = 'directory';
-const EVENTS_DIR = 'events';
 
 /** Attrs an auto-created person carries on top of the ordinary person shape. */
 type UnnamedAttrs = {
@@ -587,11 +588,23 @@ const nameUnderLock = async (
   return { id: node.id, path, slug };
 };
 
-const EXPECTED_CHILDREN = new Set([EVENTS_DIR, PARENTS_DIR, CHILDREN_DIR, PARTNERS_DIR, SOURCES_DIR, PERSON_FILES_DIR, 'homes', 'measurements', 'comments', 'coverPhoto']);
+/** The children of a person a merge moves. */
+const EXPECTED_CHILDREN = new Set([
+  EVENTS_DIR,
+  PARENTS_DIR,
+  CHILDREN_DIR,
+  PARTNERS_DIR,
+  SOURCES_DIR,
+  PERSON_FILES_DIR,
+  HOMES_DIR,
+  MEASUREMENTS_DIR,
+  COMMENTS_DIR,
+  COVER_LINK_NAME,
+]);
 
 type MergeOptions = {
   dryRun?: boolean;
-  /** Merge even when the source has children this does not know how to move. */
+  /** Merge even when the source has what the destination cannot take: children this does not know how to move, homes the destination has with other dates, and what the caller may not write there. */
   force?: boolean;
   /** Move faces from photos taken before the destination was born too, which otherwise stay. */
   beforeBirth?: boolean;
@@ -607,14 +620,24 @@ export type MergeReport = {
   voices: number;
   events: number;
   relations: number;
-  /** Other softlinks to the source — a photographer, an event's writer, an account's person — now at the destination. */
+  /** Other softlinks to the source — a photographer, an event's writer, an account's person — now at the destination, those in a trash or that the caller cannot reach too. */
   links: number;
+  /** What still names the removed source, as it could not be changed: how many links, faces and voices, or one for all of a kind when they could not be looked for. */
+  linksLeft: number;
   /** Links to the files the source person was read from, moved to the destination's `sources/`. */
   sources: number;
   /** Files and folders kept with the source person, moved to the destination's `files/`. */
   files: number;
   /** Images that end up showing the surviving person twice — reported, not fixed. */
   conflicts: number;
+  /** Homes of the source that are now the destination's. Of these, the events, files, measurements and comments, what the caller may not read moves uncounted. */
+  homes: number;
+  /** Series of measurements moved to the destination's `measurements/`. */
+  measurements: number;
+  /** Comments on the source, now on the destination. */
+  comments: number;
+  /** Whether the source's cover is now the destination's, which had none. */
+  cover: boolean;
   /**
    * Faces left on the source because their photos were taken before the destination was born
    * (ein/core#1587): the source keeps them and is not removed.
@@ -622,29 +645,68 @@ export type MergeReport = {
   beforeBirth: string[];
   /** The destination's birth date, which `beforeBirth` is measured against. */
   born: string | null;
+  /** What of the source the destination did not take, as `child` or `folder/child`: removed with the source, or still on it when it is kept. */
   skippedChildren: string[];
   deleted: boolean;
   dryRun: boolean;
 };
 
-/**
- * Move what is in `from`'s `files/` to `to`'s, each under its own name or the first free one.
- * Returns how many files and folders that is; `dryRun` only counts them.
- */
-const moveFiles = async (vfs: Vfs, access: Access, from: string, to: string, dryRun: boolean): Promise<number> => {
-  const src = `${from}/${PERSON_FILES_DIR}`;
-  const dst = `${to}/${PERSON_FILES_DIR}`;
-  if (!await vfs.exists(access, src)) return 0;
-  const entries = await vfs.children(access, src, { follow: false });
-  if (dryRun || entries.length === 0) return entries.length;
-  await ensureDir(vfs, access, dst);
-  const taken = await takenNames(vfs, access, dst);
-  for (const { name } of entries) {
-    const free = freeName(name, taken);
-    taken.add(free);
-    await vfs.rename(access, src, name, dst, free, { failIfExists: true });
+/** The softlinks at `path` that `access` reaches, by id, with `trashed` those in a trash too, but relation halves: they carry a peer path, so they are recreated as pairs. */
+const plainLinksTo = async (vfs: Vfs, access: Access, path: string, trashed: boolean): Promise<Map<string, string>> => {
+  // A link under two folders is found at each path it has; it is changed once.
+  const links = new Map<string, string>();
+  for (const link of await vfs.findLinks(access, path, LINK_LIMIT, { trashed })) {
+    if (!(link.node.attrs as { relation?: unknown }).relation) links.set(link.id, link.absPath);
   }
-  return entries.length;
+  return links;
+};
+
+/** Point the softlinks at `from` that `access` reaches, with `trashed` those in a trash too, to `to`: how many did, and how many could not be changed. */
+const repointLinks = async (vfs: Vfs, access: Access, from: string, to: string, trashed = false): Promise<{ changed: number; refused: number }> => {
+  const paths = [...(await plainLinksTo(vfs, access, from, trashed)).values()];
+  if (paths.length === 0) return { changed: 0, refused: 0 };
+  const written = await vfs.updateEach(access, paths.map((ref) => ({ ref, readlink: true, props: { softlink: to } })));
+  const refused = written.filter((outcome) => outcome.status === 'rejected').length;
+  // A link to a hidden person is hidden with them, and one to a person who is not is anyone's.
+  await matchLinkAccess(vfs, [to]);
+  return { changed: paths.length - refused, refused };
+};
+
+/** Why a face or voice is not written: it no longer names who it was found by. */
+class NotTheirs extends Error {}
+
+/**
+ * Hand the faces, tags and voices that still name the person `fromId`, who is gone, on to `to`:
+ * those in a trash, which name somebody again once restored, and with an `access` that reaches them
+ * those the caller of a merge does not. A face on a photo from before `to` was born is somebody
+ * else's, and as nobody is left to keep it, it is left without a person and open to recognition,
+ * unless `beforeBirth`. Returns how many could not be changed.
+ */
+const repointHeld = async (vfs: Vfs, access: Access, fromId: string, to: { id: string; attrs: PersonNodeAttrs }, beforeBirth: boolean): Promise<number> => {
+  const naming = (type: string, ref: 'personId' | 'asdPersonId') =>
+    vfs.query(access, { types: [type], where: [{ ref, op: 'eq', value: fromId }], trashed: true, limit: FACE_QUERY_LIMIT });
+  const regions = (await naming(REGION_TYPE, 'personId')).map((region) => ({ path: region.absPath, attrs: region.node.attrs as { fileId?: unknown } }));
+  const early = new Set(beforeBirth ? [] : await facesBeforeBirth(vfs, access, to.attrs, regions));
+  const voices = await naming('embedding', 'personId');
+  const seen = await naming('embedding', 'asdPersonId');
+
+  const theirs = { personId: to.id, personSource: 'manual', personAssignedAt: new Date().toISOString().replace(/\.\d+Z$/, 'Z') };
+  const nobodys = { personId: null, personSource: null, personConfidence: null, personAssignedAt: null, assignLocked: null };
+  const change = (ref: string, key: 'personId' | 'asdPersonId', attrs: Record<string, string | null>) => ({
+    ref,
+    follow: false,
+    attrs,
+    // One under two folders is found at each path, and somebody may have decided on it since.
+    guard: (node: { attrs: unknown }) => {
+      if ((node.attrs as Record<string, unknown>)[key] !== fromId) throw new NotTheirs();
+    },
+  });
+  const written = await vfs.updateEach(access, [
+    ...regions.map((region) => change(region.path, 'personId', early.has(region) ? nobodys : theirs)),
+    ...voices.map((voice) => change(voice.absPath, 'personId', theirs)),
+    ...seen.map((voice) => change(voice.absPath, 'asdPersonId', { asdPersonId: to.id })),
+  ]);
+  return written.filter((outcome) => outcome.status === 'rejected' && !(outcome.reason instanceof NotTheirs)).length;
 };
 
 /**
@@ -658,7 +720,9 @@ const moveFiles = async (vfs: Vfs, access: Access, from: string, to: string, dry
  * Relations are recreated on the destination rather than moved, because each is
  * a *pair* of softlinks whose peer records an absolute path — moving one half
  * would leave the other pointing at a person who no longer exists. Every other
- * softlink to the source is re-pointed at the destination.
+ * softlink to the source is re-pointed at the destination: those the
+ * caller reaches first, and once the source is removed the rest, in a trash or out of the caller's
+ * reach, which would lead nowhere. So are the faces and voices there. A source that is kept keeps the rest.
  */
 export const mergePersons = (
   vfs: Vfs,
@@ -689,12 +753,28 @@ const mergeUnderLock = async (
 
   // Children this does not know how to move would be silently dropped with the
   // source, so refuse rather than lose them.
-  const skippedChildren = (await vfs.children(access, srcPath, { follow: false }))
-    .map((c) => c.name)
-    .filter((name) => !EXPECTED_CHILDREN.has(name));
+  const unexpected = async () =>
+    (await vfs.children(reachingAll(access), srcPath, { follow: false }))
+      .filter(({ name }) => !EXPECTED_CHILDREN.has(name))
+      .map(({ name, node }) => verifyAccess(access, node.props, 'r') ? name : 'something you may not see');
+  const skippedChildren = await unexpected();
   if (skippedChildren.length > 0 && !opts.force) {
     throw new Error(`${srcPath}: unexpected children (${skippedChildren.join(', ')}) — pass --force to merge anyway`);
   }
+  // --- what moves, and whether it may: nothing is changed before this has passed ---
+  // Those on photos from before the destination was born are somebody else, unless told otherwise.
+  const all = (await regionsOf(vfs, access, src.id)).map((face) => ({ ...face, path: face.absPath, attrs: face.node.attrs as { fileId?: unknown } }));
+  const early = new Set<(typeof all)[number]>(opts.beforeBirth ? [] : await facesBeforeBirth(vfs, access, dst.attrs, all));
+  const faces = all.filter((face) => !early.has(face));
+  const plan = await planHoldings(vfs, access, srcPath, dstPath, early.size > 0);
+  if (plan.untaken.length > 0 && !opts.force) {
+    throw new Error(
+      `${srcPath}: ${
+        plan.untaken.join(', ')
+      } cannot move to ${dstPath} — correct that first (person-set-home --update for the dates of a home), or pass --force to merge without`,
+    );
+  }
+  skippedChildren.push(...plan.untaken, ...(plan.coverLeft ? [COVER_LINK_NAME] : []));
 
   const report: MergeReport = {
     src: srcPath,
@@ -702,13 +782,14 @@ const mergeUnderLock = async (
     dstName: dst.attrs.name ?? basename(dstPath),
     faces: 0,
     voices: 0,
-    events: 0,
+    ...plan.counts,
     relations: 0,
     links: 0,
+    linksLeft: 0,
     sources: 0,
-    files: 0,
     conflicts: 0,
-    beforeBirth: [],
+    cover: plan.cover !== undefined,
+    beforeBirth: [...early].map((face) => face.path),
     born: typeof dst.attrs.born === 'string' ? dst.attrs.born : null,
     skippedChildren,
     deleted: false,
@@ -716,11 +797,6 @@ const mergeUnderLock = async (
   };
 
   // --- faces: the bulk of it, and the reason merge exists ---
-  // Those on photos from before the destination was born are somebody else, unless told otherwise.
-  const all = (await regionsOf(vfs, access, src.id)).map((face) => ({ ...face, path: face.absPath, attrs: face.node.attrs as { fileId?: unknown } }));
-  const early = new Set<(typeof all)[number]>(opts.beforeBirth ? [] : await facesBeforeBirth(vfs, access, dst.attrs, all));
-  report.beforeBirth = [...early].map((face) => face.path);
-  const faces = all.filter((face) => !early.has(face));
   const dstFiles = new Set(
     (await regionsOf(vfs, access, dst.id))
       .map((f) => (f.node.attrs as { fileId?: string }).fileId)
@@ -750,26 +826,12 @@ const mergeUnderLock = async (
   // A voice whose face was recognised as the source was seen saying the words of the destination.
   if (!dryRun) await moveSeenSpeaking(vfs, access, src.id, dst.id);
 
-  // --- events ---
-  let events: { name: string }[] = [];
-  try {
-    events = await vfs.children(access, `${srcPath}/${EVENTS_DIR}`, { follow: false });
-  } catch { /* no events dir */ }
-  for (const event of events) {
-    report.events++;
-    if (dryRun) continue;
-    await ensureDir(vfs, access, `${dstPath}/${EVENTS_DIR}`);
-    let name = event.name;
-    for (let n = 2; await vfs.exists(access, `${dstPath}/${EVENTS_DIR}/${name}`, { follow: false }); n++) name = `${event.name}-${n}`;
-    await vfs.rename(access, `${srcPath}/${EVENTS_DIR}`, event.name, `${dstPath}/${EVENTS_DIR}`, name);
-  }
-
   // --- sources: the files that describe the source person describe the destination ---
   if (dryRun) report.sources = (await readSources(vfs, access, srcPath)).length;
   else report.sources = await moveSources(vfs, access, srcPath, dstPath);
 
-  // --- files: what is kept with the source person is kept with the destination ---
-  report.files = await moveFiles(vfs, access, srcPath, dstPath, dryRun);
+  // --- events, files, measurements, comments, homes and the cover ---
+  if (!dryRun) await moveHoldings(vfs, access, plan);
 
   // --- relations ---
   const RELATION_DIRS = [
@@ -810,21 +872,35 @@ const mergeUnderLock = async (
   }
 
   // --- links: whatever else points at the source follows it to the destination ---
-  // Relation halves are the step above's: they carry a peer path, so they are
-  // recreated as pairs rather than re-pointed.
-  for (const link of await vfs.findLinks(access, srcPath)) {
-    if ((link.node.attrs as { relation?: unknown }).relation) continue;
-    report.links++;
-    if (dryRun) continue;
-    await vfs.update(access, link.absPath, { readlink: true, props: { softlink: dstPath } });
+  if (dryRun) {
+    // The links out of reach are counted for someone who may change the source alone.
+    const removes = early.size === 0 && verifyAccess(access, src.props, 'w');
+    report.links = (await plainLinksTo(vfs, removes ? reachingAll(access) : access, srcPath, removes)).size;
+  } else {
+    const { changed, refused } = await repointLinks(vfs, access, srcPath, dstPath);
+    if (refused > 0) throw new Error(`${srcPath}: ${refused} of the links to it could not be changed`);
+    report.links = changed;
   }
 
   if (!dryRun && early.size > 0) {
     // The source still holds the faces that stayed: it is kept, with a representative of its own.
     await releasePerson(vfs, access, src.id, new Set(faces.map((face) => face.node.id)));
   } else if (!dryRun) {
+    // What was put on the source since it was read follows, or keeps it: nobody was told that it would go.
+    const late = await planHoldings(vfs, access, srcPath, dstPath, false);
+    const unsaid = [...await unexpected(), ...late.untaken].filter((child) => !skippedChildren.includes(child));
+    if (unsaid.length > 0) throw new Error(`${srcPath}: ${unsaid.join(', ')} came while it was being merged, so it is kept — all else has moved`);
+    await moveHoldings(vfs, access, late);
+    for (const key of ['events', 'files', 'measurements', 'comments', 'homes'] as const) report[key] += late.counts[key];
+
     await vfs.unlink(access, srcPath, dirname(srcPath), { recursive: true });
     report.deleted = true;
+    // Having removed the source is the right to re-point what the caller may not see or change. The
+    // merge is made, so what fails is only counted: where it is, the caller may not be allowed to know.
+    const rest = await repointLinks(vfs, reachingAll(access), srcPath, dstPath, true).catch(() => ({ changed: 0, refused: 1 }));
+    report.links += rest.changed;
+    report.linksLeft = rest.refused + await repointHeld(vfs, reachingAll(access), src.id, dst, !!opts.beforeBirth).catch(() => 1);
+    await repointFormerUsers(vfs, srcPath, dstPath).catch(() => report.linksLeft++);
   }
 
   return report;

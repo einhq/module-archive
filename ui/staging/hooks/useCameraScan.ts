@@ -3,6 +3,7 @@ import type { StagingCategoryStatus } from '@archive/staging/api';
 import { shq } from '@ein/ui/lib';
 import { execCommand } from '@ein/ui/signals';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { unprepared } from '../lib/overview.ts';
 import { afterScan, type Answered, leftOf, withAnswered, withoutAnswered } from '../lib/camera-rows.ts';
 
 /** How long the category's count must stand still before the pictures are read again. */
@@ -25,12 +26,13 @@ type CameraScan = {
  * A category's pictures and videos that no camera is linked to (`camera-scan --within`), less those
  * just answered for: they leave at once, and stay away until a scan begun after the answer was
  * written has them right. Read again as the category's count of them changes, once it stands still,
- * so that answering row after row does not start a scan per row; not while files are still being
- * read, when it changes all the time.
+ * so that answering row after row does not start a scan per row; not while files are still to be
+ * prepared, when it changes all the time.
  */
 export function useCameraScan(category: StagingCategoryStatus): CameraScan {
   const { path } = category;
-  const { indexing, noCamera } = category.counts;
+  const { noCamera } = category.counts;
+  const preparing = unprepared(category.counts) > 0;
   const [found, setFound] = useState<FolderScanResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [answered, setAnswered] = useState<Answered>(() => new Map());
@@ -65,10 +67,10 @@ export function useCameraScan(category: StagingCategoryStatus): CameraScan {
   }, [read]);
 
   useEffect(() => {
-    if (indexing > 0 || count.current === noCamera) return;
+    if (preparing || count.current === noCamera) return;
     const timer = setTimeout(read, SETTLE_MS);
     return () => clearTimeout(timer);
-  }, [indexing, noCamera, read]);
+  }, [preparing, noCamera, read]);
 
   const back = useCallback((paths: string[]) => {
     setAnswered((before) => withoutAnswered(before, paths));

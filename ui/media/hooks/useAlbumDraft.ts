@@ -1,5 +1,6 @@
 import { ALBUMS_ROOT } from '@archive/paths';
 import { type NewAccess, type NewAccessOutcome, tellSetUp, useNewAccess } from '@ein/ui/hooks';
+import { shq } from '@ein/ui/lib';
 import { execCommand } from '@ein/ui/signals';
 import { useEffect, useState } from 'react';
 import { labelsChanged, labelWords } from '../../components/NodeLabels.tsx';
@@ -26,9 +27,10 @@ export type AlbumSetup = {
   /**
    * Set the rest on the album at `path`; none when its name is all there is. Never throws: the
    * album is there whatever of it fails. Its access comes last, since that may give the album to
-   * another owner.
+   * another owner. What is in the album gets that access too, or with `within` only the files at
+   * those paths do.
    */
-  finish?: (path: string) => Promise<NewAccessOutcome>;
+  finish?: (path: string, within?: readonly string[]) => Promise<NewAccessOutcome>;
 };
 
 const NO_DAYS: MediaDays = { first: null, last: null };
@@ -70,14 +72,14 @@ export function useAlbumDraft(start: AlbumStart | null): AlbumDraft {
   const setup: AlbumSetup | undefined = !title || (more && access.loading) ? undefined : !more && !access.changed ? { title } : {
     title,
     ...(access.info ? { access: access.ownerOnly ? 'private' as const : 'unshared' as const } : {}),
-    finish: async (path) => {
+    finish: async (path, within) => {
       let error: string | undefined;
       const failed = (reason: unknown) => {
         error ??= reason instanceof Error ? reason.message : String(reason);
       };
       for (const command of commandsFor(path)) await execCommand(command).catch(failed);
       if (labels.length > 0) labelsChanged();
-      const applied = await access.apply(path).catch((reason) => {
+      const applied = await (within ? access.applyWithin(path, within) : access.apply(path)).catch((reason) => {
         failed(reason);
         return { gone: false };
       });
@@ -97,13 +99,16 @@ export function useAlbumDraft(start: AlbumStart | null): AlbumDraft {
   };
 }
 
-/** Set the rest of an album just made at `path`, and tell the reader how it went (`tellSetUp`). Answers whether it is hidden from this sign-in. */
-export async function finishAlbum(setup: AlbumSetup, path: string): Promise<{ gone: boolean }> {
+/** Set the rest of an album just made at `path`, its access on all in it or on the files `within` alone, and tell the reader how it went (`tellSetUp`). Answers whether it is hidden from this sign-in. */
+export async function finishAlbum(setup: AlbumSetup, path: string, within?: readonly string[]): Promise<{ gone: boolean }> {
   if (!setup.finish) return { gone: false };
-  const outcome = await setup.finish(path);
+  const outcome = await setup.finish(path, within);
   tellSetUp(setup.title, outcome);
   return { gone: outcome.gone === true };
 }
 
 /** `finishAlbum` on the album a decision made at `path`, if it made one; answers whether that leaves the decision to undo, which finds no pictures hidden from the reader. */
 export const finishMade = async (setup: AlbumSetup, path: string | undefined): Promise<boolean> => path === undefined || !(await finishAlbum(setup, path)).gone;
+
+/** The flags that make the album of `setup` with `album add` or `album move`, its creator's alone until `finish` has set its access. */
+export const createFlags = (setup: AlbumSetup): string => `--create --name ${shq(setup.title)}${setup.access ? ' --access private' : ''}`;

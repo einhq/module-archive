@@ -70,10 +70,3 @@ export const facesBeforeBirth = async <F extends PlacedFace>(vfs: NodeVFS, acces
   }
   return out;
 };
-
-/** Which of the people were born after a file was taken: those its faces cannot be. */
-export const unbornAt = async (vfs: NodeVFS, access: Access, taken: TakenAttrs, personIds: string[]): Promise<Set<string>> => {
-  if (personIds.length === 0 || lastDay(taken) === undefined) return new Set();
-  const people = await vfs.getNodesByIds<BornAttrs>(access, personIds);
-  return new Set([...people].filter(([, node]) => takenBeforeBirth(taken, node.attrs)).map(([id]) => id));
-};

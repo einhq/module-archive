@@ -192,7 +192,7 @@ Deno.test({
       const inbox = '/inbox/box';
       const takeout = `${inbox}/Takeout/Google Photos`;
       await client.exec(`mkdir -p ${inbox}/WhatsApp ${inbox}/trip '${takeout}/Scanned slides'`);
-      const read = { indexedAt: '2020-01-01T00:00:00Z' };
+      const read = { indexedAt: '2020-01-01T00:00:00Z', interpretedAt: '2020-01-01T00:00:01Z' };
       const file = async (path: string, exif: Record<string, unknown>, attrs: Record<string, unknown> = {}) => {
         await media(path, exif);
         await vfs.update(ADMIN_ACCESS, path, { attrs: { ...read, ...attrs } });
@@ -213,6 +213,8 @@ Deno.test({
       await file(`${inbox}/trip/linked.jpg`, {}, { cameraPath: `${CAMERAS_ROOT}/Canon_EOS_5D_Mark_III` });
       await file(`${inbox}/trip/none.jpg`, {}, { cameraManual: true });
       await file(`${inbox}/trip/aside.jpg`, {}, { cameraDismissed: true });
+      // Read and not interpreted yet: its camera is not looked for so far.
+      await file(`${inbox}/trip/later.jpg`, {}, { interpretedAt: null, takenAtUtc: null });
 
       const scan = await client.execJson<FolderScanResult>(`camera-scan --within ${inbox}`);
       assertEquals(scan.proposals.map(({ suggestedName, files, paths }) => ({ suggestedName, files, paths })), [

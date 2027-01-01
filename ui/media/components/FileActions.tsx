@@ -16,6 +16,7 @@ import { RestoredCompare } from './RestoredCompare.tsx';
 import { RestoreVideosDialog } from './RestoreVideosDialog.tsx';
 import { BlemishDialog } from './BlemishDialog.tsx';
 import { ALBUM_PUTS, albumPutsFor } from '../lib/album-put.ts';
+import { daysOf } from '../lib/album-details.ts';
 import { useAddToAlbum } from './AddToAlbumAction.tsx';
 import { CameraDialog } from './SetCameraAction.tsx';
 
@@ -134,8 +135,9 @@ export function useFileActions(options: FileActionsOptions): FileActions {
   const { restored, dialog: compareDialog, open: comparing } = useRestoredCompare({ media, result, canEdit });
   const albumPaths = addToAlbumPath ? [addToAlbumPath] : [];
   const [albumPut, albumLink] = albumPutsFor(albumPaths);
-  const album = useAddToAlbum(albumPut, albumPaths, reportError);
-  const linking = useAddToAlbum('link', albumPaths, reportError);
+  const albumDays = daysOf([media.takenAt]);
+  const album = useAddToAlbum(albumPut, albumPaths, albumDays, reportError);
+  const linking = useAddToAlbum('link', albumPaths, albumDays, reportError);
   const [shownPath, setShownPath] = useState(media.path);
   if (shownPath !== media.path) {
     setShownPath(media.path);

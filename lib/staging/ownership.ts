@@ -316,24 +316,28 @@ const ownedBy = async (vfs: Vfs, uid: number, files: string[]): Promise<string[]
  * Record that the caller filed `files` (node ids), of which those that are theirs count, into the new
  * album `album` (its id), before it is handed over: when it may go to a default owner who is someone
  * else, or whenever it was made by `step`. Drops the records of albums and journal entries that are no
- * more. An album made by anyone else has none, nor one left from when its group was an album before. A
- * record that cannot be written leaves only the album's undo to an administrator, so it fails nothing.
+ * more. An album made by anyone else has none, nor one left from when its group was an album before. What
+ * fails here fails nothing else, and is said in the server's log: without its record, `album undo` refuses
+ * the album, and only an administrator undoes a filing that made it the default owner's.
  */
 export const recordFiled = async (cmd: Command, album: string, files: string[], step?: AlbumStep): Promise<void> => {
   const { vfs } = cmd.sys;
   try {
-    await sweepLeft(vfs);
     // A group of someone else's that lay in the caller's staging area is no more theirs as an album.
     const theirs = (await ownedBy(vfs, cmd.access.uid, [album])).length === 1;
     if (!theirs || (!step && (isAdmin(cmd.access) || (await defaultOwnerOf(vfs, cmd.access)) === cmd.access.uid))) {
-      if (await vfs.exists(ADMIN_ACCESS, `${FILED_PATH}/${album}`)) await vfs.unlink(ADMIN_ACCESS, `${FILED_PATH}/${album}`, FILED_PATH);
-      return;
+      await dropServerRecord(vfs, FILED, album);
+    } else {
+      await writeRecord(vfs, album, { uid: cmd.access.uid, at: Date.now(), files: await ownedBy(vfs, cmd.access.uid, files), ...(step ? { step } : {}) });
     }
-    await writeRecord(vfs, album, { uid: cmd.access.uid, at: Date.now(), files: await ownedBy(vfs, cmd.access.uid, files), ...(step ? { step } : {}) });
-
+  } catch (error) {
+    console.error(`staging: who made the album ${album} and what they put in it could not be recorded, for its undo:`, error);
+  }
+  try {
+    await sweepLeft(vfs);
     await sweepServerRecords(vfs, FILED);
-  } catch {
-    // Undoing the album is an administrator's.
+  } catch (error) {
+    console.error('staging: the records of what is gone could not be dropped:', error);
   }
 };
 
@@ -355,6 +359,22 @@ export const recordMade = async (
     placed: placed.map(({ name, node }) => ({ id: node.id, name, uid: node.props.uid, ...(ids.has(node.id) ? {} : { link: true as const }) })),
     journal,
   });
+};
+
+/**
+ * Note in the caller's record of the album `album` (its id) that they took the links `unlinked` out of it and put
+ * `linked` in, so that it is still known to be as they made it. Without a record of theirs there is nothing to note.
+ */
+export const recordRelinked = async (
+  { sys: { vfs }, access }: Command,
+  album: string,
+  unlinked: ReadonlySet<string>,
+  linked: { id: string; name: string }[],
+): Promise<void> => {
+  const record = await filedByCaller(vfs, access, album);
+  if (!record?.step) return;
+  const placed = [...record.step.placed.filter((each) => !unlinked.has(each.id)), ...linked.map(({ id, name }) => ({ id, name, uid: access.uid, link: true as const }))];
+  await writeRecord(vfs, album, { ...record, step: { ...record.step, placed } });
 };
 
 /** The record of the node `id`; one that cannot be read is none. */

@@ -12,7 +12,7 @@
  * one only a machine named, or nobody, goes.
  */
 
-import { type Box, iou, SAME_FACE_IOU } from '@archive/media/face-match';
+import { type Box, DEFAULT_MIN_SCALE, iou, matchFacesUnique, SAME_FACE_IOU } from '@archive/media/face-match';
 import { DETECTED_PREFIX, isMarkedDoubt, MACHINE_SOURCES, type RegionAttrs } from '@archive/media/regions';
 
 /** An old `face-<n>` region: its name and attrs. */
@@ -66,6 +66,33 @@ const indexOf = (name: string): number => {
   return name.startsWith(DETECTED_PREFIX) && Number.isInteger(suffix) && suffix >= 0 ? suffix : -1;
 };
 
+/** The names for the new faces at `indexes`: each a `face-<n>` no region in `old` had. */
+const namesAfter = (old: { name: string }[], indexes: number[]): Map<number, string> => {
+  const free = Math.max(-1, ...old.map((region) => indexOf(region.name))) + 1;
+  return new Map(indexes.map((index, place) => [index, `${DETECTED_PREFIX}${free + place}`]));
+};
+
+/** The plan that adds `count` new faces beside the old regions and leaves every one of those as it is. */
+export const planAddition = (old: { name: string }[], count: number): RedetectPlan => ({
+  continues: new Map(),
+  kept: [],
+  removed: [],
+  created: namesAfter(old, Array.from({ length: count }, (_, index) => index)),
+});
+
+/**
+ * Which of a photo's new faces a box already there stands for: the same box, or the face a box drawn
+ * round a head was drawn around (`matchFacesUnique`). A profile that one names adds nothing, since
+ * it does not vote, and would only be a second box on the same face.
+ */
+export const alreadyBoxed = (boxes: Box[], faces: Box[]): Set<number> => {
+  const held = new Set(matchFacesUnique(boxes, faces, { margin: 0, minScale: DEFAULT_MIN_SCALE }).matches.map((match) => match.autoIndex));
+  faces.forEach((face, index) => {
+    if (boxes.some((box) => iou(box, face) >= SAME_FACE_IOU)) held.add(index);
+  });
+  return held;
+};
+
 /**
  * Pair the old regions with the new faces, best overlap first and each at most once, and say what
  * becomes of every region. A new face that continues none is created as a `face-<n>` no old region
@@ -98,10 +125,6 @@ export const planRedetection = (old: OldFace[], next: NewFace[], tolerance = 0):
     else removed.push({ name: region.name, ...(region.attrs.personId ? { personId: region.attrs.personId } : {}) });
   });
 
-  let free = Math.max(-1, ...old.map((region) => indexOf(region.name))) + 1;
-  const created = new Map<number, string>();
-  next.forEach((_, index) => {
-    if (!continues.has(index)) created.set(index, `${DETECTED_PREFIX}${free++}`);
-  });
+  const created = namesAfter(old, next.map((_, index) => index).filter((index) => !continues.has(index)));
   return { continues, kept, removed, created };
 };

@@ -27,10 +27,17 @@ const defaultLabel = (name: string): string => name === DEFAULT_CATEGORY ? 'Inbo
 /** A new category's settings, labelled `label` or by default. */
 export const newCategorySettings = (name: string, label?: string): StagingCategorySettings => ({ label: label ?? defaultLabel(name) });
 
-/** A category's settings from its attr, whatever is stored there: a missing or empty label is the default one, and any other field is left out. */
+/** The values of the setting `resent`. */
+export const RESENT_CHOICES = ['remove', 'keep'] as const;
+
+/** A category's settings from its attr, whatever is stored there: a missing or empty label is the default one, an unknown `resent` is none, and any other field is left out. */
 export const parseCategorySettings = (raw: unknown, name: string): StagingCategorySettings => {
   const stored = raw !== null && typeof raw === 'object' ? raw as Record<string, unknown> : {};
-  return newCategorySettings(name, typeof stored.label === 'string' && stored.label.trim() !== '' ? stored.label : undefined);
+  const resent = RESENT_CHOICES.find((choice) => choice === stored.resent);
+  return {
+    ...newCategorySettings(name, typeof stored.label === 'string' && stored.label.trim() !== '' ? stored.label : undefined),
+    ...(resent ? { resent } : {}),
+  };
 };
 
 /** One directory under `files/`: its name, node, and settings (parsed whether it carries the attr or not). */
@@ -57,7 +64,7 @@ export const readCategories = async (vfs: Vfs, access: Access, user: string): Pr
 };
 
 /** What `staging category` is asked to change; nothing asked is a read. */
-type CategoryEdit = { create?: boolean; remove?: boolean; label?: string };
+type CategoryEdit = { create?: boolean; remove?: boolean; label?: string; resent?: StagingCategorySettings['resent'] };
 
 /** What `editCategory` did, and the category as it now is (null once removed). */
 type CategoryEdited = { created: boolean; removed: boolean; changed: (keyof StagingCategorySettings)[]; entry: CategoryEntry | null };
@@ -78,7 +85,7 @@ export const editCategory = async (cmd: Command, user: string, name: string, edi
   const albums = categoryAlbumsPath(user, name);
   if (!name || name.includes('/') || name === '.' || name === '..') throw new Error(`invalid category name '${name}'`);
   if (edit.create && edit.remove) throw new Error('--create and --remove exclude each other');
-  if (edit.remove && edit.label !== undefined) throw new Error('--remove takes no other change');
+  if (edit.remove && (edit.label !== undefined || edit.resent !== undefined)) throw new Error('--remove takes no other change');
   if (edit.label !== undefined && edit.label.trim() === '') throw new Error('a label cannot be empty');
 
   if (edit.remove) {
@@ -112,7 +119,7 @@ export const editCategory = async (cmd: Command, user: string, name: string, edi
     }
     const home = await vfs.get(access, roots.homePath);
     const props = { uid: home.props.uid, gid: home.props.gid, mode: STAGING_MODE };
-    const settings = newCategorySettings(name, edit.label?.trim());
+    const settings = { ...newCategorySettings(name, edit.label?.trim()), ...(edit.resent ? { resent: edit.resent } : {}) };
     await vfs.ensure(access, 'directory', roots.albumsPath, name, { props });
     await vfs.create(access, 'directory', roots.filesPath, name, { props, attrs: { [CATEGORY_ATTR]: settings } });
     created = true;
@@ -122,8 +129,12 @@ export const editCategory = async (cmd: Command, user: string, name: string, edi
   if (!node || node.type !== 'directory') throw new Error(`no category ${name} in ${roots.filesPath}`);
   const attrs = node.attrs as Record<string, unknown>;
   const current = parseCategorySettings(attrs[CATEGORY_ATTR], name);
-  const next: StagingCategorySettings = { label: edit.label !== undefined ? edit.label.trim() : current.label };
-  const differ = next.label === current.label ? [] : ['label' as const];
+  const next: StagingCategorySettings = {
+    ...current,
+    ...(edit.label !== undefined ? { label: edit.label.trim() } : {}),
+    ...(edit.resent !== undefined ? { resent: edit.resent } : {}),
+  };
+  const differ = (['label', 'resent'] as const).filter((key) => next[key] !== current[key]);
   if (differ.length > 0) await vfs.update(access, path, { attrs: { [CATEGORY_ATTR]: next } });
   const changed = created ? [] : differ;
   return {

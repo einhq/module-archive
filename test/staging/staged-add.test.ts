@@ -129,6 +129,27 @@ Deno.test({
       assertEquals([await vfs.exists(ADMIN_ACCESS, made), await vfs.exists(ADMIN_ACCESS, `${files}/moss.jpg`)], [false, true]);
     });
 
+    await t.step('a new album made private is then shared with what was filed in it alone, and undone', async () => {
+      await cmd.shouldSucceed('config set CFG_DEFAULT_ACCESS_OWNER admin && config set CFG_DEFAULT_ACCESS_GROUP family');
+      await asAnna.shouldSucceed(`echo fifth > ${files}/fern.jpg && echo sixth > /home/anna/kept.jpg && chmod 600 /home/anna/kept.jpg`);
+      const { album: made, moved } = await anna.execJson<AlbumAddResult>(`album add ${ALBUMS_ROOT}/Ferns ${files}/fern.jpg /home/anna/kept.jpg --create --access private`);
+      const fern = moved[0].to;
+      await testCommands(bob).shouldFail(`cat ${fern}`);
+      const uid = (await vfs.get(ADMIN_ACCESS, '/home/anna')).props.uid;
+      const kept = (await vfs.get(ADMIN_ACCESS, '/home/anna/kept.jpg')).props;
+
+      // What the Create album dialog sends (`useNewAccess`).
+      await asAnna.shouldSucceed(`access-set ${fern} ${made} --mode 0750 -b --default-owner --no-recursive`);
+      await testCommands(bob).shouldSucceed(`cat ${fern}`);
+      assertEquals((await vfs.get(ADMIN_ACCESS, made)).props.uid, 0);
+      assertEquals((await vfs.get(ADMIN_ACCESS, '/home/anna/kept.jpg')).props, kept);
+      assertEquals((await vfs.get(ADMIN_ACCESS, `${made}/kept.jpg`, { follow: false })).props.uid, uid);
+
+      await asAnna.shouldSucceed(`album undo ${made}`);
+      assertEquals([await vfs.exists(ADMIN_ACCESS, made), (await vfs.get(ADMIN_ACCESS, `${files}/fern.jpg`)).props.uid], [false, uid]);
+      await cmd.shouldSucceed('config unset CFG_DEFAULT_ACCESS_OWNER && config unset CFG_DEFAULT_ACCESS_GROUP');
+    });
+
     await t.step('--link is refused for anything but add', async () => {
       await asAnna.shouldFailWith(`album move ${album} ${files}/dune.jpg --link`, '--link is for add');
     });

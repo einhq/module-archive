@@ -476,6 +476,14 @@ Deno.test({
       await cmd.shouldFail('info /home/admin/staging/files/inbox/upload-2026-10-16/again.gpx');
     });
 
+    await t.step('track-stage refuses a link, and leaves it and the file it leads to', async () => {
+      await write('/linked.gpx', GPX.replace('creator="test"', 'creator="Exempel Trail"'));
+      const link = '/home/admin/staging/files/inbox/upload-2026-10-16/link.gpx';
+      await cmd.shouldSucceed(`ln -s /linked.gpx ${link}`);
+      await cmd.shouldFailWith(`track-stage ${link} --track logger`, 'is a link, not a file');
+      await cmd.shouldSucceed(`info /linked.gpx && rm ${link}`);
+    });
+
     await t.step("track-stage matches a device's own manufacturer and model", async () => {
       await cmd.shouldSucceed("device-create 'Old etrex' --driver tracker --manufacturer Exempel --model 'Hiker 30'");
       await write(

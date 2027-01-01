@@ -548,7 +548,7 @@ export function MediaSidebar(
             )}
             <Group gap='xs' mt={8} wrap='wrap'>
               {/* A visitor is not told who else may see it. */}
-              {details && access && !isGuest(access) && <AccessChip path={media.path} ownership={details.ownership} compact />}
+              {details && access && !isGuest(access) && <AccessChip path={media.path} ownership={details.reached ?? details.ownership} compact />}
               <NodeLabels path={media.path} />
             </Group>
           </Box>

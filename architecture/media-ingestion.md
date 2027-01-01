@@ -45,6 +45,7 @@ waits for rather than by a shared DAG:
    | `media-faces`            | `metadata.interpreted` (image)                                                                         | pool `faces` (1 model slot, priority 100), then `face-crops` (1 cpu)                                                                 |
    | `media-video-faces`      | `metadata.interpreted` (video)                                                                         | pool `faces` (1 model slot, priority 50), then `face-crops` (1 cpu)                                                                  |
    | `media-faces-stale`      | `faces.stale` (image/video), not `undecodable`                                                         | pool `faces` (1 model slot; priority 20/10), then `face-crops` (1 cpu)                                                               |
+   | `media-faces-profiles`   | `faces.profiles-owed` (image, bulk lane), not `facesProfiles`                                          | pool `faces` (1 model slot, priority 0), then `face-crops` and `person-assign` (1 cpu, attaching only)                               |
    | `media-face-assign`      | `faces.completed` (with faces), `faces.unhidden`                                                       | pool `person-assign` (1 cpu, exclusive `person-mint`)                                                                                |
    | `media-voiceprint`       | `transcript.generated`, `speakers.missing`; not `speakersAt`                                           | pool `diarize` (1 model slot; priority 30)                                                                                           |
    | `media-voiceprint-stale` | `speakers.stale`, not `undecodable`                                                                    | pool `diarize` (1 model slot; priority 10)                                                                                           |
@@ -687,7 +688,9 @@ waits for rather than by a shared DAG:
    dangling one — a **random** visible member (a stack's front, images before videos before
    recordings), so every album has a picture that stands for it in the grid, the search card and
    the timeline; an explicit cover, set by the importer, `album set <path> cover <file>` or "Set as
-   cover" on a single selected picture in the album grid, is never replaced. Random rather than
+   cover" on a single selected picture in the album grid, is never replaced. A cover importer up to
+   0.17.2 left at `<album>/<picture>`, where the picture is in the album's `files/`, is pointed at it by
+   `cover-repair --apply`, declared as the repair `covers`. Random rather than
    first because the first file of an album is the first frame of the first morning. The link it
    creates is a `child-attached` on the album, which the bridge cannot tell from a member (the
    event does not say which child), so the pipeline folds one further no-op run — once per album.
@@ -1189,7 +1192,7 @@ sparser past half an hour), follows each face from frame to frame and groups the
 file by vector, never joining two faces seen in the same frame. The region's box, landmarks and
 pose are its clearest sighting, at `atSeconds`; `appearances` are when it is on screen; its vector
 is the mean of its best sightings, compared with photos' faces like any other; and its child
-`track` (`application/x-ndjson`) logs its box in every sampled frame, a `[t, x, y, width, height]`
+`track` (`application/x-ndjson`, on the db tier; `face-track-repair` moves there those archive up to 0.22.29 kept among the originals) logs its box in every sampled frame, a `[t, x, y, width, height]`
 line each, which the lightbox follows between the seconds. The gate below
 judges that clearest sighting, and assignment rules a person out of a video face only for a face
 of the same video on screen at the same time — one person the grouping left as two faces is two
@@ -1203,9 +1206,21 @@ every person field live on the region; the embedding carries only its type and c
 nothing stores an id in either direction — a face found by vector search is mapped to its region
 with one batched `getParentLinksByIds`, and a region to its embedding with `getChildLinksByIds`.
 Only detections that pass the **quality gate** (`@archive/media/face-quality`: confidence ≥
-`CFG_FACE_MIN_CONFIDENCE` 0.7, shorter side ≥ `CFG_FACE_MIN_SIZE` 24 px, head turn ≤
-`CFG_FACE_MAX_YAW` 80° estimated from the five landmarks) are stored at all; the measurements
-behind those numbers are in `wow/history/media-regions.md`. An import may create named
+`CFG_FACE_MIN_CONFIDENCE` 0.7, shorter side ≥ `CFG_FACE_MIN_SIZE` 24 px) are stored at all; the
+measurements behind those numbers are in `wow/history/media-regions.md`. A head turned more than
+`CFG_FACE_MAX_YAW` 80°, estimated from the five landmarks, is a **profile**: a face like any other, whose
+vector has the `embeddingType` `face_transface_profile`. Every search of faces is within `face_transface`,
+so a profile never votes, seeds or clusters, while `assign-faces` reads its vector and lets it join whoever
+the other faces say (EIN-2746: at 75 to 80° a face still joins for 74 %, 0.4 % of those wrongly). One that
+a `manual-*` box already stands for (`alreadyBoxed`) is not stored. Archive up to 0.22.29 left profiles out:
+`detect-faces --profiles` adds only them to a photo, touching no other region, `facesProfiles` on the file
+says it has been looked at, and `assign-faces --no-create` then attaches them: `facesAt` stays, since a new
+one would start a person for every older face left without one. The declared repair `face-profiles-repair` announces `faces.profiles-owed`
+in the bulk lane for the photos without it: 5,000 a run, and none while other media work is ready and being done, since the
+models worker gives every kind its turn whatever its lane. Until none is left it exits
+`STEP_EXIT_TEMPORARY`, so the `repairs` service goes on with it every hour. A detected face nobody is on that is under 40 px or below
+confidence 0.85 (`isUnclear`) is `unclear` in `media-details`: the lightbox draws it only in Edit faces, and
+`unknownFaces` leaves it out. An import may create named
 manual regions with a `detectedBy` of its own; `face-add` creates a
 manual region with a singleton unnamed person so the ordinary naming and merge tools can curate
 it; on a video it takes `--at`, the second of the frame the box was drawn on, which becomes the
@@ -1343,6 +1358,14 @@ or a `born` only known as `before` some date rules nobody out. `person-merge` an
 `person-detach --to` leave such faces where they are and report them (`beforeBirth`), until
 `--before-birth` says they are that person all the same; the Web UI offers that as **Move anyway**.
 `person-check` lists the ones already there.
+
+**Faces change with the years.** In `assign-faces` a neighbour's vote depends on the time between the
+two photos (`@archive/media/face-time`, EIN-2737): at most two years apart it votes from a likeness
+0.06 below `CFG_FACE_VOTE_THRESHOLD`, and its weight fades with the years, over two for a face its
+person had before 18 and over ten for anybody else, never below 0.3. A named person whose
+nearest face somebody tagged is below the setting wins only when it is 0.03 nearer than anybody else's. A photo without a date, or with
+an `about` one, is decided without regard to time. `face-rematch` decides by the same rules and
+settings; `cluster-faces` does not look at the time.
 
 **Undoing a fused person.** Those fences narrow the failure without closing it, so there is a
 repair. `subcluster-faces <person>` (read-only) re-clusters one person's own faces with

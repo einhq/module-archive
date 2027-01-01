@@ -1,10 +1,10 @@
 /**
  * `staging status` reads a staging area without writing to it: per category the staged originals
  * by kind from one aggregate (renditions and versions are not originals), with the exact copies
- * among them by where their originals lie, its label, today's upload folder, and the GPX files
+ * among them by where their originals lie and those still to be interpreted apart, its label, today's upload folder, and the GPX files
  * waiting for a device and GEDCOM files waiting to be imported in it.
  */
-import type { StagingStatus } from '@archive/staging/api';
+import type { StagingList, StagingStatus } from '@archive/staging/api';
 import { assertEquals, assertMatch } from '@std/assert';
 import { ADMIN_ACCESS, createTestContext, testCommands } from '@ein/testing';
 
@@ -34,11 +34,15 @@ Deno.test({ name: 'staging status', sanitizeResources: false, sanitizeOps: false
       await cmd.shouldSucceed(`mknode -t file ${path}`);
       await vfs.update(ADMIN_ACCESS, path, { attrs });
     };
-    const read = { indexedAt: '2026-10-16T10:00:00Z' };
+    const read = { indexedAt: '2026-10-16T10:00:00Z', interpretedAt: '2026-10-16T10:00:01Z' };
     await file(`${BATCH}/waiting.jpg`, { mimetype: 'image/jpeg', size: 100 });
     const copy = (where: string) => ({ duplicate: { inbox: 'anna', sha256: 'c'.repeat(64), at: '2026-10-16T10:00:00Z', kind: 'exact', where, of: 'x' } });
     await file(`${BATCH}/dated.mp4`, { mimetype: 'video/mp4', size: 1000, ...read, takenAtUtc: '2019-06-14T10:00:00Z', ...copy('inbox') });
     await file(`${BATCH}/undated.jpg`, { mimetype: 'image/jpeg', size: 200, ...read, ...copy('library') });
+    // Read, and its date not made out yet: neither undated nor without a camera so far. One that got a date another way waits for nothing, nor does one nothing can decode.
+    await file(`${BATCH}/read.jpg`, { mimetype: 'image/jpeg', size: 1, indexedAt: read.indexedAt });
+    await file(`${BATCH}/set.jpg`, { mimetype: 'image/jpeg', size: 1, indexedAt: read.indexedAt, takenAtUtc: '2019-06-14T10:00:00Z' });
+    await file(`${BATCH}/broken.mp4`, { mimetype: 'video/mp4', size: 1, indexedAt: read.indexedAt, undecodable: 'no moov atom' });
     // An empty upload never gets indexed, so it never counts as waiting for it.
     await file(`${BATCH}/empty.jpg`, { mimetype: 'image/jpeg', size: 0 });
     await file(`${BATCH}/notes.json`, { mimetype: 'application/json', size: 10 });
@@ -76,13 +80,14 @@ Deno.test({ name: 'staging status', sanitizeResources: false, sanitizeOps: false
       assertEquals(status.categories.map((category) => category.name), ['inbox', 'scans']);
       const [inbox, scans] = status.categories;
       assertEquals(inbox.counts, {
-        files: 4,
+        files: 7,
         other: 1,
         indexing: 1,
-        indexed: 2,
-        undated: 1,
-        noCamera: 2,
-        bytes: 1310,
+        indexed: 5,
+        interpreting: 1,
+        undated: 2,
+        noCamera: 4,
+        bytes: 1313,
         copies: { library: 1, inbox: 1 },
         near: { library: 0, inbox: 0 },
       });
@@ -96,6 +101,7 @@ Deno.test({ name: 'staging status', sanitizeResources: false, sanitizeOps: false
         other: 3,
         indexing: 0,
         indexed: 1,
+        interpreting: 0,
         undated: 1,
         noCamera: 1,
         bytes: 3060,
@@ -104,6 +110,22 @@ Deno.test({ name: 'staging status', sanitizeResources: false, sanitizeOps: false
       });
       assertEquals([scans.label, scans.settings], ['Box 3', { label: 'Box 3' }]);
       assertEquals(scans.waiting, { routes: [`${STAGING}/files/scans/trip/hike.gpx`], trees: [`${STAGING}/files/scans/tree.ged`] });
+    });
+
+    await t.step('the categories named are counted alone, and one there is not is an error', async () => {
+      const all = await client.execJson<StagingStatus>('staging status --user anna');
+      const one = await client.execJson<StagingStatus>('staging status scans --user anna');
+      assertEquals(one, { ...all, categories: all.categories.filter((category) => category.name === 'scans') });
+      await cmd.shouldFailWith('staging status scans prints --user anna', 'no category prints');
+    });
+
+    await t.step('--list gives the categories without what they hold', async () => {
+      const all = await client.execJson<StagingStatus>('staging status --user anna');
+      const list = await client.execJson<StagingList>('staging status --list --user anna');
+      assertEquals(list, {
+        ...all,
+        categories: all.categories.map(({ name, id, path, albumsPath, uploadPath, label, settings }) => ({ name, id, path, albumsPath, uploadPath, label, settings })),
+      });
     });
   } finally {
     client.close();

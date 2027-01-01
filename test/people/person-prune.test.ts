@@ -151,6 +151,17 @@ Deno.test({ name: 'person-prune', sanitizeResources: false, sanitizeOps: false }
       assertEquals(Object.hasOwn(await attrsOf(veiled.facePaths[0]), 'personId'), false);
     });
 
+    await t.step('a link in a trash keeps its person, and no longer once the trash is emptied', async () => {
+      const linked = await seed('linkedtrash', [{}]);
+      await client.exec(`mkdir -p /img/linking && ln -s ${linked.path} /img/linking/someone`);
+      const { entries: [entry] } = await client.execJson<TrashPutResult>('trash put /img/linking');
+      assertEquals((await client.execJson<PruneResult>('person-prune --apply')).removed, 0);
+      assertEquals(await exists(linked.path), true);
+      await client.exec(`trash empty ${entry.id}`);
+      assertEquals((await client.execJson<PruneResult>('person-prune --apply')).removed, 1);
+      assertEquals(await exists(linked.path), false);
+    });
+
     await t.step('a voice seen speaking with a face that went names nobody', async () => {
       const seen = await seed('seen', [{}]);
       const path = await voice('seen', { asdPersonId: seen.id, asdScore: 0.9 });

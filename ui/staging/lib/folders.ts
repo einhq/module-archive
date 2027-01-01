@@ -65,16 +65,19 @@ export const isFolderName = (name: string): boolean => name !== '' && name !== '
 /** The Files tab's `?view=` that shows every entry of the folder, whatever its type; without it, its media. */
 export const NODES_VIEW = 'nodes';
 
-/** The page of `category`: its Files tab, at the folder `dir` below it (none: the category itself), in the Nodes view when asked. */
-export const categoryRoute = (category: string, dir = '', nodes = false): string => {
-  const params = new URLSearchParams({ c: category });
+/** The page of `category`, on the tab it opens on. */
+export const categoryRoute = (category: string): string => `/staging?${new URLSearchParams({ c: category })}`;
+
+/** The Files tab of `category`, at the folder `dir` below it (none: the category itself), in the Nodes view when asked. */
+export const filesRoute = (category: string, dir = '', nodes = false): string => {
+  const params = new URLSearchParams({ c: category, tab: 'files' });
   if (dir) params.set('dir', dir);
   if (nodes) params.set('view', NODES_VIEW);
   return `/staging?${params}`;
 };
 
-/** The page of the staged folder `path`, whichever category it is in, in the Nodes view when asked; undefined for a path that is not one. */
+/** The Files tab at the staged folder `path`, whichever category it is in, in the Nodes view when asked; undefined for a path that is not one. */
 export const folderRoute = (path: string, nodes = false): string | undefined => {
   const parsed = parseStagedPath(path);
-  return parsed?.area === 'files' && parsed.category !== undefined ? categoryRoute(parsed.category, parsed.rest, nodes) : undefined;
+  return parsed?.area === 'files' && parsed.category !== undefined ? filesRoute(parsed.category, parsed.rest, nodes) : undefined;
 };

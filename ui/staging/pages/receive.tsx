@@ -3,7 +3,8 @@ import { addToQueue, currentUser, takeSharedFiles } from '@ein/ui/signals';
 import { Alert, Loader } from '@mantine/core';
 import { useSignals } from '@preact/signals-react/runtime';
 import { useEffect, useRef, useState } from 'react';
-import { useStagingStatus } from '../hooks/useStagingStatus.ts';
+import { categoryRoute } from '../lib/folders.ts';
+import { useStagingList } from '../hooks/useStagingStatus.ts';
 
 /** The shell's dialog takes its frame from here, for the moment the files are queued. */
 export const handle = { title: 'Upload', icon: 'upload', pattern: 'staging', dialogSize: 'sm', signedIn: true };
@@ -22,18 +23,18 @@ export default function ReceivePage() {
 
 function Receive({ user }: { user: string }) {
   const surface = useSurface();
-  const status = useStagingStatus(user);
+  const list = useStagingList(user);
   const [files] = useState<File[]>(takeSharedFiles);
   const queued = useRef(false);
-  const target = status.data?.categories.find((category) => category.name === status.data?.defaultCategory);
+  const target = list.data?.categories.find((category) => category.name === list.data?.defaultCategory);
 
   useEffect(() => {
     if (!target || queued.current) return;
     queued.current = true;
     if (files.length > 0) addToQueue(files, target.uploadPath, { label: target.label });
-    surface.openPage(`/staging?c=${encodeURIComponent(target.name)}`);
+    surface.openPage(categoryRoute(target.name));
   }, [target]);
 
-  if (status.error) return <Alert color='red' variant='light'>{status.error.message}</Alert>;
+  if (list.error) return <Alert color='red' variant='light'>{list.error.message}</Alert>;
   return <Loader size='sm' />;
 }

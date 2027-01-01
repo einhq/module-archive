@@ -55,7 +55,7 @@ export const ensureFolder = async (vfs: Vfs, access: Access, path: string): Prom
 type FileSourceOptions = {
   /** The file's SHA-256 (`sha256Hex`), which says whether the folder holds it already. */
   sha256: string;
-  /** Copy the file into the folder and leave it where it is, instead of moving it. */
+  /** Copy the file into the folder and leave it where it is, instead of moving it, as for a softlink. */
   copy?: boolean;
   /** The name to file it under, instead of its own. */
   name?: string;
@@ -68,9 +68,10 @@ type Filed = { path: string; reused: boolean };
 
 /**
  * A new file `name` in `folder` with the bytes of the file at `from`. What was made from the file
- * there, such as the text read out of it under its `metadata`, stays with it.
+ * there, such as the text read out of it under its `metadata`, stays with it. `mode` is the new
+ * file's, its maker's default when not given.
  */
-async function copyBytes(vfs: Vfs, access: Access, from: string, folder: string, name: string): Promise<void> {
+async function copyBytes(vfs: Vfs, access: Access, from: string, folder: string, name: string, mode?: number): Promise<void> {
   const source = await vfs.open(access, from, { mode: 'r' });
   let bytes: Uint8Array;
   try {
@@ -78,7 +79,7 @@ async function copyBytes(vfs: Vfs, access: Access, from: string, folder: string,
   } finally {
     await source.close();
   }
-  await vfs.create(access, 'file', folder, name);
+  await vfs.create(access, 'file', folder, name, mode === undefined ? {} : { props: { mode } });
   const copy = await vfs.open(access, `${folder}/${name}`, { mode: 'w' });
   try {
     await copy.write(bytes);
@@ -87,24 +88,37 @@ async function copyBytes(vfs: Vfs, access: Access, from: string, folder: string,
   }
 }
 
+/** Whether the paths `a` and `b` lead to one node, softlinks followed. */
+const isSameNode = async (vfs: Vfs, access: Access, a: string, b: string): Promise<boolean> => {
+  const [one, other] = await Promise.all([vfs.resolveEntry(access, a), vfs.resolveEntry(access, b)]);
+  return one.vfs === other.vfs && one.id === other.id;
+};
+
 /**
  * File the file at `from` in `folder`, made if missing: moved there (its bytes copied, with
  * `copy`) under its own name or `name`, or the first free `name-2.ext`. A file in the folder with
  * the same bytes is the source instead, and the one at `from` is removed (left, with `copy`): a
- * file brought in twice is kept once.
+ * file brought in twice is kept once. Nothing is removed when `from` leads to that very file, by
+ * whatever path. A softlink at `from`, such as another node's source link, stays where it is, and
+ * so does the file it leads to: that is copied.
  */
 export async function fileSource(vfs: Vfs, access: Access, from: string, folder: string, opts: FileSourceOptions): Promise<Filed> {
   await ensureFolder(vfs, access, folder);
+  const linked = Boolean((await vfs.get(access, from, { readlink: true })).props.softlink);
+  const copy = opts.copy || linked;
   const held = await vfs.children(access, folder, { follow: false });
   const same = held.find((entry) => entry.node.type === 'file' && (entry.node.attrs as { sha256?: unknown }).sha256 === opts.sha256);
   if (same) {
     const path = `${folder}/${same.name}`;
-    if (path !== from && !opts.copy) await vfs.unlink(access, from, dirname(from), { recursive: true });
+    if (!copy && !await isSameNode(vfs, access, path, from)) await vfs.unlink(access, from, dirname(from), { recursive: true, readlink: true });
     return { path, reused: true };
   }
 
   const name = freeName(opts.name ?? basename(from), await takenNames(vfs, access, folder));
-  if (opts.copy) await copyBytes(vfs, access, from, folder, name);
+  // Nobody asked for a copy of what a link leads to, so it is no more open than the file is, a
+  // hidden one hidden; its maker may write it.
+  const mode = linked && !opts.copy ? (await vfs.get(access, from)).props.mode | 0o600 : undefined;
+  if (copy) await copyBytes(vfs, access, from, folder, name, mode);
   else await vfs.rename(access, dirname(from), basename(from), folder, name, { failIfExists: true });
   const path = `${folder}/${name}`;
   if (opts.attrs) await vfs.update(access, path, { attrs: opts.attrs });
@@ -201,8 +215,8 @@ export async function moveSources(vfs: Vfs, access: Access, from: string, to: st
  * When the file is one of `shared` folder's, `access` added it (owns it) and no other link names
  * it, it is removed too, so a document added to a person by mistake leaves nothing behind; one
  * someone else added stays for whatever else they linked it from. A link in a folder `access` may
- * not reach counts too; one in a trash does not. Answers the link and the file removed; throws when
- * `node` links no such source.
+ * not reach counts too, and so does one in anyone's trash, which a restore brings back. Answers
+ * the link and the file removed; throws when `node` links no such source.
  */
 export async function unlinkSource(vfs: Vfs, access: Access, node: string, source: string, shared: string): Promise<{ link: string; removed?: string }> {
   const link = (await readSources(vfs, access, node)).find((l) => l.target === source || l.name === source);
@@ -211,7 +225,7 @@ export async function unlinkSource(vfs: Vfs, access: Access, node: string, sourc
   if (dirname(link.target) !== shared) return { link: link.linkPath };
   const file = await vfs.get(access, link.target, { follow: false }).catch(() => undefined);
   if (!file || file.props.uid !== access.uid) return { link: link.linkPath };
-  if ((await vfs.findLinks(ADMIN_ACCESS, link.target, 1)).length > 0) return { link: link.linkPath };
+  if ((await vfs.findLinks(ADMIN_ACCESS, link.target, 1, { trashed: true })).length > 0) return { link: link.linkPath };
   await vfs.unlink(access, link.target, shared, { recursive: true });
   return { link: link.linkPath, removed: link.target };
 }

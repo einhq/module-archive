@@ -81,7 +81,7 @@ const resolveSets = async (
   scope: DedupeScope,
   reads: ReadSet[],
   dryRun: boolean,
-  { keepIn, from }: Pick<DedupeOptions, 'keepIn' | 'from'> = {},
+  { keepIn, from, told }: Pick<DedupeOptions, 'keepIn' | 'from' | 'told'> = {},
 ): Promise<Resolved> => {
   const sets = reads.map((read) => read.set);
   const pairs = sets.map((set) => ({ keep: pathIn(set, set.keep), drops: set.discard.map((id) => pathIn(set, id)) }));
@@ -101,9 +101,10 @@ const resolveSets = async (
   let merged: MergedSet[] = [];
   const deciding = cmd.forDecision(monotonicUlid());
   const discarded = await discardStagedMany(deciding, scope.user, scope.category, drops, {
-    label: `${words.from} from ${label}: ${words.count(drops.length)}`,
+    label: told?.label ?? `${words.from} from ${label}: ${words.count(drops.length)}`,
     action: 'dedupe',
     summary: (count) => {
+      if (told) return told.summary(count);
       if (keepIn !== undefined) return `${words.count(count)} removed, kept in ${folderName(keepIn)}`;
       if (from !== undefined) return `${words.count(count)} removed from ${folderName(from)}`;
       return `${words.count(count)} of ${sets.length.toLocaleString('en')} ${sets.length === 1 ? 'photo' : 'photos'} removed`;
@@ -138,6 +139,8 @@ type DedupeOptions = {
   keepIn?: string;
   /** Drop only files that lie directly in this folder. */
   from?: string;
+  /** What the trash batch and the journal entry say, instead of the words for a person's own decision. */
+  told?: { label: string; summary: (files: number) => string };
   dryRun?: boolean;
 };
 

@@ -1,0 +1,170 @@
+#!ts
+/**
+ * cover-repair — put right the covers that name a picture's place without the album's `files/`.
+ *
+ * An album from the old archive keeps its pictures in `files/`, and a cover it had may still name one
+ * as it lay before that: `<album>/<picture>`. importer up to 0.17.2 made the `coverPhoto` link of an
+ * album, a person, a location or a camera from it as it was, so it leads nowhere.
+ *
+ * A cover with such a path is looked at when nothing is there, not even a link that leads nowhere. It
+ * is pointed at what has that name in the album's `files/`, and stays whose it is; with nothing there
+ * it is removed. It is left as it is while the picture may come back: when it is in somebody's trash,
+ * or the album, its `files/` or what `files/` links to cannot be reached, as on a mount that is away.
+ *
+ * It says what it would do; `--apply` writes. It can be stopped, and run again at any time.
+ */
+
+import type { CmdReturn, Command, Node, NodeId, NodeResolveOptions } from '@ein/client';
+import { ADMIN_ACCESS, COVER_LINK_NAME, matchLinkAccess, NodeNotFoundError, parseArgs } from '@ein/client';
+import { HOMES_PATH, USER_TRASH_DIR } from '@ein/paths';
+import { basename, dirname } from '@std/path';
+import type { CoverRepairAnswer } from '@archive/media/api';
+import { NODE_TYPE_ALBUM } from '@archive/media/types';
+import { ALBUMS_ROOT } from '@archive/paths';
+
+/** Softlinks one query page returns. */
+const PAGE = 1000;
+
+/** What a trash says of something in it: the path it had, and the folder it was in. */
+type TrashEntryAttrs = { origPath?: unknown; origParentId?: unknown };
+
+/** Whether `target` names something directly in an album of the library. */
+const isInAlbumItself = (target: string): boolean => dirname(dirname(target)) === ALBUMS_ROOT;
+
+const coverRepair = async (cmd: Command): CmdReturn => {
+  const flags = parseArgs(cmd.args, { boolean: ['apply', 'verbose'], alias: { v: 'verbose' } });
+  const apply = Boolean(flags.apply);
+  const verbose = Boolean(flags.verbose);
+  const vfs = cmd.sys.vfs;
+  let stopped = false;
+  cmd.onInterrupt(() => stopped = true);
+
+  /** The node at `path`, or undefined when nothing is there; any other failure to read it is thrown. */
+  const read = async (path: string, opts?: NodeResolveOptions): Promise<Node | undefined> => {
+    try {
+      return await vfs.get(ADMIN_ACCESS, path, opts);
+    } catch (error) {
+      if (error instanceof NodeNotFoundError) return undefined;
+      throw error;
+    }
+  };
+
+  /** What is in the folder at `path`; nothing when it is not there. */
+  const list = async (path: string) => await read(path) ? await vfs.children(ADMIN_ACCESS, path) : [];
+
+  /** What tells whether the file that was at `path`, in the folder with the id `folder`, is in a trash, by what the trashes hold now. */
+  const readTrashes = async (): Promise<(path: string, folder: NodeId) => boolean> => {
+    const trashed = new Set<unknown>();
+    const note = ({ origPath, origParentId }: TrashEntryAttrs) => {
+      if (typeof origPath !== 'string') return;
+      trashed.add(origPath);
+      // The folder may have another path since.
+      if (origParentId) trashed.add(`${origParentId}/${basename(origPath)}`);
+    };
+    for (const home of await vfs.children(ADMIN_ACCESS, HOMES_PATH)) {
+      const trash = `${HOMES_PATH}/${home.name}/${USER_TRASH_DIR}`;
+      for (const entry of await list(trash)) {
+        note(entry.node.attrs);
+        // What was trashed together lies one folder down.
+        const batched = entry.node.attrs.batch ? await list(`${trash}/${entry.name}`) : [];
+        for (const inner of batched) note(inner.node.attrs);
+      }
+    }
+    return (path, folder) => trashed.has(path) || trashed.has(`${folder}/${basename(path)}`);
+  };
+
+  /** What a cover that names `target`, where nothing is, needs: another target, null to be removed, or undefined when it stays as it is. */
+  const mend = async (target: string, inTrash: (path: string, folder: NodeId) => boolean): Promise<string | null | undefined> => {
+    const album = await read(dirname(target));
+    if (album?.type !== NODE_TYPE_ALBUM || inTrash(target, album.id)) return undefined;
+    const files = `${dirname(target)}/files`;
+    const folder = await read(files);
+    // The place of a mount that is away is there, but not what is mounted.
+    if (!folder) return inTrash(files, album.id) || await read(files, { readlink: true, readmount: true }) ? undefined : null;
+    const picture = `${files}/${basename(target)}`;
+    if (!await read(picture, { readlink: true })) return inTrash(picture, folder.id) ? undefined : null;
+    return (await read(picture))?.type === 'file' ? picture : undefined;
+  };
+
+  const answer: CoverRepairAnswer = { checked: 0, repointed: 0, removed: 0, failed: 0, complete: true, applied: apply, ...(verbose ? { covers: [] } : {}) };
+  let after: { value: string | null; id: NodeId } | undefined;
+  for (let ended = false; !ended && !stopped;) {
+    const page = await vfs.query(ADMIN_ACCESS, { types: ['softlink'], after, limit: PAGE });
+    ended = page.length < PAGE;
+    after = page.length > 0 ? { value: null, id: page[page.length - 1].id } : undefined;
+
+    const failed = async (path: string, error: unknown): Promise<void> => {
+      answer.failed++;
+      await cmd.writeError(`cover-repair: ${path}: ${error instanceof Error ? error.message : String(error)}\n`);
+    };
+
+    const astray: { path: string; target: string }[] = [];
+    for (const { absPath, node } of page) {
+      if (basename(absPath) !== COVER_LINK_NAME) continue;
+      answer.checked++;
+      const target = node.props.softlink ?? '';
+      if (!isInAlbumItself(target)) continue;
+      try {
+        if (!await read(target, { readlink: true })) astray.push({ path: absPath, target });
+      } catch (error) {
+        await failed(absPath, error);
+      }
+    }
+    if (astray.length === 0) continue;
+
+    // Read after the covers, so that a picture trashed meanwhile is among what the trashes hold.
+    const inTrash = await readTrashes();
+    for (const { path, target } of astray) {
+      if (stopped) break;
+      try {
+        const now = await mend(target, inTrash);
+        if (now === undefined) continue;
+        if (apply) {
+          // A cover somebody chose since the page was read is theirs.
+          if ((await read(path, { follow: false }))?.props.softlink !== target) continue;
+          if (now === null) {
+            await vfs.unlink(ADMIN_ACCESS, path, dirname(path), { follow: false });
+          } else {
+            await vfs.update(ADMIN_ACCESS, path, { follow: false, props: { softlink: now } });
+            await matchLinkAccess(vfs, [now]);
+          }
+        }
+        if (now === null) answer.removed++;
+        else answer.repointed++;
+        answer.covers?.push({ path, from: target, to: now });
+        if (verbose && !cmd.json) await cmd.writeLn(`${path}: ${target} -> ${now ?? '(removed)'}`);
+      } catch (error) {
+        await failed(path, error);
+      }
+    }
+  }
+  answer.complete = !stopped;
+
+  if (cmd.json) {
+    await cmd.writeJSON(answer satisfies CoverRepairAnswer);
+  } else {
+    await cmd.writeLn(
+      `${answer.checked} cover(s) checked${answer.complete ? '' : ', not all: run it again'}: ` +
+        `${answer.repointed} ${apply ? 'pointed' : 'to be pointed'} at the picture in files/, ${answer.removed} ${apply ? 'removed' : 'to be removed'}` +
+        `${answer.failed > 0 ? `, ${answer.failed} failed` : ''}${apply ? '' : ' (nothing written: --apply writes)'}`,
+    );
+  }
+  if (stopped) return 130;
+  return answer.failed > 0 ? 1 : 0;
+};
+
+coverRepair.spec = {
+  name: 'cover-repair',
+  effect: 'read' as const,
+  admin: true,
+  description: "Point the covers an import left at a picture's place outside its album's files/ at the picture, and remove those whose picture is gone",
+  args: [],
+  flags: [
+    { name: 'apply', writes: true, type: 'bool' as const, description: 'write it (default is a dry run)' },
+    { name: 'verbose', type: 'bool' as const, description: 'name each cover' },
+  ],
+  examples: ['cover-repair', 'cover-repair --apply'],
+  returns: 'how many covers it looked at, how many it pointed at their picture and how many it removed, or would, and how many failed. No picture is changed.',
+};
+
+export default coverRepair;

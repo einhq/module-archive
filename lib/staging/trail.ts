@@ -6,6 +6,8 @@
  */
 import { ADMIN_ACCESS, type Command, type Node } from '@ein/client';
 import type { AuditChange, AuditQuery, AuditRecord } from '@ein/api';
+import { isAdministrator } from '@archive/staging/administrators';
+import { dirname } from '@std/path';
 
 type Vfs = Command['sys']['vfs'];
 type Access = Command['access'];
@@ -49,8 +51,8 @@ export const trailsOf = async (vfs: Vfs, ids: string[], from: string, op?: Audit
 /** What a decision did to one node (`done`), and what undoing it has done (`undone`), oldest first. */
 export type Trail = { id: string; type: string; done: AuditRecord[]; undone: AuditRecord[] };
 
-/** A decision as the trail has it: the record that made its journal entry, and what it and its undos did, by node. */
-export type Decision = { made: AuditRecord; trails: Map<string, Trail> };
+/** A decision as the trail has it: the record that made its journal entry, what it and its undos did, by node, and whose undos settle what is back (`isSettledBy`). */
+export type Decision = { made: AuditRecord; trails: Map<string, Trail>; undoers: ReadonlySet<number> };
 
 /** The record that made the node `id`. */
 export const recordOfMaking = async (vfs: Vfs, id: string): Promise<AuditRecord | undefined> => (await vfs.audit(ADMIN_ACCESS, { nodeId: id, op: 'create', limit: 1 }))[0];
@@ -62,8 +64,29 @@ export const recordOfMaking = async (vfs: Vfs, id: string): Promise<AuditRecord 
 export const isOfDecision = (made: AuditRecord, record: AuditRecord): boolean =>
   record.decision === made.decision && (record.uid === made.uid || record.uid === ADMIN_ACCESS.uid);
 
-/** What the decision whose journal entry was made by the record `made` did (`isOfDecision`), the entry itself left out. */
-export const readDecision = async (vfs: Vfs, made: AuditRecord): Promise<Decision> => {
+/**
+ * Whether what `record`, a write of an undo of `decision`, gave back counts as given back: what has changed since is then
+ * somebody's choice, and stays. Whoever else may write in the journal can run an undo too. That says where things went, but not
+ * that the owner had them back.
+ */
+export const isSettledBy = ({ undoers }: Pick<Decision, 'undoers'>, record: AuditRecord): boolean => undoers.has(record.uid);
+
+/**
+ * Those of `uids` whose undos settle what is back of the decision whose journal entry was made by the record `made`, when `caller`
+ * undoes it: the caller, who made the entry, whose staging area it is in, and administrators.
+ */
+const undoersAmong = async (vfs: Vfs, made: AuditRecord, caller: Access, uids: Iterable<number>): Promise<Set<number>> => {
+  const home = dirname(dirname(dirname(made.path)));
+  const undoers = new Set([caller.uid, made.uid, (await vfs.get(READER, home)).props.uid]);
+  for (const uid of new Set(uids).difference(undoers)) if (await isAdministrator(vfs, uid)) undoers.add(uid);
+  return undoers;
+};
+
+/**
+ * What the decision whose journal entry, `<home>/staging/journal/<entry>`, was made by the record `made` did (`isOfDecision`), and its
+ * undos, whoever ran them, for `caller` to undo it; the entry itself is left out.
+ */
+export const readDecision = async (vfs: Vfs, made: AuditRecord, caller: Access): Promise<Decision> => {
   const trails = new Map<string, Trail>();
   const add = (record: AuditRecord, list: 'done' | 'undone') => {
     if (record.nodeId === made.nodeId) return;
@@ -73,8 +96,10 @@ export const readDecision = async (vfs: Vfs, made: AuditRecord): Promise<Decisio
   };
   for (const record of await readTrail(vfs, { decision: made.decision })) if (isOfDecision(made, record)) add(record, 'done');
   // What a pipeline did because of the entry has the same cause, and no decision.
-  for (const record of await readTrail(vfs, { cause: made.id }, made.id)) if (record.decision !== undefined) add(record, 'undone');
-  return { made, trails };
+  const undone = (await readTrail(vfs, { cause: made.id }, made.id)).filter((record) => record.decision !== undefined);
+  for (const record of undone) add(record, 'undone');
+  const undoers = await undoersAmong(vfs, made, caller, undone.map((record) => record.uid));
+  return { made, trails, undoers };
 };
 
 /** Values as JSON, an empty access list being none. */

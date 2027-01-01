@@ -206,7 +206,7 @@ const sweepClips = async (cmd: Command, now = new Date()): Promise<string[]> => 
  * whoever reads the camera, so a hidden person is `unknown` too.
  */
 const faceName = async (cmd: Command, embedding: number[]): Promise<string> => {
-  const match = embedding.length > 0 ? await matchFace(cmd.sys.vfs, ADMIN_ACCESS, embedding) : undefined;
+  const match = embedding.length > 0 ? await matchFace(cmd.sys.vfs, ADMIN_ACCESS, embedding, cmd.env) : undefined;
   if (!match) return UNKNOWN_FACE;
   const person = (await cmd.sys.vfs.getNodesByIds<{ name?: string; unnamed?: boolean }>(withoutHidden(ADMIN_ACCESS), [match.personId])).get(match.personId);
   return person && !person.attrs.unnamed && person.attrs.name ? person.attrs.name : UNKNOWN_FACE;

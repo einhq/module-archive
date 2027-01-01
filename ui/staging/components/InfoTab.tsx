@@ -1,15 +1,16 @@
-import type { StagingCategoryStatus } from '@archive/staging/api';
+import type { StagingCategoryInfo } from '@archive/staging/api';
 import { SimpleGrid, Text } from '@mantine/core';
 import { InfoFact, InfoSection } from '../../components/InfoSection.tsx';
 import { PhoneBackup } from './PhoneBackup.tsx';
+import { ResentSwitch } from './ResentSwitch.tsx';
 import { SftpPath } from './SftpPath.tsx';
 
 /**
  * How files get into `category`, a box for each way: its folder under `files/` and uploading from
  * the page, the path to copy them to over SFTP, and what a phone's backup app is given to send its
- * new photos there.
+ * new photos there, with whether what it sends again is taken away.
  */
-export function InfoTab({ category }: { category: StagingCategoryStatus }) {
+export function InfoTab({ category }: { category: StagingCategoryInfo }) {
   return (
     <SimpleGrid cols={{ base: 1, md: 2 }} spacing='md' px='md' maw={1100}>
       <InfoSection title='Folder'>
@@ -27,6 +28,7 @@ export function InfoTab({ category }: { category: StagingCategoryStatus }) {
       </InfoSection>
       <InfoSection title='Phone backup'>
         <PhoneBackup path={category.path} label={category.label} />
+        <ResentSwitch category={category} />
       </InfoSection>
     </SimpleGrid>
   );

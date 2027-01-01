@@ -13,7 +13,7 @@ const DEFAULTS: Record<PickerKind, { placeholder: string; nothingFound: string }
 };
 
 /** Options as `matchesText` reads them: case and accents aside, every word in any order. */
-const filter: OptionsFilter = ({ options, search }) => (options as ComboboxItem[]).filter((option) => 'label' in option && matchesText([option.label], search));
+export const pickerFilter: OptionsFilter = ({ options, search }) => (options as ComboboxItem[]).filter((option) => 'label' in option && matchesText([option.label], search));
 
 type EntityPickerProps = Omit<SelectProps, 'searchable' | 'filter'> & { kind: PickerKind };
 
@@ -39,7 +39,7 @@ export function EntityPicker({ kind, placeholder, nothingFoundMessage, maxDropdo
   return (
     <Select
       searchable
-      filter={filter}
+      filter={pickerFilter}
       placeholder={placeholder ?? DEFAULTS[kind].placeholder}
       nothingFoundMessage={nothingFoundMessage ?? DEFAULTS[kind].nothingFound}
       maxDropdownHeight={maxDropdownHeight}

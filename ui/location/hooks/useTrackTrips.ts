@@ -4,6 +4,7 @@ import { shq } from '@ein/ui/lib';
 import { execCommand } from '@ein/ui/signals';
 import type { Trip, TripList } from '@archive/location/api';
 import type { TripAlbumAnswer } from '@archive/media/api';
+import { type AlbumSetup, finishAlbum } from '../../media/hooks/useAlbumDraft.ts';
 
 /** The child `track-trips` keeps a track's trips in. */
 const TRIPS_FILE = '.trips';
@@ -18,10 +19,10 @@ type UseTrackTrips = {
   /** Derive them again from the whole track. */
   derive: () => Promise<void>;
   /**
-   * Make the trip an album: a new one (named `name`, or after the trip), one that is there by its
+   * Make the trip an album: a new one as set up, one that is there by its
    * path, or none (`detach`); answers the album.
    */
-  makeAlbum: (trip: string, album: 'new' | 'detach' | string, name?: string) => Promise<string>;
+  makeAlbum: (trip: string, album: 'detach' | string | AlbumSetup) => Promise<string>;
   /** Move the trip's fixes, first to last, to the track at `to`, and find the trips of both again. */
   move: (trip: Trip, to: string) => Promise<void>;
 };
@@ -67,9 +68,14 @@ export function useTrackTrips(trackPath: string): UseTrackTrips {
     refetch();
   }, [trackPath, refetch]);
 
-  const makeAlbum = useCallback(async (trip: string, album: 'new' | 'detach' | string, name?: string) => {
-    const how = album === 'new' ? `--new${name ? ` --name=${shq(name)}` : ''}` : album === 'detach' ? '--detach' : `--album=${shq(album)}`;
+  const makeAlbum = useCallback(async (trip: string, album: 'detach' | string | AlbumSetup) => {
+    const how = typeof album !== 'string'
+      ? `--new --name=${shq(album.title)}${album.access ? ' --access private' : ''}`
+      : album === 'detach'
+      ? '--detach'
+      : `--album=${shq(album)}`;
     const answer = await execCommand<TripAlbumAnswer>(`trip-album ${shq(trackPath)} ${shq(trip)} ${how}`);
+    if (typeof album !== 'string') await finishAlbum(album, answer.album);
     refetch();
     return answer.album;
   }, [trackPath, refetch]);

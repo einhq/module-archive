@@ -5,13 +5,15 @@ import { SelectionActionButton, TablerIcon, useSelectionBar } from '@ein/ui/comp
 import { useAccessIds } from '@ein/ui/hooks';
 import { countOf, shq, writesNothing } from '@ein/ui/lib';
 import { closeLightboxWithoutReturn, currentMediaItem, execCommand, mediaRestored, notify } from '@ein/ui/signals';
-import { ALBUM_PUTS, type AlbumPut, albumPutsFor, noteOf } from '../lib/album-put.ts';
+import { createFlags, finishAlbum } from '../hooks/useAlbumDraft.ts';
+import type { MediaDays } from '../lib/album-details.ts';
+import { ALBUM_PUTS, type AlbumPut, albumPutsFor, newAlbumHint, noteOf } from '../lib/album-put.ts';
 import { mediaMoved } from '../signals/album.ts';
 import { type AlbumChoice, AlbumPickerDialog } from './AlbumPickerDialog.tsx';
 
 /**
- * Put the selected files in an album (`AlbumPickerDialog`): one that is there, or a new one made
- * with the name typed (`album add --create`). Library files are linked, so they stay where they are
+ * Put the selected files in an album (`AlbumPickerDialog`): one that is there, or a new one set
+ * up in the Create album dialog (`album add --create`), whose access the staged files moved into it get too. Library files are linked, so they stay where they are
  * and may be in other albums too. With a staged file selected there are two buttons: one moves the
  * staged files into the album out of their private inbox, so the lists showing them drop them, the
  * other links them and leaves them there (`album add --link`). With `linkOnly` the first is left
@@ -21,17 +23,17 @@ import { type AlbumChoice, AlbumPickerDialog } from './AlbumPickerDialog.tsx';
  *
  * The guest, who may change no album and make none, is not offered the action.
  */
-export function AddToAlbumAction({ paths, linkOnly = false, onDone }: { paths: string[]; linkOnly?: boolean; onDone?: () => void }) {
+export function AddToAlbumAction({ paths, media, linkOnly = false, onDone }: { paths: string[]; media?: MediaDays; linkOnly?: boolean; onDone?: () => void }) {
   const access = useAccessIds();
   if (writesNothing(access)) return null;
   return albumPutsFor(paths)
     .filter((put) => !(linkOnly && put === 'move'))
-    .map((put) => <AlbumPutButton key={put} put={put} paths={paths} onDone={onDone} />);
+    .map((put) => <AlbumPutButton key={put} put={put} paths={paths} media={media} onDone={onDone} />);
 }
 
-function AlbumPutButton({ put, paths, onDone }: { put: AlbumPut; paths: string[]; onDone?: () => void }) {
+function AlbumPutButton({ put, paths, media, onDone }: { put: AlbumPut; paths: string[]; media?: MediaDays; onDone?: () => void }) {
   const { reportError } = useSelectionBar();
-  const { open, dialog } = useAddToAlbum(put, paths, reportError, onDone);
+  const { open, dialog } = useAddToAlbum(put, paths, media, reportError, onDone);
   return (
     <>
       <SelectionActionButton icon={<TablerIcon name={ALBUM_PUTS[put].icon} size={14} />} onClick={open} disabled={paths.length === 0}>
@@ -44,12 +46,13 @@ function AlbumPutButton({ put, paths, onDone }: { put: AlbumPut; paths: string[]
 
 /**
  * The album picker for one way of putting `paths` in an album, and what it does once one is picked, for a control of the caller's own
- * to open: `open` shows the picker, `opened` says it is up, `dialog` is to be rendered. An Undo
+ * to open: `media` is the files' days, for a new album; `open` shows the picker, `opened` says it is up, `dialog` is to be rendered. An Undo
  * that fails goes to `reportError`.
  */
 export function useAddToAlbum(
   put: AlbumPut,
   paths: string[],
+  media: MediaDays | undefined,
   reportError: (message: string) => void,
   onDone?: () => void,
 ): { open: () => void; opened: boolean; dialog: ReactNode } {
@@ -57,12 +60,12 @@ export function useAddToAlbum(
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const addTo = async ({ path, title, create }: AlbumChoice) => {
+  const addTo = async ({ path, title, setup }: AlbumChoice) => {
     setBusy(true);
     setError(null);
     try {
       const result = await execCommand<AlbumAddResult>(
-        `album add ${shq(path)} ${paths.map(shq).join(' ')}${put === 'link' ? ' --link' : ''}${create ? ` --create --name ${shq(title)}` : ''}`,
+        `album add ${shq(path)} ${paths.map(shq).join(' ')}${put === 'link' ? ' --link' : ''}${setup ? ` ${createFlags(setup)}` : ''}`,
       );
       setOpen(false);
       onDone?.();
@@ -73,6 +76,8 @@ export function useAddToAlbum(
         if (currentMediaItem.value && gone.includes(currentMediaItem.value.path)) closeLightboxWithoutReturn();
         mediaMoved.value = { paths: gone, at: Date.now() };
       }
+      // A linked file keeps its own access, and its link stays the reader's, as the album's undo needs.
+      const { gone: hidden } = setup && result.created ? await finishAlbum(setup, result.album, moved.map((entry) => entry.to)) : { gone: false };
       const undo = async () => {
         if (result.created) {
           const { failed } = await execCommand<AlbumUndoResult>(`album undo ${shq(result.album)}`);
@@ -93,7 +98,7 @@ export function useAddToAlbum(
       notify({
         message: `${links.length + moved.length} ${put === 'link' ? 'linked' : 'added'} to ${title}${notes.length ? `, ${notes.join(', ')}` : ''}`,
         color: 'green',
-        action: links.length + moved.length > 0 ? { label: 'Undo', onClick: () => void undo().catch((err) => reportError(String(err))) } : undefined,
+        action: links.length + moved.length > 0 && !hidden ? { label: 'Undo', onClick: () => void undo().catch((err) => reportError(String(err))) } : undefined,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -112,6 +117,8 @@ export function useAddToAlbum(
         subtitle={countOf(paths.length, 'file', 'files')}
         icon={ALBUM_PUTS[put].icon}
         note={noteOf(put, paths)}
+        newHint={newAlbumHint(put, paths)}
+        media={media}
         busy={busy}
         error={error}
         onClose={() => setOpen(false)}

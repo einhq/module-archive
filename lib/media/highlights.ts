@@ -3,25 +3,19 @@
  *
  * What there is to choose from (`highlightCandidates`) is the library's dated originals of the
  * period, narrowed to chosen cameras: the ones named, and those the named people owned on the day.
- * Choosing among them is `@archive/media/highlight-events`; here is what it reads, and the album.
+ * Choosing among them is `@archive/media/highlight-events`; here is what it reads.
  */
 
-import { basename } from '@std/path';
-import { type Command, matchLinkAccess, type NodeId, shq, unlistedRoots, withoutHidden } from '@ein/client';
+import { type Command, type NodeId, unlistedRoots, withoutHidden } from '@ein/client';
 import { TAGS_ROOT } from '@ein/paths';
 import { ALBUMS_ROOT } from '@archive/paths';
 import { listCameras, OWNERS_DIR } from '@archive/camera/camera';
 import type { HighlightsAnswer } from '@archive/media/api';
 import type { Candidate, Person } from '@archive/media/highlight-events';
-import { takeName } from '@archive/media/free-name';
-import { createAlbum, settleAlbum } from '@archive/media/new-album';
 import { datedMediaOf, NOT_A_DERIVATIVE } from '@archive/media/on-this-day';
-import { HIGHLIGHTS_ORIGIN } from '@archive/media/types';
 import { datePart, readRelationDir } from '@archive/people/genealogy';
 import { isUnnamed, trashRoots } from '@archive/people/person';
 import type { PersonNodeAttrs } from '@archive/people/person';
-import { freePathFor } from '@archive/rename';
-import { recordMade } from '@archive/staging/ownership';
 import { nodesAt } from '@archive/staging/nodes-at';
 import { isStagedPath } from '@archive/staging/paths';
 import { readSignals } from '@archive/staging/signals';
@@ -207,34 +201,4 @@ export const pathsLabelled = async (cmd: Command, wanted: (label: string) => boo
       return [label, new Set(links.flatMap((link) => link.node.props.softlink ?? []))] as const;
     })),
   );
-};
-
-/**
- * Make a new library album titled `name` of links to the files at `paths`, and answer its path. A
- * staged file is linked like any other and stays staged: whoever may not enter that staging area
- * does not see it in the album until it is filed, when the link follows it. `album undo` takes the
- * album back.
- */
-export const albumOfLinks = async (cmd: Command, name: string, paths: string[], sharing: string | undefined): Promise<string> => {
-  const { vfs } = cmd.sys;
-  const album = await createAlbum(cmd, await freePathFor(vfs, cmd.access, 'album', name, 'Highlights'), name, sharing);
-  const record = (id: string) => recordMade(cmd, { id, path: album.path }, { ids: new Set(), linked: new Set(paths), journal: [] });
-  try {
-    await vfs.update(cmd.access, album.path, { attrs: { origin: HIGHLIGHTS_ORIGIN } });
-    const used = new Set<string>();
-    for (const path of paths) {
-      await vfs.create(cmd.access, 'softlink', album.path, takeName(basename(path), used), {
-        props: { uid: cmd.access.uid, gid: cmd.access.gid, mode: 0o777, softlink: path },
-      });
-    }
-    // A link to hidden media is listed and counted only for whoever may read it.
-    await matchLinkAccess(vfs, paths);
-    await cmd.execute(`album-span ${shq(album.path)}`);
-  } catch (error) {
-    // What went wrong first is what the caller is told.
-    await settleAlbum(cmd, album, record).catch(() => undefined);
-    throw error;
-  }
-  await settleAlbum(cmd, album, record);
-  return album.path;
 };

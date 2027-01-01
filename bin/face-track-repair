@@ -1,0 +1,90 @@
+#!ts
+/**
+ * face-track-repair — move the tracks of faces in videos into the database.
+ *
+ * Archive up to 0.22.29 made a face's track, the small file that says where the face is as the video
+ * plays (`regions/<face>/track`), on the storage tier of the originals, and so is one in a copy of a
+ * video. Each keeps its content and everything else about it (`tier-move`).
+ *
+ * It says what it would do; `--apply` writes. It can be stopped, and run again at any time.
+ */
+
+import type { CmdReturn, Command, NodeId } from '@ein/client';
+import { ADMIN_ACCESS, parseArgs, shq } from '@ein/client';
+import type { TierMoved } from '@ein/api';
+import { basename, dirname } from '@std/path';
+import type { FaceTrackRepairAnswer } from '@archive/media/api';
+import { FACE_TRACK_MIMETYPE, FACE_TRACK_NAME, REGIONS_DIR } from '@archive/media/regions';
+
+/** Files one query page returns. */
+const PAGE = 1000;
+
+/** Files one `tier-move` is given. */
+const BATCH = 100;
+
+const faceTrackRepair = async (cmd: Command): CmdReturn => {
+  const flags = parseArgs(cmd.args, { boolean: ['apply'] });
+  const apply = Boolean(flags.apply);
+  const vfs = cmd.sys.vfs;
+
+  const answer: FaceTrackRepairAnswer = { checked: 0, moved: 0, failed: 0, complete: true, applied: apply };
+  let stopped = false;
+  cmd.onInterrupt(() => stopped = true);
+  let after: { value: string | null; id: NodeId } | undefined;
+  for (let isLast = false; !isLast && !stopped;) {
+    const page = await vfs.query(ADMIN_ACCESS, { types: ['file'], where: [{ ref: 'mimetype', op: 'eq', value: FACE_TRACK_MIMETYPE }], after, limit: PAGE });
+    isLast = page.length < PAGE;
+    after = page.length > 0 ? { value: null, id: page[page.length - 1].id } : undefined;
+
+    const tracks = page.filter(({ absPath }) => basename(absPath) === FACE_TRACK_NAME && basename(dirname(dirname(absPath))) === REGIONS_DIR);
+    answer.checked += tracks.length;
+    const astray = tracks.filter(({ node }) => node.props.tier !== 'db').map(({ absPath }) => absPath);
+    if (!apply) {
+      answer.moved += astray.length;
+      continue;
+    }
+    for (let start = 0; start < astray.length && !stopped; start += BATCH) {
+      const batch = astray.slice(start, start + BATCH);
+      const { code, stdout, stderr } = await cmd.execute(`JSON_OUTPUT=1; tier-move --to db ${batch.map(shq).join(' ')}`);
+      // The move may be stopped alone.
+      if (code === 130) stopped = true;
+      if (stopped) break;
+      if (stderr) await cmd.writeError(stderr);
+      const moved: TierMoved | { error: string } | undefined = stdout.trim() ? JSON.parse(stdout) : undefined;
+      if (!moved || 'error' in moved) {
+        answer.failed += batch.length;
+        if (moved) await cmd.writeError(`face-track-repair: ${moved.error}\n`);
+        continue;
+      }
+      answer.moved += moved.moved + moved.recorded;
+      answer.failed += moved.left + moved.failed;
+    }
+  }
+  if (stopped) answer.complete = false;
+
+  if (cmd.json) {
+    await cmd.writeJSON(answer satisfies FaceTrackRepairAnswer);
+  } else {
+    await cmd.writeLn(
+      `${answer.checked} face track(s) checked${answer.complete ? '' : ', not all: run it again'}: ${answer.moved} ${apply ? 'moved' : 'to be moved'} into the database` +
+        `${answer.failed > 0 ? `, ${answer.failed} failed` : ''}${apply ? '' : ' (nothing written: --apply writes)'}`,
+    );
+  }
+  if (stopped) return 130;
+  return answer.failed > 0 ? 1 : 0;
+};
+
+faceTrackRepair.spec = {
+  name: 'face-track-repair',
+  effect: 'read' as const,
+  admin: true,
+  description: 'Move the small files that say where a face is as a video plays into the database, for those an earlier version kept among the originals',
+  args: [],
+  flags: [
+    { name: 'apply', writes: true, type: 'bool' as const, description: 'move them (default is a dry run)' },
+  ],
+  examples: ['face-track-repair', 'face-track-repair --apply'],
+  returns: 'how many face tracks it checked, how many it moved into the database, or would, and how many failed.',
+};
+
+export default faceTrackRepair;

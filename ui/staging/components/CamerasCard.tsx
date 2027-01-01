@@ -11,7 +11,7 @@ import { adoptProposal, registerRoute } from '../../camera/lib/link-camera.ts';
 import { CameraDialog } from '../../media/components/SetCameraAction.tsx';
 import { useCameraScan } from '../hooks/useCameraScan.ts';
 import { takeoutLabel, unnamedKey, unnamedLabel, unnamedRows } from '../lib/camera-rows.ts';
-import { dirOf } from '../lib/folders.ts';
+import { folderRoute } from '../lib/folders.ts';
 import { frameStyle, SECTION_METRICS } from './GroupSection.tsx';
 import { Samples } from './Samples.tsx';
 
@@ -192,11 +192,6 @@ export function CamerasCard({ category, onChanged }: Props) {
     </Group>
   );
 
-  const folderRoute = (folder: string): string => {
-    const dir = dirOf(category.path, folder);
-    return `/staging?${new URLSearchParams({ c: category.name, ...(dir ? { dir } : {}) })}`;
-  };
-
   /** A row for one group that names no camera, its folder called `folder`. */
   const groupRow = (group: UnnamedMedia, { folder, source }: { folder: string; source?: string }, inset = false) =>
     row(
@@ -204,7 +199,7 @@ export function CamerasCard({ category, onChanged }: Props) {
       group.paths,
       folder,
       checkbox([group], `Check ${folder}`),
-      <Anchor component={Link} to={folderRoute(group.folder)} inherit c='inherit'>{folder}</Anchor>,
+      <Anchor component={Link} to={folderRoute(group.folder) ?? '/staging'} inherit c='inherit'>{folder}</Anchor>,
       [`${pictures(group.paths.length)} naming no camera`, source].filter(Boolean).join(' · '),
       undefined,
       inset,

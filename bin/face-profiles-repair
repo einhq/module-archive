@@ -1,0 +1,158 @@
+#!ts
+/**
+ * face-profiles-repair — have photos looked through again for the faces in profile.
+ *
+ * Archive up to 0.22.29 stored no face turned beyond the limit (@archive/media/face-quality). This
+ * finds the photos whose faces such an archive detected (no `facesProfiles`) and announces
+ * `media.faces.profiles-owed` for each, on which `media-faces-profiles` adds the profiles that have
+ * no box, leaving every box there as it is. Every photo is asked about, since nothing says which
+ * had one, and that is hours of the media service's time which nothing waits for. The models worker
+ * gives each kind of work its turn whatever its lane, so the lane alone would not keep this behind
+ * the others: `--apply` sends `BATCH` photos, and only while no other media work waits. With work
+ * waiting, or photos left, it exits `STEP_EXIT_TEMPORARY`, on which the `repairs` service runs it
+ * again an hour later.
+ *
+ * It says what it would do; `--apply` writes. A photo looked through is done, so it can be run again
+ * at any time. Passed over: a photo nothing can decode, one in a trash, one in a folder that does
+ * not want the archive's processing, and one whose faces other models found, which is detected
+ * again whole (`media.faces.stale`). One whose pipeline run failed is `pipeline heal`'s.
+ */
+
+import type { CmdReturn, Command, DomainEvent } from '@ein/client';
+import { collectUnknownFlags, EVENTS_NODE_PATH, parseArgs, processingRoots, reportUnknownFlags, STEP_EXIT_TEMPORARY, wantsProcessing } from '@ein/client';
+import { isTrashPath, POOLS_PATH } from '@ein/paths';
+import { join, resolve } from '@std/path';
+import { ulid } from '@std/ulid/ulid';
+import type { FaceProfilesRepairAnswer } from '@archive/media/api';
+import { MEDIA_EVENTS } from '@archive/media/event-rules';
+import { FACE_MODEL, FACES_PROFILES_ATTR } from '@archive/media/regions';
+import { UNDECODABLE_ATTR } from '@media/probe';
+import { failedAlike } from '@media/waiting';
+
+/** Files one query page returns. */
+const PAGE = 1000;
+
+/** Photos one run sends: under an hour of the media service's time on a card. */
+const BATCH = 5000;
+
+/**
+ * Whether media work waits for a worker that gets to it, or finding faces waits at all, what an
+ * earlier run sent among it. Another kind with jobs ready of which none was done of late, its worker
+ * stopped say, holds nothing back: nothing would ever clear it.
+ */
+const mediaWorkWaits = async (cmd: Command): Promise<boolean> => {
+  const pool = join(cmd.env.POOLS_PATH || POOLS_PATH, 'media');
+  if (!await cmd.sys.vfs.exists(cmd.access, pool)) return false;
+  const { stdout, stderr } = await cmd.execute(`JSON_OUTPUT=1 pool stat ${pool}`);
+  let stat: { kinds: { kind: string; ready: number; claimed: number; perHour?: number }[] };
+  try {
+    stat = JSON.parse(stdout);
+  } catch {
+    throw new Error(`could not read ${pool}: ${stderr.trim() || stdout.trim()}`);
+  }
+  return stat.kinds.some((kind) => kind.ready > 0 && (kind.kind === 'faces' || kind.claimed > 0 || kind.perHour !== 0));
+};
+
+const faceProfilesRepair = async (cmd: Command): CmdReturn => {
+  const unknown: string[] = [];
+  const flags = parseArgs(cmd.args, { boolean: ['apply', 'verbose'], alias: { v: 'verbose' }, unknown: collectUnknownFlags(unknown) });
+  if (await reportUnknownFlags(cmd, unknown)) return 1;
+
+  const apply = Boolean(flags.apply);
+  const verbose = Boolean(flags.verbose);
+  const root = flags._.length > 0 ? resolve(cmd.cwd, String(flags._[0])) : '/';
+
+  if (apply && await mediaWorkWaits(cmd)) {
+    await cmd.writeError('face-profiles-repair: other media work waits, and goes first\n');
+    return STEP_EXIT_TEMPORARY;
+  }
+
+  const vfs = cmd.sys.vfs;
+  const failed = await failedAlike(cmd, 'face-profiles-repair');
+  const roots = await processingRoots(vfs);
+  const seen = new Set<string>();
+  const paths: string[] = [];
+  let more = false;
+  const events = apply ? await vfs.open(cmd.access, EVENTS_NODE_PATH, { mode: 'a' }) : undefined;
+  try {
+    let after: { value: string | null; id: string } | undefined;
+    do {
+      const page = await vfs.query(cmd.access, {
+        types: ['file'],
+        where: [
+          { ref: 'mimetype', op: 'prefix', value: 'image/' },
+          { ref: 'facesBy', op: 'eq', value: FACE_MODEL },
+          { ref: FACES_PROFILES_ATTR, op: 'missing' },
+          { ref: 'sourceId', op: 'missing' },
+          { ref: UNDECODABLE_ATTR, op: 'missing' },
+        ],
+        ...(root === '/' ? {} : { within: root }),
+        after,
+        limit: PAGE,
+      });
+      for (const { absPath: path, node } of page) {
+        if (cmd.interrupted) break;
+        // A photo linked into two albums is one photo.
+        if (seen.has(node.id) || isTrashPath(path) || !wantsProcessing(roots, path, ['archive'])) continue;
+        seen.add(node.id);
+        const fact: DomainEvent = {
+          id: ulid(),
+          type: MEDIA_EVENTS.facesProfilesOwed,
+          subject: path,
+          nodeId: node.id,
+          time: Date.now(),
+          source: 'face-profiles-repair',
+          lane: 'bulk',
+          data: { mimetype: String(node.attrs.mimetype) },
+        };
+        if (failed(fact)) continue;
+        if (apply && paths.length === BATCH) {
+          more = true;
+          break;
+        }
+        await events?.write(new TextEncoder().encode(JSON.stringify(fact) + '\n'));
+        paths.push(path);
+        if (verbose && !cmd.json) await cmd.writeLn(path);
+      }
+      after = page.length === PAGE && !more && !cmd.interrupted ? { value: page[page.length - 1].sortValue, id: page[page.length - 1].id } : undefined;
+    } while (after);
+  } finally {
+    await events?.close();
+  }
+
+  const answer: FaceProfilesRepairAnswer = { announced: paths.length, applied: apply, more, ...(verbose ? { paths } : {}) };
+  if (cmd.json) await cmd.writeJSON(answer satisfies FaceProfilesRepairAnswer);
+  else {
+    await cmd.writeLn(
+      `face-profiles-repair: ${paths.length} photo(s) ${
+        apply
+          ? `sent to be looked through for faces in profile${more ? '; more are left for the next run' : ''}`
+          : 'to look through for faces in profile; run it with --apply to have them looked through'
+      }`,
+    );
+  }
+  if (cmd.interrupted) return 130;
+  return more ? STEP_EXIT_TEMPORARY : 0;
+};
+
+faceProfilesRepair.spec = {
+  name: 'face-profiles-repair',
+  effect: 'read' as const,
+  description: 'Find the photos whose faces were detected when faces in profile were left out, and have those photos looked through for them, behind all other work',
+  args: [
+    { name: 'path', type: 'path' as const, optional: true, description: 'The tree to look in (default /)' },
+  ],
+  flags: [
+    {
+      name: 'apply',
+      writes: true,
+      type: 'bool' as const,
+      description: 'Have up to 5000 of the photos looked through, when no other media work waits (default is to say how many)',
+    },
+    { name: 'v', type: 'bool' as const, description: 'Name each photo' },
+  ],
+  examples: ['face-profiles-repair', 'face-profiles-repair --apply', 'face-profiles-repair -v /archive/albums/Exempelalbum_2019'],
+  returns: 'how many photos have yet to be looked through for faces in profile, or with --apply how many it sent and whether more are left.',
+};
+
+export default faceProfilesRepair;

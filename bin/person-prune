@@ -102,7 +102,7 @@ const personPrune = async (cmd: Command): CmdReturn => {
   };
   const allUnsure = (held: Holdings | undefined): held is Holdings => held !== undefined && held.regions > 0 && held.unsure === held.regions;
 
-  /** Those of `people` somebody wrote something on, put something under or linked to, and those with an events folder. */
+  /** Those of `people` somebody wrote something on, put something under or linked to, a link in a trash counted, and those with an events folder. */
   const describedAmong = async (people: Person[]): Promise<{ described: Set<string>; eventsOf: Set<string> }> => {
     const described = new Set<string>();
     const nodes = await vfs.getNodesByIds<PersonNodeAttrs>(ADMIN_ACCESS, people.map((person) => person.id));
@@ -121,7 +121,7 @@ const personPrune = async (cmd: Command): CmdReturn => {
     // One filed somewhere else too would stay there, without a face.
     for (const [id, parents] of await vfs.getParentLinksByIds(ADMIN_ACCESS, people.map((person) => person.id))) if (parents.length > 1) described.add(id);
     const byPath = new Map(people.map((person) => [person.path, person.id]));
-    for (const link of await vfs.findLinks(ADMIN_ACCESS, [...byPath.keys()])) {
+    for (const link of await vfs.findLinks(ADMIN_ACCESS, [...byPath.keys()], undefined, { trashed: true })) {
       const id = byPath.get(link.target);
       if (id) described.add(id);
     }

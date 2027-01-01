@@ -368,7 +368,24 @@ export type StagingGroupDetail = { parts: StagingPartInfo[]; candidates: Staging
 export type StagingCategorySettings = {
   /** What a page calls it; the directory's name is its key and never changes. */
   label: string;
+  /** What becomes of a photo that is sent here again, as by a phone that was reset: taken away, or kept, as when absent. */
+  resent?: 'remove' | 'keep';
 };
+
+/**
+ * What `staging resent` took away from one category: `copies`, photos the library or the staging area has, and
+ * `sentBefore`, photos sent before and discarded or deleted since; `journal` the entries that undo it.
+ */
+export type StagingResent = { user: string; category: string; copies: number; sentBefore: number; journal: string[] };
+
+/** `staging resent [<category>…]`: what it took away, by category; a category with nothing to take away is absent. */
+export type StagingResentAnswer = { ok: boolean; results: StagingResent[] };
+
+/**
+ * `phone-category-repair`: the categories phones send to that had no say about what is sent again (`changed`), and the
+ * photos written down as sent (`photos`), or that would be without `--apply`.
+ */
+export type PhoneCategoryRepairAnswer = { changed: number; photos: number; failed: number; complete: boolean; applied: boolean };
 
 /** A library album as staging names it. */
 export type StagingAlbumRef = {
@@ -388,7 +405,8 @@ export type StagingAlbumRef = {
  * A category's staged originals, from one aggregate: `files` are the pictures, videos and
  * recordings and `other` every other file; `indexing` the media whose metadata has not been read
  * yet (`indexedAt`), a deferred exact copy being none of them, `indexed` those whose metadata has
- * been read, which the organizer groups, and `undated` those read without a capture time; `bytes`
+ * been read, which the organizer groups; of those, `interpreting` the ones whose date and place are
+ * still to be made out of it, and `undated` the ones found to have no capture time; `bytes`
  * all of them; `copies` the media that are exact copies, by where their originals lie, and `near`
  * those that look like other pictures or videos, by where those lie.
  */
@@ -397,16 +415,17 @@ export type StagingFileCounts = {
   other: number;
   indexing: number;
   indexed: number;
+  interpreting: number;
   undated: number;
-  /** Pictures and videos read but linked to no camera that nobody has answered for (`camera-scan --within` says which). */
+  /** Pictures and videos read and interpreted but linked to no camera that nobody has answered for (`camera-scan --within` says which). */
   noCamera: number;
   bytes: number;
   copies: Record<DuplicateWhere, number>;
   near: Record<DuplicateWhere, number>;
 };
 
-/** One category of a staging area, as `staging status` and `staging category` give it. */
-export type StagingCategoryStatus = {
+/** One category of a staging area without what it holds, as `staging status --list` gives it. */
+export type StagingCategoryInfo = {
   /** The directory's name: the category's key. */
   name: string;
   id: string;
@@ -418,6 +437,10 @@ export type StagingCategoryStatus = {
   uploadPath: string;
   label: string;
   settings: StagingCategorySettings;
+};
+
+/** One category of a staging area, as `staging status` and `staging category` give it. */
+export type StagingCategoryStatus = StagingCategoryInfo & {
   counts: StagingFileCounts;
   /** The organizer's summary of the category's groups; null until the organizer first runs. */
   organizer: OrganizerSummary | null;
@@ -517,16 +540,20 @@ export type TakeoutAlbumRepairAnswer = {
 export type StagingWaiting = { routes: string[]; trees: string[] };
 
 /**
- * `staging status [--user u]`: one user's staging area, read without changing anything.
- * `initialized` is false until `staging init` has made the layout and the default category.
+ * `staging status --list [category…] [--user u]`: one user's staging area and its categories, or
+ * those named, without counting what they hold. `initialized` is false until `staging init` has made
+ * the layout and the default category.
  */
-export type StagingStatus = {
+export type StagingList = {
   user: string;
   initialized: boolean;
   stagingPath: string;
   defaultCategory: string;
-  categories: StagingCategoryStatus[];
+  categories: StagingCategoryInfo[];
 };
+
+/** `staging status [category…] [--user u]`: the same with what each category holds, read without changing anything. */
+export type StagingStatus = Omit<StagingList, 'categories'> & { categories: StagingCategoryStatus[] };
 
 /**
  * What `staging init` did, or would do with `--dry-run`, to one user's staging area: directories

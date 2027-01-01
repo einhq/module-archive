@@ -7,6 +7,8 @@
 # matches for their members as they are, or a candidate album's profile newer than them,
 # or other albums on offer around their days (one shared, hidden or shown).
 #
+# Before that, the categories phones send to lose what a phone sent again.
+#
 # Hourly, each staging area there is is made whole (none is made here: an area is made where it is
 # first needed): a file copied loose into `files/` moves into the default category's `unsorted`
 # batch once nothing has changed on it for six hours, so a copy still being written is left alone, and
@@ -21,6 +23,7 @@ while true; do
     staging init --all --idle-minutes 360
     staging duplicates --repair --all
   fi
+  staging resent --all --idle-minutes 10
   staging organize --all --queue --if-pending
   staging match --all --stale
   round=$(( round + 1 ))

@@ -406,10 +406,10 @@ often undrawable originals are never fetched by a grid of it.
 **The staging page decides groups one at a time.** `/staging` (archive's `ui/staging/`) is the
 overview of the reader's categories while no `?c=` names one (or the one category's page when there
 is only one): a card per category, one to a line, that opens its page, with a `StackedBar` of its files from `staging status`
-(`lib/overview.ts`: being prepared, to sort, needs a date, other files) and the stages of what is on
+(`lib/overview.ts`: waiting to be prepared, to sort, needs a date, other files) and the stages of what is on
 its way in (`categoryStages`, drawn by `ArrivalStages`): arriving, the uploads into it from this
-browser (`uploadsUnder` its path); being prepared, `counts.indexing`; being grouped, the read media
-(`counts.indexed`) no group holds yet (`organizer.members`). The overview has no Upload, and its
+browser (`uploadsUnder` its path); waiting to be prepared, `counts.indexing` and
+`counts.interpreting`; being grouped, the other read media (`counts.indexed`) no group holds yet (`organizer.members`). The overview has no Upload, and its
 header's one action is New category: files dragged over it raise a tile per category
 (`UploadDropzone` with `targets`), and those dropped on one go into its upload folder of today,
 folders and all.
@@ -419,9 +419,9 @@ source (`staging detect`) are on its Files tab, each with a move into a category
 the GPX and GEDCOM files waiting in a category (`waiting` in its status) head its Sort tab, a card
 for each kind: `RoutesCard`, which gives the checked files to a device, and `GenealogyCard`, which
 opens `/staging/genealogy?c=<category>`, the family-tree page, to say who each person is and import
-the file. One `useStagingStatus` reads that status for the
-page and its dialogs: again when a dialog changed the area (`refreshStagingStatus`), when an upload
-into it is done, and every 30 s while files are uploading into it or being prepared and the page is
+the file. The page and its dialogs draw from `staging status --list` (`useStagingList`), and what a
+category holds is counted beside that, each card its own and a category's page its own alone (`useCategoryStatus`, `staging status <category>`): again when a dialog changed the area (`refreshStagingStatus`), when an upload
+into it is done, and every 30 s while files are uploading into it or waiting to be prepared and the page is
 visible, or ten times as long as the last read took when that is longer; between reads it measures how fast they are prepared, for the "about 2 h" a card
 says. The category's dialogs are routes: `/staging/categories/new` (a `CommandForm` over
 `staging category --create --label`, its label from `?label=`, moving the folder `?move=` names

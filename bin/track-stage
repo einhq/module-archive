@@ -14,7 +14,8 @@
  * that category's page asks.
  *
  * Re-staging the same file adds nothing: a fix is keyed by its timestamp. A point without a time is
- * left out, counted as `untimed`.
+ * left out, counted as `untimed`. A softlink is refused: the pipeline runs this as the administrator,
+ * who would read, and keep a copy of, whatever its owner pointed it at.
  */
 import type { CmdReturn, Command } from '@ein/client';
 import { collectUnknownFlags, parseArgs, parseGpx, reportUnknownFlags, timedPoints } from '@ein/client';
@@ -41,6 +42,7 @@ const trackStage = async (cmd: Command): CmdReturn => {
   const gpxPath = resolve(cmd.cwd, target);
 
   try {
+    if ((await vfs.get(access, gpxPath, { readlink: true })).props.softlink) throw new Error(`${gpxPath} is a link, not a file`);
     const waited = (await vfs.get(access, gpxPath)).attrs.trackPending === true;
     const handle = await vfs.open(access, gpxPath, { mode: 'r' });
     let bytes: Uint8Array;

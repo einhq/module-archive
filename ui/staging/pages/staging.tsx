@@ -1,4 +1,4 @@
-import type { StagingCategoryStatus, StagingStatus } from '@archive/staging/api';
+import type { StagingCategoryInfo, StagingList } from '@archive/staging/api';
 import { stagingRoots } from '@archive/staging/paths';
 import { EntityDetailHeader, HeaderChoice, HeaderChoices, type PageAction, type PageActions, PageLoader, TablerIcon } from '@ein/ui/components';
 import { useCommand, usePhone } from '@ein/ui/hooks';
@@ -6,7 +6,7 @@ import { type NodeChildEntry, parentPath, shq } from '@ein/ui/lib';
 import { currentUser, invalidateListing, openDialog, openShortcutHelp } from '@ein/ui/signals';
 import { Alert, Badge, Box, Button, Group, Tabs, Text } from '@mantine/core';
 import { useSignals } from '@preact/signals-react/runtime';
-import { type CSSProperties, useCallback, useEffect, useRef, useState } from 'react';
+import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { BackLink } from '../components/BackLink.tsx';
 import { CamerasCard } from '../components/CamerasCard.tsx';
@@ -25,16 +25,12 @@ import { MoveDialog } from '../components/MoveDialog.tsx';
 import { RoutesCard } from '../components/RoutesCard.tsx';
 import { useDuplicateDecisions } from '../hooks/useDuplicateDecisions.ts';
 import { useGroupDecisions, useTakeoutDecisions } from '../hooks/useGroupDecisions.ts';
-import { useStagingStatus } from '../hooks/useStagingStatus.ts';
-import { categoryRoute, cleanDir, crumbs, folderPath, NODES_VIEW, parentDir } from '../lib/folders.ts';
+import { useCategoryStatus, useStagingList } from '../hooks/useStagingStatus.ts';
+import { categoryRoute, cleanDir, crumbs, filesRoute, folderPath, NODES_VIEW, parentDir } from '../lib/folders.ts';
 import { heldFiles } from '../lib/overview.ts';
 import type { StagingLane } from '../lib/lanes.ts';
+import { tabOf } from '../lib/tabs.ts';
 import { mediaMoved } from '../../media/signals/album.ts';
-
-/** The tabs in the order they stand; the first is the one a category's page opens on. */
-const TABS = ['files', 'sort', 'duplicates', 'look-alikes', 'google-albums', 'done', 'info'] as const;
-type StagingTab = typeof TABS[number];
-const isTab = (value: string | null): value is StagingTab => TABS.includes(value as StagingTab);
 
 // Not `circle`: that fixes the badge's width to its height, which clips 1,903 to "1".
 const Count = ({ value }: { value: number | undefined }) => value ? <Badge size='xs' variant='light'>{value.toLocaleString()}</Badge> : null;
@@ -47,10 +43,12 @@ export const handle = { fullBleed: true, signedIn: true };
 
 /**
  * `/staging`: the reader's private staging area. Without `?c=` it is the overview of its
- * categories, however many there are. A category's page (`?c=<name>`) has
- * Files, its folders and files (`?dir=`), the tab it opens on; Sort, the stream of its suggested
- * groups to decide one by one (`?tab=sort`, `?g=` the group under the cursor), whose lane
- * (`?lane=`) and order (`?order=new`) are chosen at the right of the header's tabs; Duplicates, its
+ * categories, however many there are. Both are drawn from the list of categories alone, and what each
+ * holds is counted beside that: the overview's cards each count their own, a category's page its own
+ * only. A category's page (`?c=<name>`) has Sort, the stream of its suggested
+ * groups to decide one by one (`?g=` the group under the cursor), the tab it opens on, whose lane
+ * (`?lane=`) and order (`?order=new`) are chosen at the right of the header's tabs; Files, its
+ * folders and files (`?tab=files`, `?dir=`); Duplicates, its
  * exact copies by the folders they lie in; Look-alikes, the same picture in other bytes, by what is to decide;
  * Google albums, those of the Google Photos exports in it, while it has any to decide on or ignored;
  * Done, what was decided in it, with Undo; and Info, how files get into it. Its header's back link
@@ -70,12 +68,12 @@ export default function StagingPage() {
 function Staging({ user }: { user: string }) {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const status = useStagingStatus(user);
-  const { data, refetch } = status;
+  const list = useStagingList(user);
+  const { data, refetch } = list;
   const slug = searchParams.get('c');
   const category = slug ? data?.categories.find((each) => each.name === slug) : undefined;
 
-  // A category made since the status was read (in a dialog, or from a terminal) is read once more.
+  // A category made since the list was read (in a dialog, or from a terminal) is read once more.
   const askedFor = useRef<string | null>(null);
   useEffect(() => {
     if (!data || !slug || category || askedFor.current === slug) return;
@@ -86,9 +84,9 @@ function Staging({ user }: { user: string }) {
   // Leaving the overview for a category, or one category for another, is a step Back undoes.
   const open = useCallback((name: string | null) => navigate(name ? categoryRoute(name) : '/staging'), [navigate]);
 
-  if (status.error && !data) return <Alert color='red' m='lg'>{status.error.message}</Alert>;
-  if (!data || (slug && !category && (status.loading || askedFor.current !== slug))) return <PageLoader label='Reading your staging area…' />;
-  if (!slug) return <Overview status={data} eta={status.eta} onOpen={open} onUploaded={refetch} />;
+  if (list.error && !data) return <Alert color='red' m='lg'>{list.error.message}</Alert>;
+  if (!data || (slug && !category && (list.loading || askedFor.current !== slug))) return <PageLoader label='Reading your staging area…' />;
+  if (!slug) return <Overview list={data} onOpen={open} />;
   if (!category) {
     return (
       <Alert color='yellow' m='lg' title={`No category ${slug}`}>
@@ -96,25 +94,15 @@ function Staging({ user }: { user: string }) {
       </Alert>
     );
   }
-  return (
-    <CategoryPage
-      key={category.name}
-      user={user}
-      status={data}
-      category={category}
-      refetchStatus={refetch}
-    />
-  );
+  return <CategoryPage key={category.name} user={user} list={data} category={category} />;
 }
 
 type OverviewProps = {
-  status: StagingStatus;
-  eta: Record<string, number | undefined>;
+  list: StagingList;
   onOpen: (category: string) => void;
-  onUploaded: () => void;
 };
 
-function Overview({ status, eta, onOpen, onUploaded }: OverviewProps) {
+function Overview({ list, onOpen }: OverviewProps) {
   return (
     <>
       <EntityDetailHeader
@@ -127,7 +115,7 @@ function Overview({ status, eta, onOpen, onUploaded }: OverviewProps) {
         }}
       />
       <Box py='lg'>
-        <CategoryOverview status={status} eta={eta} onOpen={onOpen} onUploaded={onUploaded} />
+        <CategoryOverview list={list} onOpen={onOpen} />
       </Box>
     </>
   );
@@ -135,20 +123,21 @@ function Overview({ status, eta, onOpen, onUploaded }: OverviewProps) {
 
 type CategoryPageProps = {
   user: string;
-  status: StagingStatus;
-  category: StagingCategoryStatus;
-  refetchStatus: () => void;
+  list: StagingList;
+  category: StagingCategoryInfo;
 };
 
 /** What a header action on the folder on screen asks for: a move to a folder or a category, or the discard. */
 type FolderAction = 'folder' | 'category' | 'discard';
 
-function CategoryPage({ user, status, category, refetchStatus }: CategoryPageProps) {
+function CategoryPage({ user, list, category: listed }: CategoryPageProps) {
   useSignals();
+  const { status, error: statusError, refetch: refetchStatus } = useCategoryStatus(user, listed.name);
+  // The count, made again while the page is open, knows today's upload folder after midnight too.
+  const category = useMemo(() => ({ ...listed, uploadPath: status?.uploadPath ?? listed.uploadPath }), [listed, status?.uploadPath]);
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
-  const requested = searchParams.get('tab');
-  const tab: StagingTab = isTab(requested) ? requested : TABS[0];
+  const tab = tabOf(searchParams);
   const nodes = searchParams.get('view') === NODES_VIEW;
   // The folder the Files tab is on, which names the page and its ⋮ acts on.
   const dir = tab === 'files' ? cleanDir(searchParams.get('dir')) : '';
@@ -196,13 +185,13 @@ function CategoryPage({ user, status, category, refetchStatus }: CategoryPagePro
     changed();
   };
 
-  const counts = category.counts;
+  const counts = status?.counts;
   // GPX and GEDCOM files wait in their category outside its groups, and pictures without a camera for someone to say which: its Sort tab heads them with a card for each kind.
-  const waiting = (
+  const waiting = status && (
     <>
-      {category.waiting.routes.length > 0 && <RoutesCard paths={category.waiting.routes} onChanged={refetchStatus} />}
-      <GenealogyCard category={category.name} count={category.waiting.trees.length} />
-      {counts.noCamera > 0 && <CamerasCard category={category} onChanged={changed} />}
+      {status.waiting.routes.length > 0 && <RoutesCard paths={status.waiting.routes} onChanged={refetchStatus} />}
+      <GenealogyCard category={category.name} count={status.waiting.trees.length} />
+      {status.counts.noCamera > 0 && <CamerasCard category={status} onChanged={changed} />}
     </>
   );
 
@@ -215,12 +204,14 @@ function CategoryPage({ user, status, category, refetchStatus }: CategoryPagePro
     }, { replace: true, state: location.state });
   }, [setSearchParams, location.state]);
   const showTab = useCallback((value: string | null) => {
-    setParams((next) => {
-      if (!value || value === TABS[0]) next.delete('tab');
-      else next.set('tab', value);
-    });
+    setParams((next) => value ? next.set('tab', value) : next.delete('tab'));
   }, [setParams]);
-  const setView = (view: string) => setParams((next) => view === NODES_VIEW ? next.set('view', NODES_VIEW) : next.delete('view'));
+  const setView = (view: string) =>
+    setParams((next) => {
+      next.set('tab', 'files');
+      if (view === NODES_VIEW) next.set('view', NODES_VIEW);
+      else next.delete('view');
+    });
   const order = searchParams.get('order') === 'new' ? 'new' : 'old';
   const setLane = (value: string) => setParams((next) => value === 'sort' ? next.delete('lane') : next.set('lane', value));
   const setOrder = (value: string) => setParams((next) => value === 'new' ? next.set('order', 'new') : next.delete('order'));
@@ -231,6 +222,7 @@ function CategoryPage({ user, status, category, refetchStatus }: CategoryPagePro
     setParams((next) => {
       const now = cleanDir(next.get('dir'));
       if (now !== gone && !now.startsWith(`${gone}/`)) return;
+      next.set('tab', 'files');
       const up = parentDir(gone);
       if (up) next.set('dir', up);
       else next.delete('dir');
@@ -245,7 +237,7 @@ function CategoryPage({ user, status, category, refetchStatus }: CategoryPagePro
   const folderItems: PageAction[] = folder
     ? [
       { label: 'Move to folder…', icon: 'folder-symlink', onClick: () => setFolderAction('folder') },
-      ...(status.categories.length > 1 ? [{ label: 'Move to category…', icon: 'category', onClick: () => setFolderAction('category') }] : []),
+      ...(list.categories.length > 1 ? [{ label: 'Move to category…', icon: 'category', onClick: () => setFolderAction('category') }] : []),
       { label: 'Discard…', icon: 'trash', color: 'red', onClick: () => setFolderAction('discard') },
     ]
     : [];
@@ -272,8 +264,8 @@ function CategoryPage({ user, status, category, refetchStatus }: CategoryPagePro
   const back = !folder
     ? { label: 'Staging', to: '/staging' }
     : up
-    ? { label: up.name, to: categoryRoute(category.name, up.dir, nodes) }
-    : { label: category.label, to: categoryRoute(category.name, '', nodes) };
+    ? { label: up.name, to: filesRoute(category.name, up.dir, nodes) }
+    : { label: category.label, to: filesRoute(category.name, '', nodes) };
 
   return (
     <Tabs
@@ -285,36 +277,36 @@ function CategoryPage({ user, status, category, refetchStatus }: CategoryPagePro
       <EntityDetailHeader
         tabs={
           <Tabs.List>
-            <Tabs.Tab value='files' leftSection={<TablerIcon name='files' size={16} />}>
-              <Group gap={6}>
-                Files <Count value={heldFiles(counts)} />
-              </Group>
-            </Tabs.Tab>
             <Tabs.Tab value='sort' leftSection={<TablerIcon name='arrows-sort' size={16} />}>
               <Group gap={6}>
-                Sort <Count value={groupCount === undefined ? undefined : groupCount + category.waiting.routes.length + category.waiting.trees.length} />
+                Sort <Count value={groupCount === undefined ? undefined : groupCount + (status ? status.waiting.routes.length + status.waiting.trees.length : 0)} />
+              </Group>
+            </Tabs.Tab>
+            <Tabs.Tab value='files' leftSection={<TablerIcon name='files' size={16} />}>
+              <Group gap={6}>
+                Files <Count value={counts && heldFiles(counts)} />
               </Group>
             </Tabs.Tab>
             <Tabs.Tab value='duplicates' leftSection={<TablerIcon name='copy' size={16} />}>
               <Group gap={6}>
-                Duplicates <Count value={counts.copies.library + counts.copies.inbox} />
+                Duplicates <Count value={counts && counts.copies.library + counts.copies.inbox} />
               </Group>
             </Tabs.Tab>
             <Tabs.Tab value='look-alikes' leftSection={<TablerIcon name='photo-search' size={16} />}>
               <Group gap={6}>
-                Look-alikes <Count value={counts.near.library + counts.near.inbox} />
+                Look-alikes <Count value={counts && counts.near.library + counts.near.inbox} />
               </Group>
             </Tabs.Tab>
-            {(category.takeoutAlbums.open + category.takeoutAlbums.ignored > 0 || tab === 'google-albums') && (
+            {((status && status.takeoutAlbums.open + status.takeoutAlbums.ignored > 0) || tab === 'google-albums') && (
               <Tabs.Tab value='google-albums' leftSection={<TablerIcon name='library-photo' size={16} />}>
                 <Group gap={6}>
-                  Google albums <Count value={category.takeoutAlbums.open} />
+                  Google albums <Count value={status?.takeoutAlbums.open} />
                 </Group>
               </Tabs.Tab>
             )}
             <Tabs.Tab value='done' leftSection={<TablerIcon name='checks' size={16} />}>
               <Group gap={6}>
-                Done <Count value={category.decided.filed + category.decided.discarded} />
+                Done <Count value={status && status.decided.filed + status.decided.discarded} />
               </Group>
             </Tabs.Tab>
             <Tabs.Tab value='info' leftSection={<TablerIcon name='info-circle' size={16} />}>Info</Tabs.Tab>
@@ -380,11 +372,14 @@ function CategoryPage({ user, status, category, refetchStatus }: CategoryPagePro
         pb={tab === 'sort' && fill ? 0 : fill ? 'md' : 'lg'}
         style={{ '--mrx-body-padding': 'var(--mantine-spacing-md)', ...(fill ? filling : {}) } as CSSProperties}
       >
+        {!status && statusError && <Alert color='red' mx='md' my='md'>What this category holds could not be counted: {statusError.message}</Alert>}
         <Tabs.Panel value='files' style={fill ? filling : undefined}>
           <FilesTab
             category={category}
-            categories={status.categories}
-            defaultCategory={status.defaultCategory}
+            counts={counts}
+            countsError={statusError}
+            categories={list.categories}
+            defaultCategory={list.defaultCategory}
             reloadToken={reloadToken}
             onChanged={changed}
           />
@@ -395,7 +390,7 @@ function CategoryPage({ user, status, category, refetchStatus }: CategoryPagePro
             decisions={groups}
             onChanged={changed}
             onShowFiles={() => showTab('files')}
-            stillIndexing={counts.indexing}
+            counts={counts}
             onBar={setSortBar}
             lead={waiting}
           />
@@ -407,7 +402,7 @@ function CategoryPage({ user, status, category, refetchStatus }: CategoryPagePro
           <LookAlikesTab category={category} decisions={duplicates} />
         </Tabs.Panel>
         <Tabs.Panel value='google-albums'>
-          <GoogleAlbumsTab category={category} decisions={takeouts} onChanged={refetchStatus} />
+          <GoogleAlbumsTab category={category} ignoredCount={status?.takeoutAlbums.ignored} decisions={takeouts} onChanged={refetchStatus} />
         </Tabs.Panel>
         <Tabs.Panel value='done'>
           <DoneTab category={category.name} onUndone={undone} />
@@ -421,7 +416,7 @@ function CategoryPage({ user, status, category, refetchStatus }: CategoryPagePro
         <MoveDialog
           paths={[folderPath(category.path, dir)]}
           what={`“${folder.name}”`}
-          categories={status.categories}
+          categories={list.categories}
           from={category}
           toCategory={folderAction === 'category'}
           onClose={() => setFolderAction(null)}

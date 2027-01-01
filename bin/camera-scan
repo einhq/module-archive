@@ -17,7 +17,8 @@
  *
  * `--within <folder>` asks the same of one folder's tree, from its files: the pictures and videos
  * there that no camera is linked to, by the unregistered camera they name or, when they name none,
- * by folder and source, with their paths (`FolderScanResult`). A file's exif node is within that
+ * by folder and source, with their paths (`FolderScanResult`). One whose metadata is still to be
+ * interpreted is left out, as its camera is not looked for yet. A file's exif node is within that
  * file alone, so the exif nodes are found from the files and their camera projected in batches.
  *
  * Read-only. Linking a newly registered camera's existing media is
@@ -29,6 +30,7 @@ import { basename, dirname, resolve } from '@std/path';
 import { type CameraEntry, type CameraFingerprint, listCameras, matchCamera } from '@archive/camera/camera';
 import type { CameraProposal, FolderScanResult, ScanResult, UnnamedMedia } from '@archive/camera/api';
 import { chunked, exifNodes, IDS_PER_CALL } from '@archive/camera/exif-nodes';
+import { awaitsInterpreting } from '@archive/media/event-rules';
 import { inGooglePhotos, sourceByName } from '@archive/staging/detect';
 
 const NODE_TYPE_EXIF = 'exif';
@@ -115,7 +117,10 @@ const scanFolder = async (cmd: Command, within: string, cameras: CameraEntry[]):
       ...(after ? { after } : {}),
       limit: FILES_PER_PAGE,
     });
-    for (const row of page) if (/^(?:image|video)\//.test(String((row.node.attrs as NodeAttrs).mimetype ?? ''))) files.set(row.id, row.absPath);
+    for (const row of page) {
+      const attrs = row.node.attrs as NodeAttrs;
+      if (/^(?:image|video)\//.test(String(attrs.mimetype ?? '')) && !awaitsInterpreting(attrs)) files.set(row.id, row.absPath);
+    }
     if (page.length < FILES_PER_PAGE) break;
     after = { value: null, id: page[page.length - 1].id };
   }

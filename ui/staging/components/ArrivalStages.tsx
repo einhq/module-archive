@@ -12,7 +12,7 @@ type Props = {
 
 /**
  * Where a category's newest files are on their way in, in the order they go: arriving (uploading
- * from this browser), being prepared, being grouped. Each stage shows while it holds files;
+ * from this browser), waiting to be prepared, being grouped. Each stage shows while it holds files;
  * nothing when none does.
  */
 export function ArrivalStages({ stages, eta }: Props) {
@@ -27,9 +27,9 @@ export function ArrivalStages({ stages, eta }: Props) {
       : []),
     ...(stages.preparing > 0
       ? [{
-        icon: 'loader-2',
-        text: `${stages.preparing.toLocaleString()} being prepared${eta !== undefined ? `, about ${formatDuration(eta)}` : ''}`,
-        tip: 'Their dates and places are being read; the groups they join may still change',
+        icon: 'hourglass',
+        text: `${stages.preparing.toLocaleString()} waiting to be prepared${eta !== undefined ? `, about ${formatDuration(eta)}` : ''}`,
+        tip: 'Their dates and places are still to be read; the groups they join may still change',
       }]
       : []),
     ...(stages.grouping > 0

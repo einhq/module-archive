@@ -1,24 +1,24 @@
-import type { StagingStatus } from '@archive/staging/api';
-import { stagingRoots } from '@archive/staging/paths';
+import type { StagingCategoryStatus, StagingList, StagingStatus } from '@archive/staging/api';
+import { categoryPath } from '@archive/staging/paths';
 import { useCommand } from '@ein/ui/hooks';
 import { shq } from '@ein/ui/lib';
 import { execCommand, uploadBatchDone, uploadSummaryByTarget } from '@ein/ui/signals';
 import { signal } from '@preact/signals-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { preparingBaseline, preparingEta, type PreparingSample } from '../lib/overview.ts';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { preparingBaseline, preparingEta, type PreparingSample, unprepared } from '../lib/overview.ts';
 
-/** While files arrive or are being prepared, status is read again this often, as long as the page is in view. */
+/** While files arrive or are being prepared, a category is counted again this often, as long as the page is in view. */
 const POLL_MS = 30_000;
 
 /**
- * The wait before the next read is at least this many times the last read took. A category's
+ * The wait before the next count is at least this many times the last one took. A category's
  * counts cost database time in proportion to its files, seconds for a few hundred thousand.
  */
 const POLL_COST_FACTOR = 10;
 
 /**
- * After an upload into the area, status is read again this long after it is done, in ms: a GPX or
- * GEDCOM file uploaded into a category is marked by a pipeline (`track-stage`, `gedcom-stage`) as
+ * After an upload into a category, it is counted again this long after it is done, in ms: a GPX or
+ * GEDCOM file uploaded into it is marked by a pipeline (`track-stage`, `gedcom-stage`) as
  * soon as the queue gets to it, and the category's page then says it waits.
  */
 const AFTER_UPLOAD_MS = [5_000, 15_000, 30_000, 60_000, 120_000, 300_000];
@@ -26,7 +26,7 @@ const AFTER_UPLOAD_MS = [5_000, 15_000, 30_000, 60_000, 120_000, 300_000];
 /** Bumped by whatever changed a staging area from outside the page showing it: a dialog's command. */
 const statusStale = signal(0);
 
-/** Every `useStagingStatus` reads its status again: a category was made, changed or removed, or files moved. */
+/** Every `useStagingList` and `useCategoryStatus` reads again: a category was made, changed or removed, or files moved. */
 export const refreshStagingStatus = (): void => {
   statusStale.value++;
 };
@@ -45,18 +45,27 @@ const ensureStagingLayout = (user: string): Promise<void> => {
   return ready;
 };
 
+/** `refetch` run whenever a dialog changed the area (`refreshStagingStatus`). */
+const useRefetchWhenStale = (refetch: () => unknown): void => {
+  // `subscribe` calls back at once with the value it holds; only a later change is a change.
+  useEffect(() => {
+    let first = true;
+    return statusStale.subscribe(() => {
+      if (!first) refetch();
+      first = false;
+    });
+  }, [refetch]);
+};
+
 /**
- * `staging status` for `user`: their staging area's categories, and what each holds; set up first
- * when it is not (`initialized: false`). Read again when a dialog changed it
- * (`refreshStagingStatus`), when an upload into it is done and a few times in the five minutes
- * after (`AFTER_UPLOAD_MS`), and every 30 s while files are uploading into it or being prepared and
- * the page is in view, less often when a read takes more than a tenth of that. `eta` is how long, in ms, each category's files still being
- * prepared take at the rate they went since this page started watching them, by category name.
+ * `staging status --list` for `user`: their staging area's categories without what each holds,
+ * which is there at once however much is staged; set up first when it is not
+ * (`initialized: false`). Read again when a dialog changed it (`refreshStagingStatus`).
  */
-export function useStagingStatus(user: string) {
-  const status = useCommand<StagingStatus>(`staging status --user ${shq(user)}`);
-  const { data, refetch } = status;
-  const stagingPath = stagingRoots(user).stagingPath;
+export function useStagingList(user: string) {
+  const list = useCommand<StagingList>(`staging status --list --user ${shq(user)}`);
+  const { data, refetch } = list;
+  useRefetchWhenStale(refetch);
 
   useEffect(() => {
     if (data?.initialized !== false) return;
@@ -69,23 +78,48 @@ export function useStagingStatus(user: string) {
     };
   }, [data?.initialized, user, refetch]);
 
-  // `subscribe` calls back at once with the value it holds; only a later change is a change.
-  useEffect(() => {
-    let first = true;
-    return statusStale.subscribe(() => {
-      if (!first) refetch();
-      first = false;
-    });
+  return list;
+}
+
+type CategoryStatusRead = {
+  /** What the category holds; undefined until it is counted. */
+  status: StagingCategoryStatus | undefined;
+  /** Why it could not be counted, the last time it was asked. */
+  error: Error | null;
+  /** How long, in ms, its files still being prepared take at the rate they went since this page started watching them. */
+  eta: number | undefined;
+  /** Count it again. */
+  refetch: () => void;
+};
+
+/**
+ * `staging status <name>` for `user`: what one of their categories holds. Counted again when a
+ * dialog changed the area (`refreshStagingStatus`), when an upload into the category is done and a
+ * few times in the five minutes after (`AFTER_UPLOAD_MS`), and every 30 s while files are uploading
+ * into it or being prepared, or while it could not be counted at all, and the page is in view, less often when
+ * a count takes more than a tenth of that.
+ */
+export function useCategoryStatus(user: string, name: string): CategoryStatusRead {
+  const { data, loading, error, refetch } = useCommand<StagingStatus>(`staging status ${shq(name)} --user ${shq(user)}`);
+  const status = data?.categories.find((category) => category.name === name);
+  const path = categoryPath(user, name);
+  useRefetchWhenStale(refetch);
+
+  // A count made only to keep up lets one still going finish, which `refetch` would start over.
+  const counting = useRef(loading);
+  counting.current = loading;
+  const keepUp = useCallback(async () => {
+    if (!counting.current) await refetch();
   }, [refetch]);
 
   useEffect(() => {
     let first = true;
     let timers: number[] = [];
     const unsubscribe = uploadBatchDone.subscribe((batch) => {
-      if (!first && batch?.dirs.some((dir) => dir.startsWith(`${stagingPath}/`))) {
+      if (!first && batch?.dirs.some((dir) => dir === path || dir.startsWith(`${path}/`))) {
         refetch();
         timers.forEach((timer) => globalThis.clearTimeout(timer));
-        timers = AFTER_UPLOAD_MS.map((wait) => globalThis.setTimeout(refetch, wait));
+        timers = AFTER_UPLOAD_MS.map((wait) => globalThis.setTimeout(keepUp, wait));
       }
       first = false;
     });
@@ -93,17 +127,18 @@ export function useStagingStatus(user: string) {
       unsubscribe();
       timers.forEach((timer) => globalThis.clearTimeout(timer));
     };
-  }, [refetch, stagingPath]);
+  }, [refetch, keepUp, path]);
 
-  // Whether files are on their way into the area from this browser; a boolean, so the page
+  // Whether files are on their way into it from this browser; a boolean, so the page
   // renders again when uploads start or end rather than on every progress update.
   const [arriving, setArriving] = useState(false);
   useEffect(() =>
     uploadSummaryByTarget.subscribe((targets) => {
-      setArriving(Object.entries(targets).some(([root, counts]) => root.startsWith(`${stagingPath}/`) && counts.queued + counts.active > 0));
-    }), [stagingPath]);
+      setArriving(Object.entries(targets).some(([root, counts]) => (root === path || root.startsWith(`${path}/`)) && counts.queued + counts.active > 0));
+    }), [path]);
 
-  const underWay = arriving || (data?.categories.some((category) => category.counts.indexing > 0) ?? false);
+  const failed = status === undefined && error !== null;
+  const underWay = arriving || failed || (status !== undefined && unprepared(status.counts) > 0);
   useEffect(() => {
     if (!underWay) return;
     let stopped = false;
@@ -112,7 +147,7 @@ export function useStagingStatus(user: string) {
       let wait = POLL_MS;
       if (document.visibilityState === 'visible') {
         const started = performance.now();
-        await refetch();
+        await keepUp();
         wait = Math.max(POLL_MS, POLL_COST_FACTOR * (performance.now() - started));
       }
       if (!stopped) timer = globalThis.setTimeout(poll, wait);
@@ -122,20 +157,15 @@ export function useStagingStatus(user: string) {
       stopped = true;
       globalThis.clearTimeout(timer);
     };
-  }, [underWay, refetch]);
+  }, [underWay, keepUp]);
 
-  const baselines = useRef(new Map<string, PreparingSample>());
+  const baseline = useRef<PreparingSample>(undefined);
   const eta = useMemo(() => {
-    const at = Date.now();
-    const estimates: Record<string, number | undefined> = {};
-    for (const category of data?.categories ?? []) {
-      const sample = { count: category.counts.indexing, at };
-      const baseline = preparingBaseline(baselines.current.get(category.name), sample);
-      baselines.current.set(category.name, baseline);
-      estimates[category.name] = preparingEta(baseline, sample);
-    }
-    return estimates;
-  }, [data]);
+    if (!status) return undefined;
+    const sample = { count: unprepared(status.counts), at: Date.now() };
+    baseline.current = preparingBaseline(baseline.current, sample);
+    return preparingEta(baseline.current, sample);
+  }, [status]);
 
-  return { ...status, eta };
+  return { status, error, eta, refetch };
 }

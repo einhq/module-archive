@@ -3,9 +3,10 @@ import type {
   MatchConfidence,
   StagingAcceptResult,
   StagingCandidate,
-  StagingCategoryStatus,
+  StagingCategoryInfo,
   StagingDiscardResult,
   StagingEditResult,
+  StagingFileCounts,
   StagingPromoteResult,
 } from '@archive/staging/api';
 import { type Proposal, proposalInputOf, proposeDestination } from '@archive/staging/proposal';
@@ -61,6 +62,7 @@ import { type AlbumTarget, CONFIDENCE_WORDS, proposalLabel } from '../lib/destin
 import { inLane, isLaneGroup, laneCounts, LANES, shownLane, type StagingLane } from '../lib/lanes.ts';
 import { fileCount, foldedByFront, hasStack, type StackMember, withFolded } from '../lib/group-stacks.ts';
 import { type PartSection, stepPart } from '../lib/part-sections.ts';
+import { heldFiles, unprepared } from '../lib/overview.ts';
 import { nextAfterDecision, stepFrom, streamOrder } from '../lib/stream-order.ts';
 import { matchTriageKey, TRIAGE_HELP, type TriageAction, type TriageScope } from '../lib/triage-keys.ts';
 import { type StreamGeometry, streamHits } from '../lib/lasso-hits.ts';
@@ -84,6 +86,7 @@ import { usePageKeys } from '../hooks/usePageKeys.ts';
 import { BulkConfirmDialog } from './BulkConfirmDialog.tsx';
 import { CopiesDialog } from './CopiesDialog.tsx';
 import { duplicateBadge } from './DuplicateBadge.tsx';
+import { EmptyCategory } from './EmptyCategory.tsx';
 import { DeleteGroupDialog } from './DeleteGroupDialog.tsx';
 import { GroupSelectionBar } from './GroupSelectionBar.tsx';
 import { DiscardGroupDialog } from './DiscardGroupDialog.tsx';
@@ -92,20 +95,25 @@ import type { GroupActions, GroupDrop, GroupFailure, GroupSelected } from './Gro
 import { closedSectionEstimate, closedSectionHeight, gridEstimate, GroupSection, type PartMatch, SECTION_INSET, SECTION_METRICS } from './GroupSection.tsx';
 import { type AlbumSetup, type AlbumStart, finishMade } from '../../media/hooks/useAlbumDraft.ts';
 import { daysOf } from '../../media/lib/album-details.ts';
-import { CreateAlbumDialog } from './CreateAlbumDialog.tsx';
+import { CreateAlbumDialog } from '../../media/components/CreateAlbumDialog.tsx';
 import { AddToExistingDialog } from './AddToExistingDialog.tsx';
 import './sort-panes.css';
 
+/** The days of a selection of whole groups; pictures taken out of a group, or picked one by one, are not known by theirs here. */
+const daysOfParts = (what: SelectionParts<GroupRow>) =>
+  what.partial.length === 0 && what.files.length === 0 ? daysOf(what.groups.flatMap((row) => [row.timeStart, row.timeEnd])) : undefined;
+
 type Props = {
   /** The category whose suggested groups are sorted. */
-  category: StagingCategoryStatus;
+  category: StagingCategoryInfo;
   /** The decisions about its groups, which outlive the tab (`useGroupDecisions`). */
   decisions: GroupDecisionsHandle;
   /** Copies of its files were resolved, so the category's numbers changed. */
   onChanged: () => void;
   /** The Files tab, where the files without a group yet are. */
   onShowFiles: () => void;
-  stillIndexing: number;
+  /** What the category holds; undefined until it is counted. */
+  counts: StagingFileCounts | undefined;
   /** What the page's header says of the stream, and offers, whenever it changes: nothing until there are groups. */
   onBar?: (bar: SortBar | null) => void;
   /** What heads the stream, above its groups and whatever stands in for them: the cards of files waiting outside every group. */
@@ -195,7 +203,7 @@ const selectionWords = (count: { groups: number; files: number }) => count.group
  * the open group selected, the bar splits the group before them and moves them to another group.
  * Selected pictures drag onto other groups' headers, which merge or move them there.
  */
-export function GroupStream({ category, decisions, onChanged, onShowFiles, stillIndexing, onBar, lead }: Props) {
+export function GroupStream({ category, decisions, onChanged, onShowFiles, counts: held, onBar, lead }: Props) {
   useSignals();
   const albumsPath = category.albumsPath;
   const phone = usePhone();
@@ -925,8 +933,7 @@ export function GroupStream({ category, decisions, onChanged, onShowFiles, still
     const start = {
       name: groups[0] ? cardTitle(groups[0].title) : '',
       count: partsCount(what).files,
-      // Pictures taken out of a group, or picked one by one, are not known by their days here.
-      ...(what.partial.length === 0 && what.files.length === 0 ? { media: daysOf(groups.flatMap((row) => [row.timeStart, row.timeEnd])) } : {}),
+      media: daysOfParts(what),
     };
     setBulkCreating({ what, start });
   }, []);
@@ -1460,11 +1467,15 @@ export function GroupStream({ category, decisions, onChanged, onShowFiles, still
     return (
       <>
         {leading}
-        <EmptyState title='No groups yet' actions={<Button variant='light' onClick={onShowFiles}>Show the files</Button>}>
-          {stillIndexing > 0
-            ? `Groups appear as your files are prepared: ${stillIndexing.toLocaleString()} still to go.`
-            : 'Groups appear here once uploaded files have been prepared and organized, within minutes of their arrival.'}
-        </EmptyState>
+        {held && heldFiles(held) === 0
+          ? <EmptyCategory category={category} />
+          : (
+            <EmptyState title='No groups yet' actions={<Button variant='light' onClick={onShowFiles}>Show the files</Button>}>
+              {held && unprepared(held) > 0
+                ? `Groups appear as your files are prepared: ${unprepared(held).toLocaleString()} still to go.`
+                : 'Groups appear here once uploaded files have been prepared and organized, within minutes of their arrival.'}
+            </EmptyState>
+          )}
       </>
     );
   }
@@ -1675,14 +1686,15 @@ export function GroupStream({ category, decisions, onChanged, onShowFiles, still
       <AlbumPickerDialog
         opened={bulkPicking !== null}
         title='Add to an album'
-        allowNew
+        newHint='The photos leave staging for the new album.'
+        media={bulkPicking ? daysOfParts(bulkPicking) : undefined}
         subtitle={bulkPicking ? selectionWords(partsCount(bulkPicking)) : undefined}
         onClose={() => setBulkPicking(null)}
         onPick={(choice: AlbumChoice) => {
           const asked = bulkPicking;
           setBulkPicking(null);
           if (!asked) return;
-          if (choice.create) newAlbumParts(asked, { title: choice.title });
+          if (choice.setup) newAlbumParts(asked, choice.setup);
           else fileParts(asked, { path: choice.path, title: choice.title });
         }}
       />

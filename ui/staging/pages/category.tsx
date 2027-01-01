@@ -1,4 +1,4 @@
-import type { StagingCategoryStatus } from '@archive/staging/api';
+import type { StagingCategoryInfo } from '@archive/staging/api';
 import { DialogActions, TablerIcon } from '@ein/ui/components';
 import { useSurface } from '@ein/ui/hooks';
 import { shq } from '@ein/ui/lib';
@@ -7,7 +7,7 @@ import { Alert, Button, Container, Loader, Stack, Text, TextInput, Title } from 
 import { useSignals } from '@preact/signals-react/runtime';
 import { type ReactNode, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { refreshStagingStatus, useStagingStatus } from '../hooks/useStagingStatus.ts';
+import { refreshStagingStatus, useCategoryStatus, useStagingList } from '../hooks/useStagingStatus.ts';
 import { heldFiles } from '../lib/overview.ts';
 
 /** The shell's dialog takes its frame from here; as a page, this is its heading. */
@@ -42,20 +42,23 @@ function Frame({ children }: { children: ReactNode }) {
 }
 
 function Edit({ user, slug }: { user: string; slug: string }) {
-  const status = useStagingStatus(user);
-  if (status.error) return <Alert color='red' variant='light'>{status.error.message}</Alert>;
-  if (!status.data) return <Loader size='sm' />;
-  const category = status.data.categories.find((each) => each.name === slug);
+  const { data, error } = useStagingList(user);
+  if (error && !data) return <Alert color='red' variant='light'>{error.message}</Alert>;
+  if (!data) return <Loader size='sm' />;
+  const category = data.categories.find((each) => each.name === slug);
   if (!category) return <Alert color='yellow' variant='light'>You have no staging category {slug}.</Alert>;
-  return <EditForm key={category.name} category={category} isDefault={category.name === status.data.defaultCategory} />;
+  return <EditForm key={category.name} user={user} category={category} isDefault={category.name === data.defaultCategory} />;
 }
 
-function EditForm({ category, isDefault }: { category: StagingCategoryStatus; isDefault: boolean }) {
+function EditForm({ user, category, isDefault }: { user: string; category: StagingCategoryInfo; isDefault: boolean }) {
   const surface = useSurface();
   const [label, setLabel] = useState(category.label);
   const [busy, setBusy] = useState<'save' | 'remove' | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const empty = heldFiles(category.counts) === 0;
+  // Whether it is empty, which Remove waits for.
+  const { status, error: uncounted } = useCategoryStatus(user, category.name);
+  const held = status && heldFiles(status.counts);
+  const empty = held === 0;
 
   const run = async (doing: 'save' | 'remove', command: string, then: () => void) => {
     setBusy(doing);
@@ -87,7 +90,8 @@ function EditForm({ category, isDefault }: { category: StagingCategoryStatus; is
       <Stack gap='md'>
         {error && <Alert color='red' variant='light'>{error}</Alert>}
         <TextInput label='Name' required value={label} onChange={(event) => setLabel(event.currentTarget.value)} />
-        {!isDefault && !empty && <Text size='xs' c='dimmed'>Only an empty category can be removed: move or discard its files first.</Text>}
+        {!isDefault && !status && uncounted && <Text size='xs' c='red'>Whether it is empty, and can be removed, could not be read: {uncounted.message}</Text>}
+        {!isDefault && held !== undefined && !empty && <Text size='xs' c='dimmed'>Only an empty category can be removed: move or discard its files first.</Text>}
       </Stack>
       <DialogActions>
         {!isDefault && (

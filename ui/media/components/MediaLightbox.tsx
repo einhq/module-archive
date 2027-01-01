@@ -770,11 +770,13 @@ export function MediaLightbox() {
   const { people: namedPeople } = usePeople(PEOPLE_ROOT, reviewPersonId !== null || personFacePath !== null);
 
   // A photo's boxes stand where its faces are. A video's move with them (`VideoFaces`), each on
-  // its track, and the face the sidebar picks is followed (`followFace`).
-  const faces = useMemo(() => media?.type === 'photo' ? toFaceMarks(currentDetails?.faces ?? []) : [], [currentDetails, media?.type]);
+  // its track, and the face the sidebar picks is followed (`followFace`). One nobody is on and
+  // nobody could be told by is there for the editor alone, to name or remove.
+  const shownFaces = useMemo(() => (currentDetails?.faces ?? []).filter((face) => addingFace || !face.unclear), [currentDetails, addingFace]);
+  const faces = useMemo(() => media?.type === 'photo' ? toFaceMarks(shownFaces) : [], [shownFaces, media?.type]);
   const videoFaces = useMemo(
-    () => media?.type === 'video' ? (currentDetails?.faces ?? []).filter((face) => face.atSeconds !== undefined) : [],
-    [currentDetails, media?.type],
+    () => media?.type === 'video' ? shownFaces.filter((face) => face.atSeconds !== undefined) : [],
+    [shownFaces, media?.type],
   );
   const faceCount = media?.type === 'video' ? videoFaces.length : faces.length;
   const [followedFacePath, setFollowedFacePath] = useState<string | null>(null);
@@ -783,17 +785,17 @@ export function MediaLightbox() {
   const personFace = currentDetails?.faces.find((face) => face.facePath === personFacePath) ?? null;
   // Who a face in the viewer may be, before a name is typed: a few of the people named last, then
   // whoever is in the album's pictures, the most pictured first, then the rest of the recent ones.
-  // Not whoever is in this picture already.
+  // Not whoever is in this photo already; in a video one person can have several faces to name.
   const suggestAlbum = personFace ? albumMedia?.stackAlbumPath ?? media?.path.replace(/\/[^/]*$/, '') ?? null : null;
   const albumPeople = useAlbumPeople(suggestAlbum);
   const faceSuggestions = useMemo(() => {
     if (!personFace) return [];
-    const inPicture = new Set((currentDetails?.faces ?? []).map((face) => face.personPath?.split('/').pop()).filter(Boolean));
+    const inPhoto = new Set((media?.type === 'video' ? [] : currentDetails?.faces ?? []).map((face) => face.personPath?.split('/').pop()).filter(Boolean));
     const recent = recentPersonIds();
     const ids = [...new Set([...recent.slice(0, 4), ...albumPeople.map((person) => person.value), ...recent.slice(4)])];
     const byId = new Map(namedPeople.map((person) => [person.id, person]));
-    return ids.filter((id) => !inPicture.has(id)).map((id) => byId.get(id)).filter((person) => person !== undefined);
-  }, [personFace?.facePath, currentDetails, albumPeople, namedPeople]);
+    return ids.filter((id) => !inPhoto.has(id)).map((id) => byId.get(id)).filter((person) => person !== undefined);
+  }, [personFace?.facePath, currentDetails, media?.type, albumPeople, namedPeople]);
   // The text in a photo, which the bar's text button lays over it, and the sidebar's menu opens
   // for writing, in a dialog beside the picture, to whoever may write the photo. Shown or hidden,
   // it stays so from picture to picture and from visit to visit; off until first shown.

@@ -79,6 +79,7 @@ Deno.test({
       assertEquals(await names(`${clip}/regions/face-0`), ['embedding', 'image.avif', 'track']);
       // Its box in every frame it was seen in, a line a frame.
       assertEquals((await attrsOf(`${clip}/regions/face-0/track`)).mimetype, 'application/x-ndjson');
+      assertEquals((await vfs.get(ADMIN_ACCESS, `${clip}/regions/face-0/track`)).props.tier, 'db');
       const handle = await vfs.open(ADMIN_ACCESS, `${clip}/regions/face-0/track`, { mode: 'r' });
       const track = await toText(handle.readable).finally(() => handle.close());
       assertEquals(track.trim().split('\n').map((line) => JSON.parse(line)), [[1, 0.39, 0.2, 0.1, 0.18], [4, 0.4, 0.2, 0.1, 0.18], [31, 0.5, 0.25, 0.08, 0.15]]);

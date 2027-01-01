@@ -1,8 +1,10 @@
-import type { StagingCategoryStatus, StagingFileCounts } from '@archive/staging/api';
+import type { StagingCategoryInfo, StagingFileCounts } from '@archive/staging/api';
 import { type BarSegment, CANCELLED_COLOR, StackedBar, TablerIcon, WAITING_COLOR, WORKLOAD_COLORS } from '@ein/ui/components';
-import { countOf, formatBytes, type UploadCounts } from '@ein/ui/lib';
-import { openDialog } from '@ein/ui/signals';
-import { ActionIcon, Card, Group, Stack, Text, Tooltip } from '@mantine/core';
+import { countOf, formatBytes, uploadsUnder } from '@ein/ui/lib';
+import { openDialog, uploadSummaryByTarget } from '@ein/ui/signals';
+import { ActionIcon, Card, Group, Skeleton, Stack, Text, Tooltip } from '@mantine/core';
+import { useSignals } from '@preact/signals-react/runtime';
+import { useCategoryStatus } from '../hooks/useStagingStatus.ts';
 import { type CategorySegmentKey, categorySegments, categoryStages, heldFiles } from '../lib/overview.ts';
 import { ArrivalStages } from './ArrivalStages.tsx';
 import { CategoryMosaic } from './CategoryMosaic.tsx';
@@ -25,21 +27,23 @@ const barSegments = (counts: StagingFileCounts): BarSegment[] => categorySegment
 export const editRoute = (category: string): string => `/staging/categories/${encodeURIComponent(category)}`;
 
 type Props = {
-  category: StagingCategoryStatus;
-  /** How long its files still being prepared take, in ms, when there is a rate to tell. */
-  eta?: number;
-  /** The uploads into it from this browser. */
-  uploads?: UploadCounts;
+  /** Whose staging area it is in. */
+  user: string;
+  category: StagingCategoryInfo;
   onOpen: () => void;
 };
 
 /**
  * One category on the overview: a mosaic of its newest media, what it is called and holds, a bar of
- * its files by how far along they are, and how many are arriving, being prepared and being grouped.
+ * its files by how far along they are, and how many are arriving, waiting to be prepared and being grouped. What it
+ * holds is counted for this card alone, and its name and pictures do not wait for that.
  * Clicking it (or Enter on it) opens its page; its pencil opens its Edit dialog.
  */
-export function CategoryCard({ category, eta, uploads, onOpen }: Props) {
-  const held = heldFiles(category.counts);
+export function CategoryCard({ user, category, onOpen }: Props) {
+  useSignals();
+  const { status, error, eta } = useCategoryStatus(user, category.name);
+  const uploads = uploadsUnder(uploadSummaryByTarget.value, category.path);
+  const held = status && heldFiles(status.counts);
   return (
     <Card
       withBorder
@@ -77,13 +81,26 @@ export function CategoryCard({ category, eta, uploads, onOpen }: Props) {
             </ActionIcon>
           </Tooltip>
         </Group>
-        {held > 0
-          ? <StackedBar segments={barSegments(category.counts).filter((segment) => segment.value > 0)} height={10} />
-          : <Text size='sm' c='dimmed'>Nothing here yet.</Text>}
-        <Text size='xs' c='dimmed'>
-          {countOf(held, 'file', 'files')} · {formatBytes(category.counts.bytes)}
-        </Text>
-        <ArrivalStages stages={categoryStages(category, uploads)} eta={eta} />
+        {status && held !== undefined
+          ? (
+            <>
+              {held > 0
+                ? <StackedBar segments={barSegments(status.counts).filter((segment) => segment.value > 0)} height={10} />
+                : <Text size='sm' c='dimmed'>Nothing here yet.</Text>}
+              <Text size='xs' c='dimmed'>
+                {countOf(held, 'file', 'files')} · {formatBytes(status.counts.bytes)}
+              </Text>
+              <ArrivalStages stages={categoryStages(status, uploads)} eta={eta} />
+            </>
+          )
+          : error
+          ? <Text size='sm' c='red'>Its files could not be counted: {error.message}</Text>
+          : (
+            <>
+              <Skeleton height={10} />
+              <Text size='xs' c='dimmed'>Counting its files…</Text>
+            </>
+          )}
       </Stack>
     </Card>
   );

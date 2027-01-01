@@ -240,6 +240,8 @@ export type MediaFace = {
   personPath?: string;
   personName?: string;
   unnamed?: boolean;
+  /** A detected face nobody is on, too small or too unclear to tell anyone by: shown only where faces are edited, and left out of `unknownFaces`. */
+  unclear?: true;
   /** Present while the face's person is in question (`face-doubt`, or an audit). */
   doubt?: MediaFaceDoubt;
 };
@@ -252,6 +254,8 @@ export type MediaDetails = {
   name: string;
   /** File-node mode and owner, for client-side edit affordances. */
   ownership: NodeOwnership;
+  /** Who it is shared with, as far as the folders it is in let them get to it; not told a visitor. */
+  reached?: NodeOwnership;
   /** The hand-written one. Never machine-written — see `content`. */
   description?: string;
   /** Text found in the image or document itself (index-document, OCR for images). */
@@ -651,6 +655,8 @@ export type HighlightEvent = {
   kind: HighlightEventKind;
   from: string;
   to: string;
+  /** What `--exclude` and `--include` name it by: its album, or its first picture when it is none. */
+  path: string;
   /** The album it is, when it is one. */
   album?: string;
   /** From 0 to 100. */
@@ -663,7 +669,17 @@ export type HighlightEvent = {
 };
 
 /** An event `highlights` left out: asked to, or a funeral or the like by its title, a label, its pictures, or its day. */
-export type LeftOccasion = { title: string; from: string; to: string; count: number; why: 'asked' | 'title' | 'label' | 'pictures' | 'same-day' };
+export type LeftOccasion = {
+  title: string;
+  from: string;
+  to: string;
+  count: number;
+  why: 'asked' | 'title' | 'label' | 'pictures' | 'same-day';
+  /** What `--exclude` and `--include` name it by: its album, or its first picture when it is none. */
+  path: string;
+  /** Each `--exclude` that named it. */
+  asked?: string[];
+};
 
 /** `highlights`: what was chosen of a period, and the album made of it. */
 export type HighlightsAnswer = {
@@ -680,10 +696,15 @@ export type HighlightsAnswer = {
   looked: boolean;
   /** The events shown, oldest first. */
   events: HighlightEvent[];
-  /** What was chosen, oldest first. */
+  /** What was chosen, oldest first; with `--update` also what was added by hand of the events shown. */
   items: (DatedMedia & { starred?: true; staged?: true })[];
-  /** The album made of them, with `--album`. */
+  /** The album made of them, with `--album`, or chosen for again, with `--update`. */
   album?: string;
+  /**
+   * With `--update`: how many were linked and how many links were taken out, how many in the album were added by
+   * hand and stay, and how many were removed by hand and stay out.
+   */
+  updated?: { linked: number; unlinked: number; added: number; removed: number };
 };
 
 /** `dayinhistory`: one calendar day, in every year the archive has something on it. */
@@ -1299,6 +1320,49 @@ export type AlbumStackRepairAnswer = {
   paths?: string[];
 };
 
+/** `cover-repair`: the covers that name a picture directly in an album, where nothing is. */
+export type CoverRepairAnswer = {
+  /** Covers looked at. */
+  checked: number;
+  /** Covers pointed at the picture in the album's `files/` (or, without `--apply`, that would be). */
+  repointed: number;
+  /** Covers removed (or, without `--apply`, that would be), as the album has no such picture. */
+  removed: number;
+  failed: number;
+  /** Whether it got to the end. */
+  complete: boolean;
+  /** Whether anything was written. */
+  applied: boolean;
+  /** Each cover it changed, with `-v`: what it named, and what it names now, null for one removed. */
+  covers?: { path: string; from: string; to: string | null }[];
+};
+
+/** `face-track-repair`: the paths of faces in videos that are not in the database. */
+export type FaceTrackRepairAnswer = {
+  /** Face tracks looked at. */
+  checked: number;
+  /** Those moved into the database (or, without `--apply`, that would be). */
+  moved: number;
+  /** Those left where they are, and that failed. */
+  failed: number;
+  /** Whether it got to the end. */
+  complete: boolean;
+  /** Whether anything was written. */
+  applied: boolean;
+};
+
+/** `face-crops-repair`: the animations and TIFFs whose face crops an EMS before 0.6.16 cut from the last image. */
+export type FaceCropsRepairAnswer = {
+  /** Those with faces in them that are not marked done. */
+  files: number;
+  /** Face crops cut again. */
+  cut: number;
+  /** Face crops that could not be cut. */
+  failed: number;
+  /** Whether anything was cut. */
+  applied: boolean;
+};
+
 /** `video-faces-repair`: the interlaced videos whose faces were detected by an EMS that may have seen one picture of them. */
 export type VideoFacesRepairAnswer = {
   /** Interlaced videos whose faces have been detected. */
@@ -1310,6 +1374,18 @@ export type VideoFacesRepairAnswer = {
   /** Whether anything was written. */
   applied: boolean;
   /** The videos announced, with `-v`. */
+  paths?: string[];
+};
+
+/** `face-profiles-repair`: the photos whose faces were detected by an archive that left profiles out. */
+export type FaceProfilesRepairAnswer = {
+  /** `media.faces.profiles-owed` facts written (or, without `--apply`, that would be), one per photo to look through. */
+  announced: number;
+  /** With `--apply`, whether photos are left for the next run. */
+  more: boolean;
+  /** Whether anything was written. */
+  applied: boolean;
+  /** The photos announced, with `-v`. */
   paths?: string[];
 };
 

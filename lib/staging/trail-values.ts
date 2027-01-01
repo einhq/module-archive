@@ -249,13 +249,22 @@ export const putBackUnder = async (
   /**
    * Whether what is in `each` may be there from elsewhere: it has another name, or was given one or moved since the filing. The filing and its
    * undos moved what is at `roots` alone: a move below by them is of a command the caller put in the way of theirs.
+   * One somebody put straight back where an undo had just taken it from has been nowhere else.
    */
-  const isBroughtIn = ({ node, parent }: Found): boolean =>
-    (names.get(node.id)?.length ?? 0) > 1 ||
-    trailOf(node.id).some((record) =>
+  const isBroughtIn = ({ node, parent }: Found): boolean => {
+    if ((names.get(node.id)?.length ?? 0) > 1) return true;
+    const records = trailOf(node.id);
+    const steps = records.filter((record) => record.op === 'move' || (!is.undone(record) && (changesSharing(record) || changesOwner(record))));
+    const isPutBack = (record: AuditRecord) => {
+      const last = steps[steps.indexOf(record) - 1];
+      return last?.op === 'move' && is.undone(last) && dirname(record.fromPath ?? '') === dirname(last.path) && dirname(record.path) === dirname(last.fromPath ?? '');
+    };
+    return records.some((record) =>
       record.op === 'link' || record.op === 'unlink' ||
-      (record.op === 'move' && dirname(record.fromPath ?? '') !== dirname(record.path) && (parent !== undefined || !(is.done(record) || is.undone(record))))
+      (record.op === 'move' && dirname(record.fromPath ?? '') !== dirname(record.path) &&
+        (parent !== undefined || !(is.done(record) || is.undone(record) || isPutBack(record))))
     );
+  };
   /** Those of `found` of which that is so, or of what they lie in. */
   const elsewhere = new Set<Found>();
   for (const each of found) if ((each.parent && elsewhere.has(each.parent)) || isBroughtIn(each)) elsewhere.add(each);
