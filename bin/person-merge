@@ -7,7 +7,8 @@
  * re-pointed by id and marked personSource=manual, so no later automatic pass
  * undoes the decision. Faces on photos taken before the destination was born
  * stay on the source, which is then kept, unless --before-birth says they are
- * that person all the same (ein/core#1587). A source with something the
+ * that person all the same (ein/core#1587). Those the caller cannot reach keep it
+ * too, and are only counted. A source with something the
  * destination cannot take is refused, unless --force says to drop it.
  *
  * The last argument is the destination and every earlier one is a source, so
@@ -114,6 +115,18 @@ const personMerge = async (cmd: Command): CmdReturn => {
         } stayed: taken before ${report.dst} was born (${report.born}); --before-birth moves them too`,
       );
     }
+    if (report.beforeBirthUnseen > 0) {
+      await cmd.writeLn(
+        `  ${count(report.beforeBirthUnseen, 'face')} you cannot see stayed: taken before ${report.dst} was born (${report.born}); --before-birth moves them too`,
+      );
+    }
+    if (report.facesFreed > 0) {
+      await cmd.writeLn(
+        `  ${count(report.facesFreed, 'face')} in a trash ${
+          report.dryRun ? 'would be' : report.facesFreed === 1 ? 'is' : 'are'
+        } left without a person: taken before ${report.dst} was born (${report.born})`,
+      );
+    }
     if (report.conflicts > 0) {
       await cmd.writeLn(`  ${report.conflicts} image(s) now show the surviving person twice — review them`);
     }
@@ -123,7 +136,7 @@ const personMerge = async (cmd: Command): CmdReturn => {
       );
     }
     if (report.skippedChildren.length > 0) {
-      await cmd.writeLn(`  ${report.beforeBirth.length > 0 ? 'left on' : 'dropped with'} the source: ${report.skippedChildren.join(', ')}`);
+      await cmd.writeLn(`  ${report.beforeBirth.length + report.beforeBirthUnseen > 0 ? 'left on' : 'dropped with'} the source: ${report.skippedChildren.join(', ')}`);
     }
   }
   if (merged.length > 1) {
@@ -157,7 +170,7 @@ personMerge.spec = {
       name: 'before-birth',
       type: 'bool' as const,
       description:
-        'move faces from photos taken before the destination was born too; without it they stay on the source, and one in a trash or out of your reach is left without a person',
+        'move faces from photos taken before the destination was born too; without it they stay on the source, also those you cannot see, and one in a trash is left without a person',
     },
     { name: 'verbose', type: 'bool' as const, description: 'print detail' },
   ],

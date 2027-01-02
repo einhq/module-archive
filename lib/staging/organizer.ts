@@ -2210,11 +2210,15 @@ export const organizeCategory = async (cmd: Command, owner: OwnerContext, catego
   return result;
 };
 
-/** Whether the category holds a file or a group; one that holds neither has nothing to organize. */
+/**
+ * Whether the category holds a file or a group; one that holds neither has nothing to organize. Its
+ * groups are asked first: they are one folder's children, while finding a file within a large
+ * category may read far into the store.
+ */
 const holdsAnything = async (vfs: Vfs, access: Access, category: CategoryEntry, albumsPath: string): Promise<boolean> => {
-  if ((await vfs.query(access, { types: ['file'], within: category.path, limit: 1 })).length > 0) return true;
   const groups = await vfs.children(access, albumsPath, { types: ['album'], page: { limit: 1 } }).catch(() => []);
-  return groups.length > 0;
+  if (groups.length > 0) return true;
+  return (await vfs.query(access, { types: ['file'], within: category.path, limit: 1 })).length > 0;
 };
 
 /**

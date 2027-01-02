@@ -6,7 +6,7 @@
 import { LOCATIONS_ROOT, PEOPLE_ROOT } from '@archive/paths';
 import type { TrashPutResult, TrashRestoreResult } from '@ein/api';
 import type { FaceListResult, PersonInfo } from '@archive/people/api';
-import { mergePersons } from '@archive/people/person';
+import { mergePersons, releasePerson } from '@archive/people/person';
 import { createResidence } from '@archive/people/residence';
 import { matchLinkAccess, MODE_HIDDEN } from '@ein/client';
 import { assertEquals } from '@std/assert';
@@ -828,11 +828,13 @@ Deno.test({
       const caller = { uid: 1000, gid: 1000, gids: [1000] };
       const { mode } = (await vfs.get(ADMIN_ACCESS, `${PEOPLE_ROOT}/unknown`)).props;
       await vfs.update(ADMIN_ACCESS, `${PEOPLE_ROOT}/unknown`, { props: { mode: 0o777 } });
-      assertEquals((await mergePersons(vfs, caller, gone.path, keep.path, { dryRun: true })).links, 1);
+      const dry = await mergePersons(vfs, caller, gone.path, keep.path, { dryRun: true });
+      assertEquals([dry.faces, dry.voices, dry.facesFreed, dry.links], [3, 1, 1, 1]);
       const report = await mergePersons(vfs, caller, gone.path, keep.path);
       await vfs.update(ADMIN_ACCESS, `${PEOPLE_ROOT}/unknown`, { props: { mode } });
-      // Of the faces only the one the caller sees is told of.
-      assertEquals([report.deleted, report.faces, report.links, report.linksLeft, report.beforeBirth], [true, 1, 1, 0, []]);
+      assertEquals([report.deleted, report.faces, report.voices, report.facesFreed], [true, 3, 1, 1], 'those the caller does not see are counted too');
+      assertEquals([report.links, report.linksLeft, report.beforeBirth, report.beforeBirthUnseen], [1, 0, [], 0]);
+      assertEquals(JSON.stringify(report).includes('/closed'), false);
 
       await client.execJson<TrashRestoreResult>(`trash restore ${batch}`);
       assertEquals([(await attrsOf(gone.facePaths[0])).personId, (await attrsOf(gone.facePaths[0])).personSource], [keep.id, 'manual']);
@@ -842,6 +844,62 @@ Deno.test({
       assertEquals((await attrsOf('/img/bt2.mp3/voices/v0')).personId, keep.id);
       assertEquals((await vfs.get<{ asdPersonId?: string }>(ADMIN_ACCESS, '/img/bt2.mp3/voices/v1')).attrs.asdPersonId, keep.id);
       assertEquals((await vfs.get(ADMIN_ACCESS, '/img/bt2/link', { readlink: true })).props.softlink, keep.path);
+    });
+
+    await t.step('faces from before the birth that the caller cannot reach keep the source too', async () => {
+      const keep = await seedUnknown('bv1', 1);
+      const gone = await seedUnknown('bv2', 3);
+      await vfs.update(ADMIN_ACCESS, keep.path, { attrs: { born: '2018' } });
+      await vfs.update(ADMIN_ACCESS, '/img/bv2-1.jpg', { attrs: { takenAt: '2001' } });
+      for (const name of ['bv2-1.jpg', 'bv2-2.jpg']) await vfs.rename(ADMIN_ACCESS, '/img', name, '/closed', name);
+      const personOf = async (path: string) => (await attrsOf(`${path}/regions/face-0`)).personId;
+
+      const caller = { uid: 1000, gid: 1000, gids: [1000] };
+      const { mode } = (await vfs.get(ADMIN_ACCESS, `${PEOPLE_ROOT}/unknown`)).props;
+      // Someone who may not remove the source is not told of them.
+      await vfs.update(ADMIN_ACCESS, `${PEOPLE_ROOT}/unknown`, { props: { mode: 0o755 } });
+      const refused = await mergePersons(vfs, caller, gone.path, keep.path).then(() => '', (error) => (error as Error).message);
+      assertEquals(refused, `${gone.path}: you may not remove it`);
+
+      await vfs.update(ADMIN_ACCESS, `${PEOPLE_ROOT}/unknown`, { props: { mode: 0o777 } });
+      try {
+        const dry = await mergePersons(vfs, caller, gone.path, keep.path, { dryRun: true });
+        assertEquals([dry.faces, dry.beforeBirthUnseen], [1, 1]);
+        const report = await mergePersons(vfs, caller, gone.path, keep.path);
+        assertEquals([report.deleted, report.faces, report.beforeBirth, report.beforeBirthUnseen], [false, 1, [], 1]);
+        assertEquals(JSON.stringify(report).includes('/closed'), false);
+        assertEquals([await personOf('/img/bv2-0.jpg'), await personOf('/closed/bv2-1.jpg'), await personOf('/closed/bv2-2.jpg')], [keep.id, gone.id, gone.id]);
+        assertEquals(await vfs.exists(ADMIN_ACCESS, gone.path), true, 'an unnamed person with no face the caller sees');
+
+        const forced = await mergePersons(vfs, caller, gone.path, keep.path, { beforeBirth: true });
+        assertEquals([forced.deleted, forced.faces, forced.beforeBirthUnseen], [true, 2, 0]);
+        assertEquals([await personOf('/closed/bv2-1.jpg'), await personOf('/closed/bv2-2.jpg')], [keep.id, keep.id]);
+      } finally {
+        await vfs.update(ADMIN_ACCESS, `${PEOPLE_ROOT}/unknown`, { props: { mode } });
+      }
+    });
+
+    await t.step('an unnamed person whose last face in reach leaves is kept for the ones out of it', async () => {
+      const caller = { uid: 1000, gid: 1000, gids: [1000] };
+      const person = await seedUnknown('bw1', 2);
+      await vfs.rename(ADMIN_ACCESS, '/img', 'bw1-1.jpg', '/closed', 'bw1-1.jpg');
+      await vfs.update(ADMIN_ACCESS, person.facePaths[0], { attrs: { personId: null } });
+      assertEquals((await releasePerson(vfs, caller, person.id, new Set())).personRemoved, false);
+      assertEquals(await vfs.exists(ADMIN_ACCESS, person.path), true);
+
+      await client.exec('mkdir -p /closed/bw1-1.jpg/voices');
+      await vfs.create(ADMIN_ACCESS, 'embedding', '/closed/bw1-1.jpg/voices', 'v0', { attrs: { embeddingType: 'voice', asdPersonId: person.id } });
+      await client.exec('echo x > /img/bw1.mp3 && mkdir -p /img/bw1.mp3/voices');
+      await vfs.create(ADMIN_ACCESS, 'embedding', '/img/bw1.mp3/voices', 'v0', { attrs: { embeddingType: 'voice', asdPersonId: person.id } });
+      const { batch } = await client.execJson<TrashPutResult>('trash put --batch /img/bw1.mp3');
+      await vfs.update(ADMIN_ACCESS, '/closed/bw1-1.jpg/regions/face-0', { attrs: { personId: null } });
+      const { mode } = (await vfs.get(ADMIN_ACCESS, `${PEOPLE_ROOT}/unknown`)).props;
+      await vfs.update(ADMIN_ACCESS, `${PEOPLE_ROOT}/unknown`, { props: { mode: 0o777 } });
+      assertEquals((await releasePerson(vfs, caller, person.id, new Set())).personRemoved, true);
+      await vfs.update(ADMIN_ACCESS, `${PEOPLE_ROOT}/unknown`, { props: { mode } });
+      assertEquals((await vfs.get<{ asdPersonId?: string }>(ADMIN_ACCESS, '/closed/bw1-1.jpg/voices/v0')).attrs.asdPersonId, undefined);
+      await client.execJson<TrashRestoreResult>(`trash restore ${batch}`);
+      assertEquals((await vfs.get<{ asdPersonId?: string }>(ADMIN_ACCESS, '/img/bw1.mp3/voices/v0')).attrs.asdPersonId, undefined);
     });
 
     await t.step('a link in a trash to a person merged into a hidden one is hidden with them', async () => {

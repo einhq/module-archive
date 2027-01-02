@@ -270,13 +270,14 @@ export const voicesOf = (vfs: Vfs, access: Access, personId: string) =>
 
 /**
  * Hand the voices whose lip-sync match (`asdPersonId`) names a person on to `toId`, the person they
- * were merged into, or clear it when they are deleted (`null`). The match is
+ * were merged into, or clear it when they are deleted (`null`), in a trash too. The match is
  * evidence `assign-speakers` votes with, so it follows the person as their voices do.
  */
 export const moveSeenSpeaking = async (vfs: Vfs, access: Access, personId: string, toId: string | null): Promise<void> => {
   const voices = await vfs.query(access, {
     types: ['embedding'],
     where: [{ ref: 'embeddingType', op: 'eq', value: 'voice' }, { ref: 'asdPersonId', op: 'eq', value: personId }],
+    trashed: true,
     limit: FACE_QUERY_LIMIT,
   });
   for (const voice of voices) await vfs.update(access, voice.absPath, { follow: false, attrs: { asdPersonId: toId } });
@@ -289,6 +290,13 @@ export const moveSeenSpeaking = async (vfs: Vfs, access: Access, personId: strin
  */
 export const NOT_A_PERSON = { personId: null, personSource: null, personConfidence: null, personAssignedAt: null, assignLocked: true } as const;
 
+/** Whether any region or voice names the person, one in a trash or out of everyone's reach too: it would be left naming nobody if they were removed. */
+const isHoldingAnything = async (vfs: Vfs, access: Access, personId: string): Promise<boolean> => {
+  const names = (types: string[], where: AttrCondition[]) =>
+    vfs.query(reachingAll(access), { types, where: [...where, { ref: 'personId', op: 'eq', value: personId }], trashed: true, limit: 1 });
+  return (await names([REGION_TYPE], [])).length > 0 || (await names(['embedding'], [{ ref: 'embeddingType', op: 'eq', value: 'voice' }])).length > 0;
+};
+
 /** What became of a person once regions or voices left them. */
 type Released = { personPath: string | null; personRemoved: boolean; representativeChanged: boolean };
 
@@ -296,7 +304,8 @@ type Released = { personPath: string | null; personRemoved: boolean; representat
  * Tidy up a person after some of their regions or voices have left them, removed or moved to
  * someone else; `goneIds` are those nodes' ids.
  *
- * An unnamed person left holding nothing is deleted, since nothing leads back to them any more.
+ * An unnamed person left holding nothing, also of what the caller cannot reach, is deleted, since
+ * nothing leads back to them any more.
  * Anyone else keeps going, and a representative face among the gone is replaced by a region they
  * still hold.
  */
@@ -309,9 +318,10 @@ export const releasePerson = async (vfs: Vfs, access: Access, personId: string, 
 
   const remainingFaces = await regionsOf(vfs, access, personId);
   const removable = dirname(personPath) === UNKNOWN_ROOT && isUnnamed(person.attrs);
-  if (removable && remainingFaces.length === 0 && (await voicesOf(vfs, access, personId)).length === 0) {
+  if (removable && remainingFaces.length === 0 && !await isHoldingAnything(vfs, access, personId)) {
     await vfs.unlink(access, personPath, UNKNOWN_ROOT, { recursive: true });
-    await moveSeenSpeaking(vfs, access, personId, null);
+    // The person is gone by now, and a match that names nobody is not counted: failing to clear it is no failure of the removal.
+    await moveSeenSpeaking(vfs, reachingAll(access), personId, null).catch(() => {});
     return { ...released, personRemoved: true };
   }
   const representative = person.attrs.representativeFaceId;
@@ -615,6 +625,7 @@ export type MergeReport = {
   dst: string;
   /** The destination's name, for saying where the faces went or why some did not. */
   dstName: string;
+  /** Faces and tags now the destination's, those in a trash or that the caller cannot reach too. */
   faces: number;
   /** Voices of recordings, which follow the person like faces do. */
   voices: number;
@@ -643,6 +654,10 @@ export type MergeReport = {
    * (ein/core#1587): the source keeps them and is not removed.
    */
   beforeBirth: string[];
+  /** How many such faces there are that the caller cannot reach, which keep the source too. Counted only when it would otherwise have been removed. */
+  beforeBirthUnseen: number;
+  /** Such faces in a trash, which do not keep the source: how many are left without a person, its removal having left nobody to hold them. */
+  facesFreed: number;
   /** The destination's birth date, which `beforeBirth` is measured against. */
   born: string | null;
   /** What of the source the destination did not take, as `child` or `folder/child`: removed with the source, or still on it when it is kept. */
@@ -676,20 +691,36 @@ const repointLinks = async (vfs: Vfs, access: Access, from: string, to: string, 
 class NotTheirs extends Error {}
 
 /**
+ * The faces, tags and voices that name the person `fromId` and that `access` reaches, those in a
+ * trash too, at each path they have: `early` are the faces on photos from before `to` was born,
+ * none with `beforeBirth`, and `seen` the voices whose lip-sync match names `fromId`.
+ */
+const heldBy = async (vfs: Vfs, access: Access, fromId: string, to: { attrs: PersonNodeAttrs }, beforeBirth: boolean) => {
+  const naming = (type: string, ref: 'personId' | 'asdPersonId') =>
+    vfs.query(access, { types: [type], where: [{ ref, op: 'eq', value: fromId }], trashed: true, limit: FACE_QUERY_LIMIT });
+  const regions = (await naming(REGION_TYPE, 'personId')).map((region) => ({ id: region.id, path: region.absPath, attrs: region.node.attrs as { fileId?: unknown } }));
+  const early = new Set(beforeBirth ? [] : await facesBeforeBirth(vfs, access, to.attrs, regions));
+  return { regions, early, voices: await naming('embedding', 'personId'), seen: await naming('embedding', 'asdPersonId') };
+};
+
+/** How many nodes there are among `entries`, one under two folders being found at each path. */
+const countNodes = (entries: readonly { id: string }[]): number => new Set(entries.map(({ id }) => id)).size;
+
+/**
  * Hand the faces, tags and voices that still name the person `fromId`, who is gone, on to `to`:
  * those in a trash, which name somebody again once restored, and with an `access` that reaches them
  * those the caller of a merge does not. A face on a photo from before `to` was born is somebody
- * else's, and as nobody is left to keep it, it is left without a person and open to recognition,
- * unless `beforeBirth`. Returns how many could not be changed.
+ * else's, and as nobody is left to keep it, it is left without a person and open to recognition
+ * (`freed`), unless `beforeBirth`. Returns how many changed, and how many could not be.
  */
-const repointHeld = async (vfs: Vfs, access: Access, fromId: string, to: { id: string; attrs: PersonNodeAttrs }, beforeBirth: boolean): Promise<number> => {
-  const naming = (type: string, ref: 'personId' | 'asdPersonId') =>
-    vfs.query(access, { types: [type], where: [{ ref, op: 'eq', value: fromId }], trashed: true, limit: FACE_QUERY_LIMIT });
-  const regions = (await naming(REGION_TYPE, 'personId')).map((region) => ({ path: region.absPath, attrs: region.node.attrs as { fileId?: unknown } }));
-  const early = new Set(beforeBirth ? [] : await facesBeforeBirth(vfs, access, to.attrs, regions));
-  const voices = await naming('embedding', 'personId');
-  const seen = await naming('embedding', 'asdPersonId');
-
+const repointHeld = async (
+  vfs: Vfs,
+  access: Access,
+  fromId: string,
+  to: { id: string; attrs: PersonNodeAttrs },
+  beforeBirth: boolean,
+): Promise<{ faces: number; voices: number; freed: number; refused: number }> => {
+  const { regions, early, voices, seen } = await heldBy(vfs, access, fromId, to, beforeBirth);
   const theirs = { personId: to.id, personSource: 'manual', personAssignedAt: new Date().toISOString().replace(/\.\d+Z$/, 'Z') };
   const nobodys = { personId: null, personSource: null, personConfidence: null, personAssignedAt: null, assignLocked: null };
   const change = (ref: string, key: 'personId' | 'asdPersonId', attrs: Record<string, string | null>) => ({
@@ -706,7 +737,14 @@ const repointHeld = async (vfs: Vfs, access: Access, fromId: string, to: { id: s
     ...voices.map((voice) => change(voice.absPath, 'personId', theirs)),
     ...seen.map((voice) => change(voice.absPath, 'asdPersonId', { asdPersonId: to.id })),
   ]);
-  return written.filter((outcome) => outcome.status === 'rejected' && !(outcome.reason instanceof NotTheirs)).length;
+  const changed = (from: number, count: number) => written.slice(from, from + count).filter((outcome) => outcome.status === 'fulfilled').length;
+  const freed = regions.filter((region, i) => early.has(region) && written[i].status === 'fulfilled').length;
+  return {
+    faces: changed(0, regions.length) - freed,
+    voices: changed(regions.length, voices.length),
+    freed,
+    refused: written.filter((outcome) => outcome.status === 'rejected' && !(outcome.reason instanceof NotTheirs)).length,
+  };
 };
 
 /**
@@ -723,6 +761,9 @@ const repointHeld = async (vfs: Vfs, access: Access, fromId: string, to: { id: s
  * softlink to the source is re-pointed at the destination: those the
  * caller reaches first, and once the source is removed the rest, in a trash or out of the caller's
  * reach, which would lead nowhere. So are the faces and voices there. A source that is kept keeps the rest.
+ *
+ * Faces on photos from before the destination was born keep the source, those the caller cannot reach
+ * too: they are said how many, not where. One in a trash does not.
  */
 export const mergePersons = (
   vfs: Vfs,
@@ -762,11 +803,23 @@ const mergeUnderLock = async (
     throw new Error(`${srcPath}: unexpected children (${skippedChildren.join(', ')}) — pass --force to merge anyway`);
   }
   // --- what moves, and whether it may: nothing is changed before this has passed ---
-  // Those on photos from before the destination was born are somebody else, unless told otherwise.
+  // Those on photos from before the destination was born are somebody else, unless told otherwise. A
+  // face may be open to the caller and its photo's date not.
   const all = (await regionsOf(vfs, access, src.id)).map((face) => ({ ...face, path: face.absPath, attrs: face.node.attrs as { fileId?: unknown } }));
-  const early = new Set<(typeof all)[number]>(opts.beforeBirth ? [] : await facesBeforeBirth(vfs, access, dst.attrs, all));
+  const early = new Set<(typeof all)[number]>(opts.beforeBirth ? [] : await facesBeforeBirth(vfs, reachingAll(access), dst.attrs, all));
   const faces = all.filter((face) => !early.has(face));
-  const plan = await planHoldings(vfs, access, srcPath, dstPath, early.size > 0);
+  let plan = await planHoldings(vfs, access, srcPath, dstPath, early.size > 0);
+  // Looked for once the plan has shown that the caller may remove the source, as their number is for nobody else.
+  let earlyUnseen = 0;
+  if (early.size === 0 && !opts.beforeBirth) {
+    const reached = new Set(all.map((face) => face.id));
+    const unseen = (await regionsOf(vfs, reachingAll(access), src.id))
+      .filter((face) => !reached.has(face.id))
+      .map((face) => ({ id: face.id, path: face.absPath, attrs: face.node.attrs as { fileId?: unknown } }));
+    earlyUnseen = countNodes(await facesBeforeBirth(vfs, reachingAll(access), dst.attrs, unseen));
+    if (earlyUnseen > 0) plan = await planHoldings(vfs, access, srcPath, dstPath, true);
+  }
+  const keepsSource = early.size + earlyUnseen > 0;
   if (plan.untaken.length > 0 && !opts.force) {
     throw new Error(
       `${srcPath}: ${
@@ -790,6 +843,8 @@ const mergeUnderLock = async (
     conflicts: 0,
     cover: plan.cover !== undefined,
     beforeBirth: [...early].map((face) => face.path),
+    beforeBirthUnseen: earlyUnseen,
+    facesFreed: 0,
     born: typeof dst.attrs.born === 'string' ? dst.attrs.born : null,
     skippedChildren,
     deleted: false,
@@ -815,7 +870,8 @@ const mergeUnderLock = async (
   }
 
   // --- voices: a merged person keeps every recording they are heard in ---
-  for (const voice of await voicesOf(vfs, access, src.id)) {
+  const voices = await voicesOf(vfs, access, src.id);
+  for (const voice of voices) {
     report.voices++;
     if (dryRun) continue;
     await vfs.update(access, voice.absPath, {
@@ -873,16 +929,23 @@ const mergeUnderLock = async (
 
   // --- links: whatever else points at the source follows it to the destination ---
   if (dryRun) {
-    // The links out of reach are counted for someone who may change the source alone.
-    const removes = early.size === 0 && verifyAccess(access, src.props, 'w');
-    report.links = (await plainLinksTo(vfs, removes ? reachingAll(access) : access, srcPath, removes)).size;
+    // What is out of reach or in a trash follows when the source goes, which the plan has shown that the caller may remove.
+    report.links = (await plainLinksTo(vfs, keepsSource ? access : reachingAll(access), srcPath, !keepsSource)).size;
+    if (!keepsSource) {
+      const counted = new Set([...all, ...voices].map(({ id }) => id));
+      const held = await heldBy(vfs, reachingAll(access), src.id, dst, !!opts.beforeBirth);
+      const rest = held.regions.filter(({ id }) => !counted.has(id));
+      report.facesFreed = countNodes(rest.filter((region) => held.early.has(region)));
+      report.faces += countNodes(rest) - report.facesFreed;
+      report.voices += countNodes(held.voices.filter(({ id }) => !counted.has(id)));
+    }
   } else {
     const { changed, refused } = await repointLinks(vfs, access, srcPath, dstPath);
     if (refused > 0) throw new Error(`${srcPath}: ${refused} of the links to it could not be changed`);
     report.links = changed;
   }
 
-  if (!dryRun && early.size > 0) {
+  if (!dryRun && keepsSource) {
     // The source still holds the faces that stayed: it is kept, with a representative of its own.
     await releasePerson(vfs, access, src.id, new Set(faces.map((face) => face.node.id)));
   } else if (!dryRun) {
@@ -899,7 +962,11 @@ const mergeUnderLock = async (
     // merge is made, so what fails is only counted: where it is, the caller may not be allowed to know.
     const rest = await repointLinks(vfs, reachingAll(access), srcPath, dstPath, true).catch(() => ({ changed: 0, refused: 1 }));
     report.links += rest.changed;
-    report.linksLeft = rest.refused + await repointHeld(vfs, reachingAll(access), src.id, dst, !!opts.beforeBirth).catch(() => 1);
+    const held = await repointHeld(vfs, reachingAll(access), src.id, dst, !!opts.beforeBirth).catch(() => ({ faces: 0, voices: 0, freed: 0, refused: 1 }));
+    report.faces += held.faces;
+    report.voices += held.voices;
+    report.facesFreed = held.freed;
+    report.linksLeft = rest.refused + held.refused;
     await repointFormerUsers(vfs, srcPath, dstPath).catch(() => report.linksLeft++);
   }
 

@@ -1357,6 +1357,8 @@ before the child was born. Only a photo surely older counts, so a year-only `tak
 or a `born` only known as `before` some date rules nobody out. `person-merge` and
 `person-detach --to` leave such faces where they are and report them (`beforeBirth`), until
 `--before-birth` says they are that person all the same; the Web UI offers that as **Move anyway**.
+Those the caller of a merge cannot reach keep the source as well, and are only counted
+(`beforeBirthUnseen`); one in a trash does not, and is left without a person (`facesFreed`).
 `person-check` lists the ones already there.
 
 **Faces change with the years.** In `assign-faces` a neighbour's vote depends on the time between the
@@ -1584,8 +1586,8 @@ and its recording is announced as `media.speakers.detected` again when its mode 
 An automatic voice whose face disagrees with it — the face names someone else now, or names
 nobody where the decision leaned on it (`asdAssisted`) — is decided again as if new, and the
 outcome stands even when it is undecided, so the order faces and voices arrive in does not change
-who a voice is. The person it leaves, unnamed and holding nothing else, is deleted
-(`releasePerson`).
+who a voice is. The person it leaves, unnamed and holding nothing else, also nothing in a trash or out
+of the caller's reach, is deleted (`releasePerson`).
 
 `media-details` returns the recording's `speakers` (each with its turns, those of them set by hand,
 and its person), the `unattributedTurns` and the `clearedTurns`; people only heard join the file's `people` with `source: 'voice'`, and

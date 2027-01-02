@@ -449,6 +449,21 @@ Deno.test({ name: 'the incremental organizer gives the groups a full build would
       assertEquals([byPath.user, byPath.category, byPath.mode, byPath.created + byPath.updated > 0], ['admin', 'inbox', 'incremental', true]);
     });
 
+    await t.step('--if-pending looks for no file within a category that has groups', async () => {
+      const query = vfs.query.bind(vfs);
+      const within: string[] = [];
+      vfs.query = (access, asked) => {
+        if (asked.within !== undefined) within.push(asked.within);
+        return query(access, asked);
+      };
+      try {
+        await client.execJson<StagingQueueReport>('staging organize inbox --user admin --queue --if-pending');
+      } finally {
+        vfs.query = query;
+      }
+      assertEquals(within.filter((path) => path === FILES), []);
+    });
+
     await t.step('a person asks for a run of their own category, and of no one else’s', async () => {
       await cmd.shouldSucceed('user-create bo --uid 3500');
       await cmd.shouldSucceed('user-passwd bo --new-password secret1');

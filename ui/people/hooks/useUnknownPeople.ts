@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { execCommand, noteOutsideEdit } from '@ein/ui/signals';
 import { shq } from '@ein/ui/lib';
 import type { PersonFace } from './usePersonFaces.ts';
-import { type MergedPerson, mergeMoved, noticeBeforeBirth } from '../lib/before-birth.ts';
+import { keptSource, type MergedPerson, mergeMoved, noticeMerged } from '../lib/before-birth.ts';
 import type { UnknownFaceThumb, UnknownListResult, UnknownPerson } from '@archive/people/api';
 export type { UnknownPerson } from '@archive/people/api';
 
@@ -174,9 +174,9 @@ export function useUnknownPeople({ faces = 4, pageSize = 200, sort = 'faces', mi
     const result = await execCommand<{ merged: MergedPerson[] }>(`person-merge ${shq(srcPath)} ${shq(dstPath)}`);
     noteOutsideEdit();
     const report = result.merged[0];
-    if (report?.beforeBirth?.length) {
+    if (report && keptSource(report)) {
       // The faces from before the destination was born stayed, and so did the person holding them.
-      noticeBeforeBirth(execCommand, report, { path: dstPath, name: report.dstName }, () => void fetchPeople());
+      noticeMerged(execCommand, report, () => void fetchPeople());
       void fetchPeople();
       return mergeMoved(report);
     }

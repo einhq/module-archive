@@ -1,10 +1,11 @@
 import { assertEquals } from '@std/assert';
 import { mergeMoved } from '../before-birth.ts';
 
-const merged = { dstName: 'Anna', faces: 0, voices: 0, beforeBirth: [] as string[], born: '2018-04-18' };
+const merged = { src: '/people/a', dst: '/people/b', dstName: 'Anna', faces: 0, voices: 0, beforeBirth: [] as string[], born: '2018-04-18' };
 
 Deno.test('merge moved: nothing when every face stayed and no voice went', () => {
   assertEquals(mergeMoved({ ...merged, beforeBirth: ['early'] }), false);
+  assertEquals(mergeMoved({ ...merged, beforeBirthUnseen: 1 }), false);
 });
 
 Deno.test('merge moved: some faces, or a voice alone, beside those that stayed', () => {
